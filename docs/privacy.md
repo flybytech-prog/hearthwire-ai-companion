@@ -659,16 +659,19 @@ widget's configuration (only the word `wallet` is saved, as
 - **Change passphrase…** changes only the passphrase slot; the wallet slot
   keeps working.
 
-| | Passphrase | KDE Wallet |
-| --- | --- | --- |
-| What opens the folder | The passphrase you type | The key in your KDE Wallet, so whatever opens the wallet (usually your login password) |
-| While it is open | Programs running as you can read the folder | Same, and they can also read the key from the open wallet: KDE Wallet trusts every program's own claim of who it is |
-| At Plasma start | Locked until you unlock | Unlocked if the wallet is open; with autologin, or a wallet password different from your login password, the wallet usually starts closed |
-| Stolen, powered-off computer | Protected by the passphrase | Protected by the wallet's password; the weakest slot wins |
+| | Passphrase | KDE Wallet (widget) | Keyring, Secret Service (hearthwire-hyprland app) |
+| --- | --- | --- | --- |
+| What opens the folder | The passphrase you type | The key in your KDE Wallet, so whatever opens the wallet (usually your login password) | The key in your session keyring (gnome-keyring on Omarchy), so whatever opens the keyring |
+| While it is open | Programs running as you can read the folder | Same, and they can also read the key from the open wallet: KDE Wallet trusts every program's own claim of who it is | Same, and they can also read the key from the unlocked keyring: the Secret Service has no per-program access control |
+| At start | Locked until you unlock | Unlocked at Plasma start if the wallet is open; with autologin, or a wallet password different from your login password, the wallet usually starts closed | Unlocked silently at app start with a plain keyring; with an encrypted keyring silently if it is already unlocked (for example by your login), otherwise it stays locked until you unlock it (the keyring's own password window may appear then) |
+| Stolen, powered-off computer | Protected by the passphrase | Protected by the wallet's password; the weakest slot wins | With a plain keyring the key is in a readable file, so the folder is not protected beyond your disk encryption; with an encrypted keyring, by its password. The weakest slot wins |
 
 A key slot is a file: an old copy of `wallet.conf` in a backup still opens the
 folder with the wallet key that was valid then, even after you removed it
-here.
+here. The same holds for `secret-service.conf` and the keyring.
+
+The app's keyring unlock is described under
+[The hearthwire-hyprland app](#the-hearthwire-hyprland-app).
 
 #### Prompt library
 
@@ -731,11 +734,12 @@ What Encrypted mode does not protect against:
 | Ollama conversation | Plasma memory only (and the Ollama server, see below); dropped on Clear conversation, when you turn Ollama off in settings, or on Plasma restart; kept while the popup is closed or another site is shown | Same; never in the encrypted folder |
 | Prompt library | This session's prompts and personalities in Plasma memory only | Saved in the encrypted folder (`library/`); in Plasma memory only while unlocked; never in the configuration |
 | KDE Wallet key | Not used | With Unlock with KDE Wallet: a random key in your KDE Wallet and a key slot file `vault-keys/wallet.conf` next to the encrypted folder |
+| Keyring key (app) | Not used | With the app's Keyring unlock: a random key in your session keyring (item `application hearthwire`, `item encrypted-chat-folder`) and a key slot file `vault-keys/secret-service.conf` next to the encrypted folder |
 | Ollama address | `chatOllamaUrl` in the Plasma configuration file, plain text; only a loopback `http://` address with a port is ever saved | Same |
 | Downloads | Only files you approve, saved to your Downloads folder | Same |
 | Uploads | Read-only, from files you pick in the file dialog | Same |
 | Page console messages | Discarded; never written to the journal | Same |
-| Links opened in your browser | Handed to your default browser, which may keep them in its history; the address briefly appears in that browser's process arguments | Same |
+| Links opened in your browser | Only after you confirm: `https://`, or `http://` after a once-per-site "not secure" warning (the sites you confirmed are kept in `chatHttpWarnedSites`, plain text, as origins such as `http://host:port`, at most 200, never in a settings backup). Handed to your default browser, which may keep them in its history; the address briefly appears in that browser's process arguments | Same, through the desktop portal; `chatHttpWarnedSites` is in the app's `settings.json` |
 
 The configuration file is readable by other users on many systems (mode
 `0644`), so the enabled sites and their zoom levels can be seen by anyone who
@@ -1069,9 +1073,21 @@ ASCII text as in the off-site notice below. Only Open hands the address over.
 Only one prompt is shown at a time: further requests while it is shown, and
 for 3 seconds after it was shown or answered, are dropped, so a page can't
 pile up prompts. Windows a page opens by itself are dropped without a
-prompt. **Open in browser** in the toolbar, your own click, opens the
-current site's page directly. Your browser may keep an opened address in its
-history, and the address briefly appears in the browser's process arguments.
+prompt. A prompt a page asks for appears only right after your own click or
+key press on that page: scripts can't make one, and after you cancel, none
+appears until your next click or key press. Sites other than Local never
+get a prompt for an address on this computer or in your home network (for
+example `localhost`, `192.168.x.x` or the `169.254.169.254` metadata
+address); Local may ask only for its own exact address. **Open in browser**
+in the toolbar, your own click, opens the current site's page directly.
+An `http://` address is not secure, so the first time you open one from a
+site the prompt says so (**Cancel** is the default). Once you confirm, that
+site (`http://host:port`) is remembered, as plain text in the widget's
+settings, and later opens from it go straight through; `https://` is
+unchanged, and no other kind of address is ever opened. Your browser may
+keep an opened address in its history, and the address briefly appears in
+the browser's process arguments. A clipboard manager may keep an address you
+copy from a page.
 Sign-in popups open only after a click; one a page tries to open by itself is
 dropped. They stay inside the widget, in a sign-in overlay that uses the
 profile of the site that opened it (private in Off, that site's saved one in
@@ -1210,7 +1226,14 @@ It does not protect against:
 The separate Hyprland/Omarchy app uses the same helper. It tells the helper
 so with one environment variable it sets for its own commands
 (`HEARTHWIRE_FRONTEND=app`); nothing on a command line can switch it, and the
-Plasma widget never sets it. For the widget nothing changes.
+Plasma widget never sets it. For the widget nothing changes. The helper never
+passes any `HEARTHWIRE_*` variable on to a program it starts (gocryptfs and
+what it runs, the passphrase window, secret-tool, kwallet-query, the login
+shell and the rest), so none of those programs, and nobody reading their
+environment, learns which front end is running.
+
+The app's code starts only the helper. Qt WebEngine's own processes and the
+helper's dialogs are not started by app code.
 
 - **Its own settings file.** The app keeps its settings in
   `~/.config/hearthwire-hyprland/settings.json` (folder `0700`, file `0600`),
@@ -1237,14 +1260,107 @@ Plasma widget never sets it. For the widget nothing changes.
   `/usr/lib/hearthwire-hyprland/hearthwire-askpass`, and only while that file
   and every folder above it belong to root and nobody else can change them,
   so another program of yours (or another user) can't put a look-alike in
-  its place there. A look-alike window opened by a program already running
-  as you is not something the helper can tell apart.
-- **No KDE Wallet in the app.** The KDE Wallet unlock belongs to the widget.
-  The app never uses it, never changes the widget's wallet key and runs no
-  wallet tool; the app unlocks with the passphrase. Deleting the encrypted
-  folder from the app removes the folder and its key slots but leaves the
-  widget's wallet entry; it is useless without the slot, and the widget's own remove
-  or uninstall deletes it.
+  its place there. It takes exactly one fixed argument form (a title and a
+  prompt, as plain text), prints the answer only on its standard output and
+  nothing else, and writes nothing: no files, no settings, no logs, no
+  network, no D-Bus of its own. While the window is open it is not
+  dumpable (other programs of yours can't attach to it or read its
+  `/proc` entries), core dumps are off, and it exits if its parent dies. It
+  refuses to start with a Qt display backend that would show the window over
+  the network or where nobody sees it (such as vnc), and it ignores the
+  environment variables that name extra plugin, QML, GTK or GIO folders or
+  turn on Qt, GLib or Wayland debug output. Its memory copy of the passphrase
+  is wiped after it is written, as far as Qt allows. What it can't stop, all
+  of it needing a program that already runs as you or controls your
+  session's environment:
+  - the answer travels over a pipe that such a program can reach through
+    `/proc/<gocryptfs pid>/fd/` while gocryptfs holds it;
+  - `LD_PRELOAD` and the variables that choose GL, EGL, Vulkan or GBM
+    drivers load code into any program, this one too;
+  - an input method (IME) sees the keys you type;
+  - with the xcb backend, a `DISPLAY` that names another host shows the
+    window there, over the network; `DISPLAY` or `WAYLAND_DISPLAY` can also
+    point at another display server;
+  - a library's constructor can write to the answer stream before the
+    program's `main()` runs;
+  - a look-alike window opened by a program already running as you is not
+    something the helper can tell apart.
+- **Unlock with the keyring (Secret Service).** In the app, Settings →
+  General → Privacy → **Unlock with** offers **Keyring** instead of KDE
+  Wallet; it needs libsecret's `secret-tool`. Setting it up works like the
+  widget's wallet: a second key slot, `vault-keys/secret-service.conf`, that
+  opens with a random 256-bit key kept in your session keyring (item
+  `encrypted-chat-folder`, application `hearthwire`). The key moves only
+  between the keyring's tool, openssl and gocryptfs through pipes; it never
+  passes through the helper, the app, process arguments, the environment,
+  logs or the app's settings (only the word `wallet` is saved). The KDE
+  Wallet slot is never touched, and the widget's KDE Wallet is not used.
+  - **Plain or encrypted keyring.** On Omarchy the default keyring is
+    stored as a plain file (`~/.local/share/keyrings/Default_keyring.keyring`)
+    and is unlocked without a password. The key is then readable by anyone
+    who can read your files (a backup, a disk without full-disk encryption,
+    another user with access to it), and the key slot next to the encrypted
+    folder opens it. So the app checks how the default keyring is stored (by
+    reading the keyring's name from `keyrings/default`, at most 256 bytes, and
+    the first 32 bytes of that keyring's file, nothing more) and, while it
+    is plain or can't be told, shows a warning under the setting and asks
+    for a confirmation before setting it up (Cancel is the default). An
+    encrypted keyring (a keyring with a password) is protected by that
+    password while it is locked.
+  - **Same-user programs.** Whether plain or encrypted, while the keyring is
+    unlocked every program running as you can read the key (the Secret
+    Service has no per-program access control), and so open the folder
+    when it is unlocked. That is the same trade as the KDE Wallet unlock.
+  - **At app start.** If the keyring is set up, the folder opens silently at
+    app start when the keyring is plain, or encrypted but already unlocked
+    (for example by a PAM login). With an encrypted keyring that is
+    locked nothing is asked at start; the Chat tab shows the locked card, and
+    its Unlock button may show the keyring's own password window. A
+    passphrase unlock is always offered too and its slot never changes.
+  - **Removing it.** Choosing Passphrase again, or deleting the folder from
+    the app, deletes the key slot and overwrites and removes the keyring
+    item.
+  - **KDE Wallet entry.** The app never uses KDE Wallet and never changes
+    the widget's wallet key. Deleting the encrypted folder from the app
+    removes the folder and its key slots but leaves the widget's wallet entry;
+    it is useless without the slot, and the widget's own remove or uninstall
+    deletes it.
+  - **A left-behind item.** When the Plasma widget deletes the folder
+    (destroy, or `scripts/install.sh --uninstall-web-data`) or the app is
+    uninstalled, they run no keyring tool, so the app's keyring item stays.
+    It is useless without the slot file, but it stays in your keyring until
+    you delete it there (for example in Seahorse, application `hearthwire`).
+- **Chat in the app.** The Chat tab runs Qt WebEngine inside the app's own
+  processes, with Chromium's sandbox always on. The app drops every
+  `QTWEBENGINE*` environment variable except the one that switches screen
+  reader support on, plus `SSLKEYLOGFILE` (TLS session keys) and the
+  `CHROME_*` and `GOOGLE_*` names Chromium reads, before any web page
+  exists; if one can't be dropped it does not start. It refuses
+  `--webEngineArgs` and the Chromium switches that would weaken the sandbox
+  or send data elsewhere (`--no-sandbox`, remote debugging, a proxy, a log
+  or key-log file, and the like), and Qt's own `-platform` and `-plugin`
+  options, and a `QT_QPA_PLATFORM` outside a short list (Wayland, X11,
+  offscreen): vnc would serve the window over the network without a
+  password. Qt's generic input plugin settings are dropped for the same
+  reason (one of those plugins listens on UDP port 3333). The app has no
+  default profile: every site has its own, in memory only with Stay signed
+  in Off or in the encrypted folder, so Qt WebEngine's usual folders under
+  `~/.local/share/QtWebEngine` and `~/.cache/QtWebEngine` are not created.
+  Everything else (sites, sign-in, downloads, the clipboard, the owner
+  check for local sites) works as described for the widget.
+- **Links.** A link in a chat page goes to your browser only after you
+  confirm it, through the desktop's portal (Qt asks it to open the address;
+  the app starts no browser). That is the user-confirmed prompt (**Open
+  example.net in your browser?**, Cancel is the default) for a link or
+  window the page asks for, or your own click on **Open in browser**. A page
+  can only cause the prompt right after your own click or key press on it.
+  `https://` addresses go as they are; `http://` ones first show a "not
+  secure" warning, once per site, and the site is remembered in the app's
+  settings file (not in a backup). Other kinds of address are never opened.
+  Chat sites other than your own Local one never get a prompt for an
+  address on this computer or your home network; Local only for its own
+  exact address. Your browser may keep the address in its history, and a
+  clipboard manager may keep a link you copy.
 - **Saved prompts.** The app has no text window for the prompt library yet,
   so adding or replacing a saved prompt or persona there is not available
   (the helper reports a missing tool and never opens KDE's kdialog); saved
