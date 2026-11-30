@@ -6,6 +6,7 @@ import org.kde.plasma.extras as PlasmaExtras
 import org.kde.kirigami as Kirigami
 import "ChatSites.js" as ChatSites
 import "ChatStorage.js" as ChatStorage
+import "Host.js" as Host
 import "OllamaChat.js" as OllamaChat
 
 // Chat tab body. Qt WebEngine is only reached through the Loader below, so
@@ -390,21 +391,21 @@ ColumnLayout {
         case "unlock":
             return i18n("Unlocking… Answer the passphrase window.")
         case "unlock-wallet":
-            return i18n("Unlocking with KDE Wallet… If KDE Wallet asks for its password, answer its window.")
+            return Host.isApp ? i18n("Unlocking with the keyring… If it asks for its password, answer its window.") : i18n("Unlocking with KDE Wallet… If KDE Wallet asks for its password, answer its window.")
         case "auto-unlock":
-            return i18n("Unlocking with KDE Wallet…")
+            return Host.isApp ? i18n("Unlocking with the keyring…") : i18n("Unlocking with KDE Wallet…")
         case "add-key":
-            return i18n("Setting up KDE Wallet… Answer the passphrase window.")
+            return Host.isApp ? i18n("Setting up the keyring… Answer the passphrase window.") : i18n("Setting up KDE Wallet… Answer the passphrase window.")
         case "not-set-up":
-            return i18n("KDE Wallet has no key for the encrypted folder. Set it up again, or use your passphrase.")
+            return Host.isApp ? i18n("The keyring has no key for the encrypted folder. Set it up again, or use your passphrase.") : i18n("KDE Wallet has no key for the encrypted folder. Set it up again, or use your passphrase.")
         case "wallet-mismatch":
-            return i18n("The key in KDE Wallet no longer opens the encrypted folder. Set it up again, or use your passphrase.")
+            return Host.isApp ? i18n("The key in the keyring no longer opens the encrypted folder. Set it up again, or use your passphrase.") : i18n("The key in KDE Wallet no longer opens the encrypted folder. Set it up again, or use your passphrase.")
         case "wallet-disabled":
-            return i18n("KDE Wallet is turned off. Use your passphrase instead.")
+            return Host.isApp ? i18n("No keyring is running. Use your passphrase instead.") : i18n("KDE Wallet is turned off. Use your passphrase instead.")
         case "wallet-failed":
-            return i18n("Couldn't get the key from KDE Wallet. Use your passphrase instead.")
+            return Host.isApp ? i18n("Couldn't get the key from the keyring. Use your passphrase instead.") : i18n("Couldn't get the key from KDE Wallet. Use your passphrase instead.")
         case "wallet-write-failed":
-            return i18n("Couldn't save the key in KDE Wallet. Use your passphrase.")
+            return Host.isApp ? i18n("Couldn't save the key in the keyring. Use your passphrase.") : i18n("Couldn't save the key in KDE Wallet. Use your passphrase.")
         case "wait":
         case "lock":
             return i18n("Locking the encrypted folder…")
@@ -1044,7 +1045,7 @@ ColumnLayout {
                         return i18n("Your sign-ins are kept in an encrypted folder. You choose its passphrase now and enter it once per Plasma session. If you forget it, the saved data can't be recovered.")
                     case "unlock":
                         return chatView.unlockMethod === "wallet"
-                            ? i18n("Open them with KDE Wallet for this Plasma session.")
+                            ? (Host.isApp ? i18n("Open them with the keyring.") : i18n("Open them with KDE Wallet for this Plasma session."))
                             : i18n("Enter your passphrase to open them for this Plasma session.")
                     case "install":
                         return ChatStorage.hasInstallCommand(chatView.installDistro)
@@ -1096,14 +1097,14 @@ ColumnLayout {
                     textFormat: Text.PlainText
                     horizontalAlignment: Text.AlignHCenter
                     opacity: 0.72
-                    text: i18n("A KDE Wallet key is set up but not applied. Apply KDE Wallet under Settings → General → Privacy to use it, or remove the key there.")
+                    text: Host.isApp ? i18n("A keyring key is set up but not applied. Apply the keyring under Settings → General → Privacy to use it, or remove the key there.") : i18n("A KDE Wallet key is set up but not applied. Apply KDE Wallet under Settings → General → Privacy to use it, or remove the key there.")
                 }
                 PlasmaComponents.Button {
                     objectName: "unlockButton"
                     Layout.fillWidth: true
                     visible: storageCard.view === "unlock"
                     icon.name: "unlock"
-                    text: chatView.unlockMethod === "wallet" ? i18n("Unlock with KDE Wallet")
+                    text: chatView.unlockMethod === "wallet" ? (Host.isApp ? i18n("Unlock with keyring") : i18n("Unlock with KDE Wallet"))
                         : chatView.card.message === "wrong-passphrase" ? i18n("Try again…") : i18n("Unlock…")
                     onClicked: chatView.storageRequest("unlock")
                 }
@@ -1122,7 +1123,7 @@ ColumnLayout {
                     visible: storageCard.view === "unlock" && chatView.walletChosen
                         && (chatView.card.message === "wallet-mismatch" || chatView.card.message === "not-set-up")
                     icon.name: "configure"
-                    text: i18n("Set up KDE Wallet again…")
+                    text: Host.isApp ? i18n("Set up keyring again…") : i18n("Set up KDE Wallet again…")
                     onClicked: chatView.storageRequest("wallet-setup")
                 }
                 PlasmaComponents.Button {

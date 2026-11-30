@@ -6098,7 +6098,7 @@ def test_proof_owner_gate_rule_catches_every_send_path(function, old, new):
 
 # --- R3: KDE Wallet unlock (plan T3.2) ----------------------------------------------------
 
-WALLET_LITERAL = r"kwallet-query|qdbus6|openssl"
+WALLET_LITERAL = r"kwallet-query|qdbus6|openssl|secret-tool"
 FIDO_LITERAL = r"(?i)fido2-"
 
 
@@ -6137,8 +6137,8 @@ def _wallet_literal_problems(sources):
             if not any(start <= hit < end for start, end in spans):
                 problems.append(f"{name}:{_line_of(code, hit)}: wallet tool names only in WALLET_TOOLS and TOOL_PACKAGES")
         tools = code[spans[0][0]:spans[0][1]]
-        if re.sub(r"\s+", " ", tools) != '["kwallet-query", "qdbus6", "openssl"]':
-            problems.append(f"{name}: WALLET_TOOLS must be exactly [\"kwallet-query\", \"qdbus6\", \"openssl\"]")
+        if re.sub(r"\s+", " ", tools) != '["kwallet-query", "qdbus6", "openssl", "secret-tool"]':
+            problems.append(f"{name}: WALLET_TOOLS must be exactly [\"kwallet-query\", \"qdbus6\", \"openssl\", \"secret-tool\"]")
     return problems
 
 
@@ -6152,7 +6152,8 @@ def test_wallet_tool_names_only_in_chat_storage_lists():
     (MAIN_QML, None, None, '\n    readonly property string tool: "kwallet-query"\n'),
     (UI / "configGeneral.qml", None, None, '\n    readonly property string hint: i18n("Run qdbus6 to check")\n'),
     (CHAT_STORAGE_JS, None, None, '\nvar READ = "kwallet-query --folder Hearthwire --read-password x"\n'),
-    (CHAT_STORAGE_JS, '"qdbus6", "openssl"]', '"qdbus6", "openssl", "secret-tool"]', None),
+    (CHAT_STORAGE_JS, '"qdbus6", "openssl", "secret-tool"]', '"qdbus6", "openssl", "secret-tool", "zenity"]', None),
+    (CHAT_STORAGE_JS, '"qdbus6", "openssl", "secret-tool"]', '"qdbus6", "openssl"]', None),
     (OLLAMA_CHAT_JS, None, None, '\nvar KEY = "fido2-assert"\n'),
 ])
 def test_proof_wallet_literal_rule_catches(path, old, new, snippet):

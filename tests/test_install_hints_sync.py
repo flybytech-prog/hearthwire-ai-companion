@@ -23,12 +23,13 @@ SPEC = ROOT / "packaging" / "fedora" / "hearthwire.spec"
 CONTROL = ROOT / "packaging" / "debian" / "control"
 FAMILIES = ("arch", "fedora", "debian")
 # Optional packages for features that are not a missing-tool hint: the Chat
-# tab's Qt WebEngine, Secret Service sign-ins (secret-tool) and Ollama. Each
-# must really be suggested, so a stale entry here fails too.
+# tab's Qt WebEngine and Ollama. (libsecret is the app's keyring tool,
+# secret-tool, so it is a hint now.) Each must really be suggested, so a
+# stale entry here fails too.
 NOT_TOOL_HINTS = {
-    "arch": {"qt6-webengine", "libsecret", "ollama"},
-    "fedora": {"libsecret", "ollama"},
-    "debian": {"libsecret-tools"},
+    "arch": {"qt6-webengine", "ollama"},
+    "fedora": {"ollama"},
+    "debian": set(),
 }
 # Tools the app (hearthwire-hyprland) provides, not the widget's packages:
 # the widget's packaging files must NOT suggest them, so they are left out of
@@ -125,15 +126,15 @@ def test_tool_packages_match_the_packaging_files():
 
 def test_the_tables_cover_every_tool_the_widget_reports():
     tools, tables = widget_tables(CHAT_STORAGE_JS.read_text(encoding="utf-8"))
-    assert tools == ["gocryptfs", "gocryptfs-v2", "kdialog", "hearthwire-askpass", "fusermount3", "kwallet-query", "qdbus6", "openssl"]
+    assert tools == ["gocryptfs", "gocryptfs-v2", "kdialog", "hearthwire-askpass", "fusermount3", "kwallet-query", "qdbus6", "openssl", "secret-tool"]
     assert all(set(table) == set(tools) for table in tables.values())
 
 
 MUTATIONS = [
     # An unknown extra tool (not app-only) without packaging; an app-only hint
     # with a changed package name or removed from the tools.
-    (0, '        "openssl": "openssl"\n    },\n    "fedora"',
-     '        "openssl": "openssl",\n        "hearthwire-extra": "hearthwire-extra"\n    },\n    "fedora"'),
+    (0, '        "secret-tool": "libsecret"\n    },\n    "fedora"',
+     '        "secret-tool": "libsecret",\n        "hearthwire-extra": "hearthwire-extra"\n    },\n    "fedora"'),
     (0, '"hearthwire-askpass": "hearthwire-hyprland"', '"hearthwire-askpass": "hearthwire-askpass"'),
     (0, 'var MISSING_TOOLS = ["gocryptfs", "gocryptfs-v2", "kdialog", "hearthwire-askpass", "fusermount3"]',
      'var MISSING_TOOLS = ["gocryptfs", "gocryptfs-v2", "kdialog", "fusermount3"]'),
@@ -142,11 +143,16 @@ MUTATIONS = [
     (0, '"qdbus6": "qt6-qttools",', '"qdbus6": "qdbus-qt6",'),
     (0, '"qdbus6": "qdbus-qt6",', '"qdbus6": "qt6-tools",'),
     # A tool without a package, or an extra entry.
-    (0, '        "openssl": "openssl"\n    },\n    "fedora"', '        "x": "openssl"\n    },\n    "fedora"'),
+    (0, '        "secret-tool": "libsecret"\n    },\n    "fedora"', '        "x": "libsecret"\n    },\n    "fedora"'),
     (0, '"fusermount3": "fuse3",\n        "kwallet-query": "kwallet6"',
-     '"fusermount3": "fuse3",\n        "secret-tool": "libsecret-tools",\n        "kwallet-query": "kwallet6"'),
-    (0, 'var WALLET_TOOLS = ["kwallet-query", "qdbus6", "openssl"]',
-     'var WALLET_TOOLS = ["kwallet-query", "qdbus6", "openssl", "secret-tool"]'),
+     '"fusermount3": "fuse3",\n        "zenity": "zenity",\n        "kwallet-query": "kwallet6"'),
+    (0, 'var WALLET_TOOLS = ["kwallet-query", "qdbus6", "openssl", "secret-tool"]',
+     'var WALLET_TOOLS = ["kwallet-query", "qdbus6", "openssl", "secret-tool", "zenity"]'),
+    # The keyring tool's package names must be the packaging's.
+    (0, '"secret-tool": "libsecret-tools"', '"secret-tool": "libsecret"'),
+    (0, '"secret-tool": "libsecret"\n    },\n    "fedora"', '"secret-tool": "libsecret-tools"\n    },\n    "fedora"'),
+    (0, 'var WALLET_TOOLS = ["kwallet-query", "qdbus6", "openssl", "secret-tool"]',
+     'var WALLET_TOOLS = ["kwallet-query", "qdbus6", "openssl"]'),
     (0, '    "debian": {', '    "ubuntu": {'),
     # The packaging suggests a tool package no hint names, or drops one a hint names.
     (1, "  'openssl: setting up Unlock with KDE Wallet'\n", ""),
