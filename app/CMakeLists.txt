@@ -17,7 +17,9 @@
 #
 # Install (release builds only; a fixture build refuses):
 #   cmake --install <build> --prefix /usr
-# installs exactly bin/hearthwire-hyprland and
+# installs exactly bin/hearthwire-hyprland,
+# lib/hearthwire-hyprland/hearthwire-askpass (0755; the helper takes it only
+# at that literal path, root-owned) and
 # share/applications/hearthwire-hyprland.desktop. The icon "hearthwire" ships
 # with hearthwire-helper, not here; tests and planted plugins never install.
 cmake_minimum_required(VERSION 3.21)
@@ -237,12 +239,59 @@ qt_add_resources(hearthwire-hyprland plasmoid_images
     BASE ${HW_PLASMOID}/contents/images
     FILES ${hw_images})
 
+# --- hearthwire-askpass (task 013 P2): the app-mode vault's passphrase
+# window (askpass/Askpass.h). Its code and window are a static QML module
+# that the binary and tst_askpass both link. It reuses ImportPaths.h,
+# ImportTrust, UrlGuard and the theme reader (ThemeWatcher) unchanged; no
+# D-Bus, no WebEngine, no network module.
+set_source_files_properties(askpass/AskpassWindow.qml PROPERTIES QT_RESOURCE_ALIAS AskpassWindow.qml)
+qt_add_qml_module(hwaskpass
+    URI Hearthwire.Askpass
+    VERSION 1.0
+    STATIC
+    QML_FILES askpass/AskpassWindow.qml
+    SOURCES askpass/Askpass.h askpass/Askpass.cpp
+        src/ImportPaths.h src/ImportTrust.h src/ImportTrust.cpp src/UrlGuard.h
+        src/ThemeWatcher.h src/ThemeWatcher.cpp)
+target_include_directories(hwaskpass PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/askpass ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(hwaskpass PUBLIC Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2)
+
+qt_add_executable(hearthwire-askpass askpass/main.cpp)
+target_link_libraries(hearthwire-askpass PRIVATE hwaskpass hwaskpassplugin)
+# No QML import scan: it would scan all of app/ and link every
+# Hearthwire.Compat.* plugin (the helper runner, the settings store, ...)
+# into the binary. Its one static module is linked above; Qt's own modules
+# load from Qt's folder.
+set_target_properties(hearthwire-askpass PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
+# Hardening (review-4-security Info 4/5): all symbols bound at start (-z now,
+# with RELRO the GOT is then read-only), fortified libc calls where the
+# optimizer runs (_FORTIFY_SOURCE warns at -O0; -U first, so a distribution's
+# own -D_FORTIFY_SOURCE in CXXFLAGS is replaced, not redefined), and never the
+# QML debugger, whatever QT_ENABLE_QML_DEBUG says elsewhere
+# (check_install.py --cmakelists).
+foreach(hw_askpass_target hwaskpass hearthwire-askpass)
+    target_compile_options(${hw_askpass_target} PRIVATE
+        $<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-U_FORTIFY_SOURCE>
+        $<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-D_FORTIFY_SOURCE=3>)
+endforeach()
+target_link_options(hearthwire-askpass PRIVATE -Wl,-z,relro -Wl,-z,now)
+set_property(TARGET hearthwire-askpass PROPERTY QT_ENABLE_QML_DEBUG OFF)
+
+# Folders the install makes are 0755 whatever the umask (the helper refuses
+# a group- or other-writable folder above hearthwire-askpass).
+set(CMAKE_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS
+    OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+
 # --- Install: the binary and its .desktop file (its name is the app id,
 # setDesktopFileName and the notifications' desktop-entry hint).
 if(HW_FIXTURES)
     install(CODE "message(FATAL_ERROR \"A fixture build (HW_FIXTURES=ON) is for tests only and can't be installed\")")
 else()
     install(TARGETS hearthwire-hyprland RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    # A literal lib/, never CMAKE_INSTALL_LIBDIR (lib64 on some systems): the
+    # helper looks only at /usr/lib/hearthwire-hyprland/hearthwire-askpass.
+    install(TARGETS hearthwire-askpass RUNTIME DESTINATION lib/hearthwire-hyprland
+        PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
     install(FILES data/hearthwire-hyprland.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
         PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
 endif()

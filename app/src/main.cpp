@@ -28,7 +28,11 @@
 // The Chat tab runs in Qt WebEngine (task 013) with Chromium's sandbox on:
 // Chromium switches on the command line end with exit 2, and every
 // QTWEBENGINE* variable is dropped before QtWebEngineQuick::initialize(),
-// which runs before QGuiApplication (WebEngineEnv.h).
+// which runs before QGuiApplication (WebEngineEnv.h). The same step drops
+// Qt's generic input plugin variables (tuiotouch would listen on UDP).
+// -plugin and -platform on the command line, and a QT_QPA_PLATFORM outside
+// QpaPolicy.h's list (vnc would serve the window over the network), end
+// with exit 2 before QGuiApplication.
 #include <QCommandLineParser>
 #include <QDBusConnection>
 #include <QDir>
@@ -42,6 +46,7 @@
 #include <QtQml/qqmlextensionplugin.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 
 #include "AppTools.h"
@@ -54,6 +59,7 @@
 #include "Notifier.h"
 #include "PlasmoidHost.h"
 #include "ProcessRunner.h"
+#include "QpaPolicy.h"
 #include "SingleInstance.h"
 #include "ThemeWatcher.h"
 #include "UrlGuard.h"
@@ -96,6 +102,21 @@ int main(int argc, char *argv[])
         std::fprintf(stderr, "hearthwire-hyprland: Chromium switches are not accepted; Qt WebEngine always runs with its sandbox on\n");
         return 2;
     }
+    // Qt's own -plugin and -platform options, then the platform itself
+    // (QpaPolicy.h: no vnc, eglfs, minimal, ...). The value is not changed:
+    // the helper gets it as it is.
+    if (hwRefusedQtOption(argc, argv, "plugin")) {
+        std::fprintf(stderr, "hearthwire-hyprland: -plugin is not accepted; Qt loads no input plugin from the command line\n");
+        return 2;
+    }
+    if (hwRefusedQtOption(argc, argv, "platform")) {
+        std::fprintf(stderr, "hearthwire-hyprland: -platform is not accepted; the platform comes from QT_QPA_PLATFORM\n");
+        return 2;
+    }
+    if (!hwPlatformAllowed(std::getenv("QT_QPA_PLATFORM"))) {
+        std::fprintf(stderr, "hearthwire-hyprland: QT_QPA_PLATFORM names a platform the app does not run on; not starting\n");
+        return 2;
+    }
     hwDropEnvironmentImportPaths();
     hwDropEnvironmentPluginPaths();
     hwDropEnvironmentModulePaths();
@@ -110,9 +131,10 @@ int main(int argc, char *argv[])
     // Desktop sizes, not touch sizes, unless the user chose otherwise.
     if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_MATERIAL_VARIANT"))
         qputenv("QT_QUICK_CONTROLS_MATERIAL_VARIANT", "Dense");
-    // Qt WebEngine: its variables dropped, then initialize(), before
-    // QGuiApplication exists (no WebEngine process starts here; the first
-    // profile, made by the Chat tab, starts them).
+    // Qt WebEngine: its variables (and Qt's input plugin ones) dropped,
+    // then initialize(), before QGuiApplication exists (no WebEngine
+    // process starts here; the first profile, made by the Chat tab, starts
+    // them).
     hwStartWebEngine();
     QGuiApplication app(argc, argv);
     // Some platforms (offscreen, a bare Wayland session) give no icon

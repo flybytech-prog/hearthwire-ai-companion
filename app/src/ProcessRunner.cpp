@@ -327,7 +327,9 @@ bool ProcessRunner::owns(const Job *job, quint64 serial) const
 //   QT_STYLE_OVERRIDE, QT_*SCALE*, QT_FONT_DPI,
 //   QT_WAYLAND_DISABLE_WINDOWDECORATION), XCURSOR_THEME, XCURSOR_SIZE,
 //   GTK_THEME, GDK_SCALE, GDK_DPI_SCALE, GDK_BACKEND, DESKTOP_SESSION,
-//   KDE_FULL_SESSION, KDE_SESSION_VERSION.
+//   KDE_FULL_SESSION, KDE_SESSION_VERSION. QT_QPA_PLATFORM goes on as the
+//   app got it: the app only starts on one of QpaPolicy.h's platforms, and
+//   hearthwire-askpass checks it against the same list again.
 // HEARTHWIRE_FRONTEND=app and the command's own HEARTHWIRE_* words are
 // added afterwards.
 bool ProcessRunner::passedToHelper(const QString &name)

@@ -23,10 +23,16 @@
 //   parser with exit 2, still before the QML engine and any profile.
 // The app itself never adds a Chromium switch and never sets a QTWEBENGINE_*
 // variable (tests/test_app_sync.py checks app/src).
+//
+// The same step drops Qt's generic input plugin variables
+// (QpaPolicy.h hwInputVariable, the list askpass uses too; tuiotouch would
+// listen on UDP 3333, review-5-security N-1), fail closed like the rest.
 #pragma once
 
 #include <QtGlobal>
 #include <QtWebEngineQuick/qtwebenginequickglobal.h>
+
+#include "QpaPolicy.h"
 
 #include <unistd.h>
 
@@ -71,6 +77,12 @@ inline bool hwWebEngineVariable(std::string_view name)
     return false;
 }
 
+// Everything hwStartWebEngine() drops.
+inline bool hwDroppedVariable(std::string_view name)
+{
+    return hwWebEngineVariable(name) || hwInputVariable(name);
+}
+
 inline bool hwUnsetVariable(const char *name)
 {
     return qunsetenv(name);
@@ -81,13 +93,13 @@ inline bool hwWebEngineEnvironmentLeft()
 {
     for (char **entry = environ; entry && *entry; ++entry) {
         const std::string_view text(*entry);
-        if (hwWebEngineVariable(text.substr(0, text.find('='))))
+        if (hwDroppedVariable(text.substr(0, text.find('='))))
             return true;
     }
     return false;
 }
 
-// Drops every variable hwWebEngineVariable names; returns how many names
+// Drops every variable hwDroppedVariable names; returns how many names
 // were dropped, or -1 when some are still there after the last round (the
 // caller must not go on). `unset` is a seam for the test.
 inline int hwDropWebEngineEnvironment(bool (*unset)(const char *) = &hwUnsetVariable)
@@ -100,7 +112,7 @@ inline int hwDropWebEngineEnvironment(bool (*unset)(const char *) = &hwUnsetVari
         for (char **entry = environ; entry && *entry; ++entry) {
             const std::string_view text(*entry);
             const std::string_view name = text.substr(0, text.find('='));
-            if (hwWebEngineVariable(name))
+            if (hwDroppedVariable(name))
                 names.emplace_back(name);
         }
         if (names.empty())
