@@ -280,6 +280,8 @@ TestCase {
         compare(ChatStorage.messageFor("cancelled"), "")
         compare(ChatStorage.messageFor("empty-passphrase"), "")
         compare(ChatStorage.messageFor(""), "")
+        // A folder that is gone shows its own card, not a failure.
+        compare(ChatStorage.messageFor("absent"), "")
         compare(ChatStorage.messageFor("wrong-passphrase"), "wrong-passphrase")
         compare(ChatStorage.messageFor("busy"), "busy")
         compare(ChatStorage.messageFor("lock-busy"), "lock-busy")

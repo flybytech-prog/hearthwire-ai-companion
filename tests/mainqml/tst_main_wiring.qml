@@ -5287,4 +5287,66 @@ TestCase {
         verify(sites[1].id !== "user-0000beef" && ChatSites.isUserSiteId(sites[1].id))
         compare(sites[1].url, testCase.pi.url)
     }
+
+    // 013 build-10 O1: a folder deleted from Settings while the popup stays
+    // open (the app's window never collapses) must reach the Chat tab: the
+    // known state is read again when the Chat tab is shown again.
+    function test_chatTabShownAgainReadsTheFolderState() {
+        var main = loadMain({chatSignInStorage: "encrypted", chatSites: JSON.stringify(["claude"]),
+                             showUsageTab: true, showChatTab: true, popupDefaultTab: "chat"})
+        main.popupTab = "usage"
+        main.chatFinish("status", {ok: true, state: "locked", missing: []})
+        tryCompare(main, "chatOp", "")
+        compare(main.chatVaultState, "locked")
+        compare(main.chatQueue, [])
+        main.popupTab = "chat"
+        tryCompare(main, "chatOp", "status")
+    }
+
+    function test_chatTabShownAgainWithoutAStateAsksNothingExtra() {
+        var main = loadMain({chatSignInStorage: "memory", chatSites: JSON.stringify(["claude"]),
+                             showUsageTab: true, showChatTab: true, popupDefaultTab: "chat"})
+        main.popupTab = "usage"
+        wait(50)
+        main.popupTab = "chat"
+        wait(50)
+        compare(main.chatOp, "")
+        compare(main.chatQueue, [])
+    }
+
+    // 013 build-10 O1 (rest): Settings closing says the folder may have
+    // changed; the known state is read again.
+    function test_vaultMayHaveChangedReadsTheState() {
+        var main = loadMain({chatSignInStorage: "encrypted", chatSites: JSON.stringify(["claude"]),
+                             showUsageTab: true, showChatTab: true, popupDefaultTab: "chat"})
+        main.chatFinish("status", {ok: true, state: "locked", missing: []})
+        tryCompare(main, "chatOp", "")
+        main.vaultMayHaveChanged()
+        tryCompare(main, "chatOp", "status")
+    }
+
+    // 013 review S1: a status already running must not swallow the re-read
+    // after Settings closes (it may carry the pre-delete answer).
+    function test_vaultMayHaveChangedQueuesFreshWhileAStatusRuns() {
+        var main = loadMain({chatSignInStorage: "encrypted", chatSites: JSON.stringify(["claude"]),
+                             showUsageTab: true, showChatTab: true, popupDefaultTab: "chat"})
+        main.chatFinish("status", {ok: true, state: "locked", missing: []})
+        tryCompare(main, "chatOp", "")
+        main.chatEnqueue(["status"], true)
+        tryCompare(main, "chatOp", "status")
+        main.vaultMayHaveChanged()
+        compare(main.chatQueue, ["status"])
+    }
+
+    // An Unlock on a folder deleted meanwhile: the card is Create, quiet.
+    function test_unlockOnAnAbsentFolderShowsTheCreateCard() {
+        var main = loadMain({chatSignInStorage: "encrypted", chatSites: JSON.stringify(["claude"]),
+                             showUsageTab: true, showChatTab: true, popupDefaultTab: "chat"})
+        main.chatFinish("status", {ok: true, state: "locked", missing: []})
+        tryCompare(main, "chatOp", "")
+        main.chatFinish("unlock", {ok: false, error: "absent"})
+        main.chatFinish("status", {ok: true, state: "absent", missing: []})
+        compare(main.chatCard.view, "create")
+        compare(main.chatCard.message, "")
+    }
 }

@@ -458,6 +458,9 @@ function messageFor(error) {
     case "cancelled":
     case "empty-passphrase":
         return ""
+    // The folder is gone (deleted elsewhere): the status read shows Create.
+    case "absent":
+        return ""
     case "wrong-passphrase":
     case "busy":
     case "lock-busy":

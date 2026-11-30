@@ -1042,11 +1042,13 @@ ColumnLayout {
                     case "busy":
                         return storageCard.message
                     case "create":
-                        return i18n("Your sign-ins are kept in an encrypted folder. You choose its passphrase now and enter it once per Plasma session. If you forget it, the saved data can't be recovered.")
+                        return Host.isApp
+                            ? i18n("Your sign-ins are kept in an encrypted folder. You choose its passphrase now and enter it once per sign-in. If you forget it, the saved data can't be recovered.")
+                            : i18n("Your sign-ins are kept in an encrypted folder. You choose its passphrase now and enter it once per Plasma session. If you forget it, the saved data can't be recovered.")
                     case "unlock":
                         return chatView.unlockMethod === "wallet"
                             ? (Host.isApp ? i18n("Open them with the keyring.") : i18n("Open them with KDE Wallet for this Plasma session."))
-                            : i18n("Enter your passphrase to open them for this Plasma session.")
+                            : (Host.isApp ? i18n("Enter your passphrase to open them for this session.") : i18n("Enter your passphrase to open them for this Plasma session."))
                     case "install":
                         return ChatStorage.hasInstallCommand(chatView.installDistro)
                             ? i18n("The encrypted folder for saved sign-ins needs some tools that aren't installed. Install them with this command, then check again:")

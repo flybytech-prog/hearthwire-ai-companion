@@ -180,6 +180,17 @@ ApplicationWindow {
         id: settingsWindow
     }
 
+    // Settings can delete or change the encrypted folder while the Chat tab
+    // stays shown: when it closes, the Chat tab reads the state again.
+    Connections {
+        target: settingsWindow
+        function onVisibleChanged() {
+            if (!settingsWindow.visible && window.plasmoidItem
+                    && typeof window.plasmoidItem.vaultMayHaveChanged === "function")
+                window.plasmoidItem.vaultMayHaveChanged()
+        }
+    }
+
     // Fixture builds only (SpikeChecks.qml is not in a release build).
     Loader {
         active: App.fixtures
