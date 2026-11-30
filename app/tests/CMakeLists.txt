@@ -99,7 +99,8 @@ target_compile_definitions(tst_apptools PRIVATE
 # through ProcessRunner), except the one reviewed chat-link opener: the
 # synced LinkOut.js, exactly its bytes, directly in --synced (task 013 Q1 = B).
 add_test(NAME app_starts_nothing_else COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_no_opener.py
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_SOURCE_DIR}/../qml --synced ${HW_SYNCED})
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_SOURCE_DIR}/../qml ${CMAKE_CURRENT_SOURCE_DIR}/../askpass
+    --synced ${HW_SYNCED})
 set_tests_properties(app_starts_nothing_else PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
 # Its own rows (review-7-security LOW-1): every pattern, fed from a scratch
 # folder, is found; a clean control is not.
@@ -228,6 +229,22 @@ target_compile_definitions(tst_webengineenv PRIVATE HW_APP_BINARY="$<TARGET_FILE
 add_test(NAME tst_webengineenv COMMAND tst_webengineenv)
 set_tests_properties(tst_webengineenv PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 120)
 
+# hearthwire-askpass (task 013 P2): its argv, writer, window, logging and
+# hardening in this process, and the real binary's exits and signals.
+hw_test(tst_askpass hwaskpass hwaskpassplugin Qt6::Quick Qt6::QuickControls2)
+# A library preloaded into the binary by one test: it writes to fd 1 while
+# the window is up (the answer must not be on fd 1). Never installed.
+add_library(hw_askpass_stdout_writer MODULE askpass_stdout_writer.cpp)
+add_dependencies(tst_askpass hearthwire-askpass hw_askpass_stdout_writer)
+# As the binary: only its own module (no scan linking the Compat plugins in).
+set_target_properties(tst_askpass PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
+target_compile_definitions(tst_askpass PRIVATE HW_ASKPASS_BINARY="$<TARGET_FILE:hearthwire-askpass>"
+    HW_ASKPASS_STDOUT_WRITER="$<TARGET_FILE:hw_askpass_stdout_writer>")
+# The gate maps root (podman keep-id; its runs 20261127T013052Z and
+# 014821Z ran the window-dependent binary tests): there a skip of them is a
+# failure (review-4 L3, review-4-security Low-4).
+set_tests_properties(tst_askpass PROPERTIES ENVIRONMENT "${hw_test_env};HW_REQUIRE_BINARY_TESTS=1")
+
 # The synced trees themselves, checked independently of the sync tools.
 add_test(NAME synced_tree_has_no_kde
     COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_synced.py ${HW_SYNCED} ${HW_QMLTESTS})
@@ -238,19 +255,28 @@ set_tests_properties(synced_tree_has_no_kde PROPERTIES ENVIRONMENT "${hw_test_en
 # and (below) in the staged install. readelf is required, as dbus-run-session.
 find_program(HW_READELF readelf REQUIRED)
 add_test(NAME app_runpath COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_install.py
-    --readelf ${HW_READELF} --runpath $<TARGET_FILE:hearthwire-hyprland> $<TARGET_FILE:hearthwire-qmltests>)
+    --readelf ${HW_READELF} --runpath $<TARGET_FILE:hearthwire-hyprland> $<TARGET_FILE:hearthwire-askpass>
+    $<TARGET_FILE:hearthwire-qmltests>)
 set_tests_properties(app_runpath PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
+# askpass is linked with immediate binding and RELRO (check_install.py --bindnow).
+add_test(NAME app_askpass_bindnow COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_install.py
+    --readelf ${HW_READELF} --bindnow $<TARGET_FILE:hearthwire-askpass>)
+set_tests_properties(app_askpass_bindnow PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
 
 # Install layout (R3.3): a staged `cmake --install --prefix /usr` holds
-# exactly the binary and the .desktop file. A fixture build can't install.
+# exactly the two binaries and the .desktop file. A fixture build can't install.
+# The askpass rule names a literal lib/ (check_install.py --cmakelists).
 if(NOT HW_FIXTURES)
     set(hw_stage ${CMAKE_BINARY_DIR}/stage)
     add_test(NAME app_install_layout COMMAND ${CMAKE_COMMAND} -E env DESTDIR=${hw_stage}
-        sh -c "rm -rf -- \"$0\" && \"$1\" --install \"$2\" --prefix /usr >/dev/null && \"$3\" -I -B \"$4\" --stage \"$0\" --readelf \"$5\""
+        sh -c "umask 002 && rm -rf -- \"$0\" && \"$1\" --install \"$2\" --prefix /usr >/dev/null && \"$3\" -I -B \"$4\" --stage \"$0\" --readelf \"$5\""
         ${hw_stage} ${CMAKE_COMMAND} ${CMAKE_BINARY_DIR} ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_install.py
         ${HW_READELF})
     set_tests_properties(app_install_layout PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 120 RUN_SERIAL TRUE)
 endif()
+add_test(NAME app_askpass_install_rule COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_install.py
+    --cmakelists ${CMAKE_CURRENT_SOURCE_DIR}/../CMakeLists.txt)
+set_tests_properties(app_askpass_install_rule PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
 set(hw_desktop ${CMAKE_CURRENT_SOURCE_DIR}/../data/hearthwire-hyprland.desktop)
 find_program(HW_DESKTOP_FILE_VALIDATE desktop-file-validate)
 if(HW_DESKTOP_FILE_VALIDATE)
