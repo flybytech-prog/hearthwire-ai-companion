@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import org.kde.kirigami as Kirigami
 import "../../plasmoid/contents/ui"
+import "../../plasmoid/contents/ui/Host.js" as Host
 
 // ChatView with a stub web view: when the web view starts and with which
 // profile it is built. Qt WebEngine is never loaded here.
@@ -767,7 +768,7 @@ TestCase {
         compare(unlock.text, "Unlock…")
         verify(!passphrase.visible)
         view.unlockMethod = "wallet"
-        compare(unlock.text, "Unlock with KDE Wallet")
+        compare(unlock.text, Host.isApp ? "Unlock with keyring" : "Unlock with KDE Wallet")
         verify(passphrase.visible)
         verify(!setup.visible)
         unlock.clicked()
@@ -782,14 +783,16 @@ TestCase {
         setup.clicked()
         compare(testCase.requests[testCase.requests.length - 1], "wallet-setup")
         compare(findChild(view, "storageCard").message,
-                "The key in KDE Wallet no longer opens the encrypted folder. Set it up again, or use your passphrase.")
+                Host.isApp ? "The key in the keyring no longer opens the encrypted folder. Set it up again, or use your passphrase."
+                           : "The key in KDE Wallet no longer opens the encrypted folder. Set it up again, or use your passphrase.")
         view.card = {view: "unlock", message: "not-set-up"}
         verify(setup.visible)
         view.card = {view: "unlock", message: "wallet-failed"}
         verify(!setup.visible)
         view.card = {view: "busy", message: "unlock-wallet"}
         compare(findChild(view, "storageCard").message,
-                "Unlocking with KDE Wallet… If KDE Wallet asks for its password, answer its window.")
+                Host.isApp ? "Unlocking with the keyring… If it asks for its password, answer its window."
+                           : "Unlocking with KDE Wallet… If KDE Wallet asks for its password, answer its window.")
     }
 
     // M1: a key set up but not applied is said on the card.

@@ -217,6 +217,10 @@ PlasmoidItem {
     property var chatVaultMissing: []
     // The KDE Wallet key slot as status reports it: "", set-up, off, unavailable.
     property string chatVaultWallet: ""
+    // The app's keyring (Secret Service) as status reports it: "" or
+    // "secret-service", and how it stores secrets: "", plain, encrypted, unknown.
+    property string chatVaultKeyring: ""
+    property string chatVaultKeyringStorage: ""
     // Settings → General → Unlock with; used only when the slot is set up.
     readonly property string chatUnlockSetting:
         ChatStorage.normalizeUnlockMethod(Plasmoid.configuration.chatVaultUnlock)
@@ -1195,6 +1199,8 @@ PlasmoidItem {
                 root.chatVaultState = reply.state
                 root.chatVaultMissing = reply.missing || []
                 root.chatVaultWallet = reply.wallet || ""
+                root.chatVaultKeyring = reply.keyring || ""
+                root.chatVaultKeyringStorage = reply.keyringStorage || ""
             } else {
                 root.chatVaultState = "error"
                 root.chatVaultError = reply.error || "failed"

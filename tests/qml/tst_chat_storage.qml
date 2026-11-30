@@ -703,6 +703,76 @@ TestCase {
     }
 
     // M1: Unlock with shows the real slot, and a slot not applied.
+    // --- 014 phase B: the app's keyring (Secret Service) ---------------------
+
+    function test_keyringTool() {
+        compare(ChatStorage.WALLET_TOOLS, ["kwallet-query", "qdbus6", "openssl", "secret-tool"])
+        compare(ChatStorage.TOOL_PACKAGES.arch["secret-tool"], "libsecret")
+        compare(ChatStorage.TOOL_PACKAGES.fedora["secret-tool"], "libsecret")
+        compare(ChatStorage.TOOL_PACKAGES.debian["secret-tool"], "libsecret-tools")
+        compare(ChatStorage.TOOL_PACKAGES.other["secret-tool"], "secret-tool")
+        compare(ChatStorage.installCommand(["secret-tool"], "arch"), "sudo pacman -S --needed libsecret")
+        compare(ChatStorage.installCommand(["secret-tool"], "fedora"), "sudo dnf install libsecret")
+        compare(ChatStorage.installCommand(["secret-tool"], "debian"), "sudo apt install libsecret-tools")
+        compare(ChatStorage.installCommand(["secret-tool"], "other"), "secret-tool")
+        compare(ChatStorage.installCommand(["secret-tool", "openssl"], "arch"), "sudo pacman -S --needed openssl libsecret")
+    }
+
+    function test_keyringStatusReply() {
+        // Missing tools keep the table's order (secret-tool last).
+        compare(ChatStorage.parseReply(
+            "{\"ok\":true,\"state\":\"locked\",\"wallet\":\"off\",\"keyring\":\"secret-service\",\"keyringStorage\":\"plain\",\"missing\":[\"secret-tool\",\"openssl\"]}"),
+            {ok: true, state: "locked", wallet: "off", missing: ["openssl", "secret-tool"],
+             keyring: "secret-service", keyringStorage: "plain"})
+        compare(ChatStorage.parseReply(
+            "{\"ok\":true,\"state\":\"unlocked\",\"wallet\":\"set-up\",\"keyring\":\"secret-service\",\"keyringStorage\":\"encrypted\"}"),
+            {ok: true, state: "unlocked", wallet: "set-up", missing: [],
+             keyring: "secret-service", keyringStorage: "encrypted"})
+        // An odd storage word is "unknown"; an odd keyring word is dropped.
+        compare(ChatStorage.parseReply(
+            "{\"ok\":true,\"state\":\"locked\",\"wallet\":\"off\",\"keyring\":\"secret-service\",\"keyringStorage\":\"evil\"}").keyringStorage,
+            "unknown")
+        compare(ChatStorage.parseReply(
+            "{\"ok\":true,\"state\":\"locked\",\"wallet\":\"off\",\"keyring\":\"kwallet\",\"keyringStorage\":\"plain\"}"),
+            {ok: true, state: "locked", wallet: "off", missing: []})
+        // A Plasma reply has neither field.
+        compare(ChatStorage.parseReply("{\"ok\":true,\"state\":\"locked\",\"wallet\":\"off\"}"),
+                {ok: true, state: "locked", wallet: "off", missing: []})
+    }
+
+    function test_keyringWarning() {
+        compare(ChatStorage.keyringWarning("secret-service", "plain"), "plain")
+        compare(ChatStorage.keyringWarning("secret-service", "unknown"), "unknown")
+        compare(ChatStorage.keyringWarning("secret-service", "encrypted"), "")
+        // Odd, missing or empty storage words warn as unknown (fail closed).
+        compare(ChatStorage.keyringWarning("secret-service", ""), "unknown")
+        compare(ChatStorage.keyringWarning("secret-service", undefined), "unknown")
+        compare(ChatStorage.keyringWarning("secret-service", "Plain"), "unknown")
+        // Anything but the exact keyring word never warns (the widget).
+        compare(ChatStorage.keyringWarning("", "plain"), "")
+        compare(ChatStorage.keyringWarning(undefined, "plain"), "")
+        compare(ChatStorage.keyringWarning(null, "unknown"), "")
+        compare(ChatStorage.keyringWarning("kwallet", "plain"), "")
+        compare(ChatStorage.keyringWarning("Secret-Service", "plain"), "")
+    }
+
+    function test_keyringNeedsConfirm() {
+        compare(ChatStorage.keyringNeedsConfirm("plain"), true)
+        compare(ChatStorage.keyringNeedsConfirm("unknown"), true)
+        compare(ChatStorage.keyringNeedsConfirm(""), true)
+        compare(ChatStorage.keyringNeedsConfirm(undefined), true)
+        compare(ChatStorage.keyringNeedsConfirm("Encrypted"), true)
+        compare(ChatStorage.keyringNeedsConfirm("encrypted"), false)
+    }
+
+    // The keyring changes no unlock word and no error code.
+    function test_keyringKeepsTheUnlockContract() {
+        compare(ChatStorage.UNLOCK_METHODS, ["passphrase", "wallet"])
+        compare(ChatStorage.vaultCommand("add-key", 1, 2, "wallet"),
+                "env HEARTHWIRE_RUN=1 HEARTHWIRE_APPLET=2 python3 -P -m hearthwire --vault add-key --method wallet")
+        compare(ChatStorage.parseReply("{\"ok\":false,\"error\":\"wallet-closed\"}"), {ok: false, error: "wallet-closed"})
+    }
+
     function test_walletChoice() {
         compare(ChatStorage.walletChoice("wallet", "set-up"), { shown: "wallet", notApplied: false })
         compare(ChatStorage.walletChoice("passphrase", "set-up"), { shown: "wallet", notApplied: true })

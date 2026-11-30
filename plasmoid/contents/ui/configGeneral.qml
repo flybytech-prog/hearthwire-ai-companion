@@ -192,6 +192,12 @@ KCM.SimpleKCM {
     // The KDE Wallet key slot as status reports it: "", set-up, off, unavailable.
     property string vaultWallet: ""
     property bool confirmingWalletOff: false
+    // The app's keyring as status reports it (see ChatStorage.keyringWarning).
+    property string vaultKeyring: ""
+    property string vaultKeyringStorage: ""
+    readonly property string keyringWarning: ChatStorage.keyringWarning(page.vaultKeyring, page.vaultKeyringStorage)
+    // Setting up the keyring while it isn't encrypted asks first (app only).
+    property bool confirmingKeyringOn: false
     // Unlock with shows the real key slot: KDE Wallet while one is set up,
     // also before Apply (see walletNotApplied).
     readonly property var walletChoice: ChatStorage.walletChoice(page.cfg_chatVaultUnlock, page.vaultWallet)
@@ -290,10 +296,13 @@ KCM.SimpleKCM {
     // only then chosen; Passphrase removes the wallet's key after a confirm.
     function chooseUnlock(method) {
         page.confirmingWalletOff = false
+        page.confirmingKeyringOn = false
         if (method === "wallet") {
             // A key that is already set up is just chosen again.
             if (page.unlockShown === "wallet")
                 page.useWalletSlot()
+            else if (Host.isApp && ChatStorage.keyringNeedsConfirm(page.vaultKeyringStorage))
+                page.confirmingKeyringOn = true
             else
                 page.runVault("add-key", "wallet")
         } else if (page.vaultWallet === "set-up") {
@@ -332,6 +341,11 @@ KCM.SimpleKCM {
             page.vaultState = reply.ok && reply.state ? reply.state : "error"
             page.vaultMissing = reply.missing || []
             page.vaultWallet = reply.ok && reply.wallet ? reply.wallet : ""
+            page.vaultKeyring = reply.ok && reply.keyring ? reply.keyring : ""
+            page.vaultKeyringStorage = reply.ok && reply.keyringStorage ? reply.keyringStorage : ""
+            // The keyring turned out to be encrypted: the open question is moot.
+            if (page.vaultKeyringStorage === "encrypted")
+                page.confirmingKeyringOn = false
             page.syncUnlockChoice()
             return
         }
@@ -765,6 +779,9 @@ KCM.SimpleKCM {
     }
 
     function vaultText(code) {
+        // The one text that names where the key stayed (the widget's is below).
+        if (Host.isApp && code === "deleted-wallet-left")
+            return i18n("The encrypted folder was deleted, but its key could not be removed from the keyring (item encrypted-chat-folder of application hearthwire). Remove it in your keyring manager.")
         switch (code) {
         case "":
             return ""
@@ -773,18 +790,28 @@ KCM.SimpleKCM {
         case "deleted":
             return i18n("Encrypted folder deleted.")
         case "wallet-on":
+            if (Host.isApp)
+                return i18n("The keyring is set up. Apply to unlock with it.")
             return i18n("KDE Wallet is set up. Apply to unlock with it.")
         case "wallet-off":
+            if (Host.isApp)
+                return i18n("The key was removed from the keyring. The passphrase unlocks the folder.")
             return i18n("The key was removed from KDE Wallet. The passphrase unlocks the folder.")
         case "missing-tool":
             return i18n("A required tool is missing. Nothing was changed.")
         case "wallet-disabled":
+            if (Host.isApp)
+                return i18n("No keyring (Secret Service) is running. Start one, such as GNOME Keyring, first.")
             return i18n("KDE Wallet is turned off. Turn it on in System Settings first.")
         case "wallet-failed":
+            if (Host.isApp)
+                return i18n("The keyring didn't answer or was cancelled. Try again.")
             return i18n("KDE Wallet didn't answer or was cancelled. Try again.")
         case "deleted-wallet-left":
             return i18n("The encrypted folder was deleted, but its key could not be removed from KDE Wallet (folder Hearthwire, entry encrypted-chat-folder). Remove it in KWalletManager.")
         case "wallet-write-failed":
+            if (Host.isApp)
+                return i18n("Couldn't set up the keyring. The passphrase still unlocks the folder.")
             return i18n("Couldn't set up KDE Wallet. The passphrase still unlocks the folder.")
         case "wrong-passphrase":
             return i18n("Wrong passphrase. Nothing was changed.")
@@ -1357,7 +1384,7 @@ KCM.SimpleKCM {
                 valueRole: "value"
                 model: [
                     {value: "passphrase", text: i18n("Passphrase")},
-                    {value: "wallet", text: i18n("KDE Wallet")}
+                    {value: "wallet", text: Host.isApp ? i18n("Keyring (Secret Service)") : i18n("KDE Wallet")}
                 ]
                 onActivated: page.chooseUnlock(currentValue)
             }
@@ -1368,8 +1395,52 @@ KCM.SimpleKCM {
                 Layout.preferredWidth: Kirigami.Units.iconSizes.medium
             }
             Kirigami.ContextualHelpButton {
+                visible: !Host.isApp
                 toolTipText: i18n("KDE Wallet: a random key for the encrypted folder is kept in your wallet, so the folder opens without typing the passphrase: at Plasma start when the wallet is already open, else with one click (KDE Wallet may ask for its own password). Anyone who can use your open wallet can open the folder too. The passphrase keeps working and is always offered. Setting it up asks for the passphrase once. Choosing Passphrase again removes the key from the wallet. Needs an encrypted folder and KDE Wallet turned on.")
             }
+            Kirigami.ContextualHelpButton {
+                visible: Host.isApp
+                toolTipText: i18n("Keyring (Secret Service): a random key for the encrypted folder is kept in your keyring, so the folder opens without typing the passphrase, without a prompt while the keyring is open. Anyone who can use your open keyring can open the folder too, and if the keyring has no password its content is stored unencrypted on disk. The passphrase keeps working and is always offered. Setting it up asks for the passphrase once. Choosing Passphrase again removes the key from the keyring. Needs an encrypted folder and a running keyring.")
+            }
+        }
+
+        // The app's keyring may keep the key unencrypted on disk: warn under the row.
+        Kirigami.InlineMessage {
+            objectName: "keyringWarning"
+            Layout.fillWidth: true
+            visible: Host.isApp && page.keyringWarning !== ""
+            type: Kirigami.MessageType.Warning
+            text: page.keyringWarning === "plain"
+                ? i18n("Your keyring has no password, so what is stored in it, including this folder's key if you use it here, is kept unencrypted on disk.")
+                : i18n("Couldn't tell whether your keyring is encrypted. If it has no password, what is stored in it, including this folder's key if you use it here, is kept unencrypted on disk.")
+        }
+
+        // Cancel comes first and is the default: nothing is set up until Continue.
+        Kirigami.InlineMessage {
+            objectName: "keyringOnConfirm"
+            Layout.fillWidth: true
+            visible: Host.isApp && page.confirmingKeyringOn
+            type: Kirigami.MessageType.Warning
+            text: page.vaultKeyringStorage === "plain"
+                ? i18n("Your keyring has no password, so the key that opens your saved sign-ins is stored unencrypted on disk. Anyone who can read your files (a backup, a disk without full-disk encryption) can open them. Continue?")
+                : i18n("Hearthwire can't tell whether your keyring has a password. If it has none, the key that opens your saved sign-ins is stored unencrypted on disk, and anyone who can read your files (a backup, a disk without full-disk encryption) can open them. Continue?")
+            actions: [
+                Kirigami.Action {
+                    objectName: "keyringOnCancel"
+                    text: i18n("Cancel")
+                    icon.name: "dialog-cancel"
+                    onTriggered: page.confirmingKeyringOn = false
+                },
+                Kirigami.Action {
+                    objectName: "keyringOnContinue"
+                    text: i18n("Continue")
+                    icon.name: "dialog-ok-apply"
+                    onTriggered: {
+                        page.confirmingKeyringOn = false
+                        page.runVault("add-key", "wallet")
+                    }
+                }
+            ]
         }
 
         Kirigami.InlineMessage {
@@ -1377,11 +1448,12 @@ KCM.SimpleKCM {
             Layout.fillWidth: true
             visible: page.walletNotApplied && !page.confirmingWalletOff
             type: Kirigami.MessageType.Information
-            text: i18n("A KDE Wallet key is set up but not applied. Apply to use it, or remove the key.")
+            text: Host.isApp ? i18n("A keyring key is set up but not applied. Apply to use it, or remove the key.")
+                : i18n("A KDE Wallet key is set up but not applied. Apply to use it, or remove the key.")
             actions: [
                 // Chooses KDE Wallet again; Apply then uses it.
                 Kirigami.Action {
-                    text: i18n("Use KDE Wallet")
+                    text: Host.isApp ? i18n("Use keyring") : i18n("Use KDE Wallet")
                     icon.name: "dialog-ok-apply"
                     onTriggered: page.useWalletSlot()
                 },
@@ -1399,7 +1471,8 @@ KCM.SimpleKCM {
             Layout.fillWidth: true
             visible: page.confirmingWalletOff
             type: Kirigami.MessageType.Warning
-            text: i18n("Stop unlocking with KDE Wallet? Its key is removed from the wallet now; the passphrase unlocks the folder.")
+            text: Host.isApp ? i18n("Stop unlocking with the keyring? Its key is removed from the keyring now; the passphrase unlocks the folder.")
+                : i18n("Stop unlocking with KDE Wallet? Its key is removed from the wallet now; the passphrase unlocks the folder.")
             actions: [
                 Kirigami.Action {
                     text: i18n("Remove key")
@@ -1427,8 +1500,10 @@ KCM.SimpleKCM {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 text: ChatStorage.hasInstallCommand(page.installDistro)
-                    ? i18n("Unlocking with KDE Wallet needs tools that aren't installed. Install them with:")
-                    : i18n("Unlocking with KDE Wallet needs tools that aren't installed. Install the packages that provide them with your distribution's package manager:")
+                    ? (Host.isApp ? i18n("Unlocking with the keyring needs tools that aren't installed. Install them with:")
+                        : i18n("Unlocking with KDE Wallet needs tools that aren't installed. Install them with:"))
+                    : (Host.isApp ? i18n("Unlocking with the keyring needs tools that aren't installed. Install the packages that provide them with your distribution's package manager:")
+                        : i18n("Unlocking with KDE Wallet needs tools that aren't installed. Install the packages that provide them with your distribution's package manager:"))
             }
             QQC2.TextField {
                 Layout.fillWidth: true
