@@ -8,7 +8,8 @@ The passphrase never passes through this process. gocryptfs runs kdialog
 itself (``-extpass``) and reads the answer from kdialog's stdout. Changing the
 passphrase hands the second kdialog's stdout to gocryptfs's stdin through a
 pipe whose ends this process only holds, never reads. Every child gets an
-argv list with no shell and stdin/stdout/stderr on /dev/null. The exceptions
+argv list with no shell, an environment without any ``HEARTHWIRE_*`` variable
+(``child_environment``) and stdin/stdout/stderr on /dev/null. The exceptions
 are those pipe ends and the version line of ``gocryptfs -version``. Streams
 must be /dev/null: the gocryptfs daemon keeps whatever it inherited until
 unmount, so a pipe would block its reader (Plasma's DataSource) for hours.
@@ -64,6 +65,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from . import frontend, secretkey, termination, walletkey
+from .childenv import child_environment
 from .webdata import (
     APP_DIR,
     PRIVATE_MODE,
@@ -482,7 +484,7 @@ def _run(argv: Sequence[str], *, stdin=subprocess.DEVNULL, stdout=subprocess.DEV
          timeout: Optional[float] = None, config: Optional[str] = None,
          timeout_error: str = "os-error", mode: str = frontend.PLASMA, interruptible: bool = True,
          settling: Optional[Callable[[], bool]] = None) -> int:
-    """Run one child: argv list, no shell, stderr always on /dev/null.
+    """Run one child: argv list, no shell, stderr always on /dev/null, env from child_environment.
 
     Task 011c: the child gets its own process group. When it did not finish (a
     stop signal while ``interruptible``, or ``timeout``) that group is stopped,
@@ -501,6 +503,7 @@ def _run(argv: Sequence[str], *, stdin=subprocess.DEVNULL, stdout=subprocess.DEV
             stdout=stdout,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            env=child_environment(),
             process_group=0,
         )
     except OSError:
@@ -525,6 +528,8 @@ def _spawn(argv: Sequence[str], *, stdin=subprocess.DEVNULL, stdout=subprocess.D
            env: Optional[Mapping[str, str]] = None, mode: str = frontend.PLASMA) -> subprocess.Popen:
     """Start one child without waiting: argv list, no shell, stderr on /dev/null.
 
+    ``env`` (default: this process's environment) goes through child_environment.
+
     Only for steps that may wait for the user, so none starts after a stop signal (task 011d).
     """
     termination.check()
@@ -536,7 +541,7 @@ def _spawn(argv: Sequence[str], *, stdin=subprocess.DEVNULL, stdout=subprocess.D
             stdout=stdout,
             stderr=subprocess.DEVNULL,
             close_fds=True,
-            env=None if env is None else dict(env),
+            env=child_environment(env),
             process_group=0,  # Task 011c: termination.stop reaches what it starts.
         )
     except OSError:

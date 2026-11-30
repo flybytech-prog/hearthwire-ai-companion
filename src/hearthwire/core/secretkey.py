@@ -72,6 +72,7 @@ from collections.abc import Sequence
 from typing import Optional
 
 from . import termination, walletkey
+from .childenv import child_environment
 from .webdata import HelperError, _close, data_base, open_base, open_child_dir
 
 # =====================================================================================
@@ -252,6 +253,7 @@ def _query(argv: Sequence[str]) -> Optional[str]:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            env=child_environment(),  # Task 014: no HEARTHWIRE_* (childenv.py).
             process_group=0,
         )
     except OSError:
@@ -292,6 +294,7 @@ def _spawn(argv: Sequence[str], *, stdin=subprocess.DEVNULL, stdout=subprocess.D
             stdout=stdout,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            env=child_environment(),  # Task 014: no HEARTHWIRE_* (childenv.py).
             process_group=0,
         )
     except OSError:

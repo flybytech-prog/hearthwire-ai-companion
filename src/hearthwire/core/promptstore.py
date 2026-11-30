@@ -37,6 +37,7 @@ from contextlib import contextmanager
 from typing import Optional
 
 from . import frontend, termination, vault
+from .childenv import child_environment
 from .webdata import HelperError, _close, _descriptors, open_child_dir
 
 OPERATIONS = ("list", "add", "replace", "remove", "set-persona")
@@ -282,6 +283,7 @@ def _run_dialog(argv: list[str], stdout: int) -> int:
             stdout=stdout,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            env=child_environment(),  # Task 014: no HEARTHWIRE_* (childenv.py).
             process_group=0,
         )
     except OSError:

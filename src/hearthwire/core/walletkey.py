@@ -40,6 +40,7 @@ from collections.abc import Sequence
 from typing import Optional
 
 from . import termination
+from .childenv import child_environment
 from .webdata import HelperError, _close
 
 # =====================================================================================
@@ -260,6 +261,7 @@ def _query(argv: Sequence[str], timeout: Optional[float] = None) -> Optional[str
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            env=child_environment(),  # Task 014: no HEARTHWIRE_* (childenv.py).
             timeout=QUERY_TIMEOUT if timeout is None else timeout,
             check=False,
         )
@@ -287,6 +289,7 @@ def _spawn(argv: Sequence[str], *, stdin=subprocess.DEVNULL, stdout=subprocess.D
             stdout=stdout,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            env=child_environment(),  # Task 014: no HEARTHWIRE_* (childenv.py).
             process_group=0,
         )
     except OSError:
@@ -495,6 +498,7 @@ def entries_equal(tools: dict[str, str], wallet: str, first_folder: str, second_
             stderr=subprocess.DEVNULL,
             close_fds=True,
             pass_fds=(first, second),
+            env=child_environment(),  # Task 014: no HEARTHWIRE_* (childenv.py).
             timeout=QUERY_TIMEOUT * 5,
             check=False,
         )
