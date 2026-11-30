@@ -323,8 +323,28 @@ Navigation in a site view (main frame unless noted):
   `ChatSites.displayHost`); only Open hands it to the system browser. One
   prompt at a time; requests while one is shown or within 3 seconds after
   the last one was shown or answered are dropped, as are addresses without
-  a readable host. `Qt.openUrlExternally` is called only by that Open and
-  by the toolbar's **Open in browser**.
+  a readable host. `Qt.openUrlExternally` is called only in `LinkOut.js`,
+  from that Open and from the toolbar's **Open in browser**, and only for an
+  `https:` or `http:` address of at most 4096 characters; every other scheme
+  is refused.
+- An `http:` address is not secure, so before the first open of a site the
+  prompt says so ("not secure", Open / Cancel, Cancel is the default). It is
+  asked once per site: the origin `http://host:port` (port 80 when absent)
+  is stored on Open in `chatHttpWarnedSites` (StringList, canonical origins
+  only, the newest 200; never in a settings backup), and later opens of that
+  site go straight through. The toolbar's **Open in browser** asks the same
+  way for an `http:` page. `https:` is unchanged.
+- A prompt a page asks for (a clicked link to another site, a clicked new
+  window) appears only when the user gave real pointer or key input to that
+  view within the last second, and not with input from before the last
+  prompt was answered or dropped; page scripts make no such input. After
+  Cancel no new page-asked prompt appears until the next real input. The
+  toolbar is not limited this way. For every site except Local the prompt
+  never offers an address on this computer or a private, link-local or
+  `0.0.0.0/8` IP literal, `http:` or `https:`. Local's own exact origin is
+  the only local address Local may ask for, in a clicked window or
+  navigation. The prompt shows `host:port` when the port is not the scheme's
+  default.
 - Other `https:` navigations, such as sign-in redirects and form posts, stay
   in the view, so sign-in flows keep working. While the main frame is on a
   host outside the site, sign-in and custom hosts, a plain-text notice "You
@@ -347,15 +367,22 @@ New windows requested by a page:
   user-initiated (a click); script-opened windows are dropped.
 - Any other `https:` window, or a sign-in window opened from the overlay,
   gets the same "Open <host> in your browser?" prompt, and only when you
-  clicked to open it; windows a page opens by itself are dropped.
-- Everything else is blocked, including every `http:` window (Local too) and
-  windows to this computer from any site except Local. A Local sign-in
-  window that would start on this computer is dropped too, because it would
-  skip the port owner check.
+  clicked to open it; windows a page opens by itself are dropped. A clicked
+  `http:` window gets the prompt too, with the "not secure" wording until
+  its site was acknowledged. An `http:` main-frame navigation to another
+  site, with real input as above, reaches the prompt the same way; same-site
+  navigation is as before.
+- Everything else is blocked, including windows to this computer from any
+  site except Local, and windows to a private, link-local or `0.0.0.0/8` IP
+  literal from any built-in or added site. Local reaches this computer or
+  such a literal, over `http:` or `https:`, only at its own exact origin
+  (scheme, host and port); every other local target is blocked. A Local
+  sign-in window that would start on this computer is dropped too, because
+  it would skip the port owner check.
 
 **Open in browser** is offered only for a page of the current site: an
-`https:` page (not on this computer, except for Local), or Local's own `http:`
-loopback address.
+`https:` page (not on this computer, except for Local), an `http:` page
+after the once-per-site warning, or Local's own `http:` loopback address.
 
 Gemini sign-in may be refused by Google inside embedded browsers. The
 Microsoft Copilot host lists are a best guess; a wrong entry only changes
@@ -1645,6 +1672,12 @@ exactly as in 1.1.0.
   `{"ok":false,"error":"bad-frontend"}` on stdout with exit status 2 (usage
   errors stay argparse's, exit 2 with a message on stderr). The value is never
   echoed.
+- The helper never passes any `HEARTHWIRE_*` variable to a program it starts
+  (`core/childenv.py`: gocryptfs and what it runs, the dialog, the `-passwd`
+  relay, fusermount3, secret-tool, busctl, openssl, kwallet-query, qdbus6,
+  kdialog, the login shell). Only the worker, a fork of the helper that
+  starts no program itself, keeps them. The helper's own environment is not
+  changed.
 - App id: `APP_APPLET_ID = 2147483648` (2**31). In app mode every `--applet`
   must be that id; in Plasma mode that id is refused. Both are
   `{"ok":false,"error":"applet-not-found"}` (exit 0), for `--web-data`,
@@ -1697,19 +1730,149 @@ exactly as in 1.1.0.
   runs, and as the new-passphrase dialog. Each mode takes only its own
   dialog in all three places: app mode only that path (never kdialog),
   Plasma mode only an absolute kdialog (never `hearthwire-askpass`).
-- KDE Wallet (app mode, until the app's own keyring unlock, slice 014): the
-  wallet slot belongs to the Plasma widget and is never used or changed.
-  `status` replies `"wallet":"unavailable"` with no wallet `missing` list and
-  runs no wallet tool; `add-key`, `remove-key`, `auto-unlock` and `unlock
-  --method wallet` reply `{"ok":false,"error":"wallet-disabled"}` before
-  anything is touched. `destroy` and `--web-data purge` still delete the
-  shared folder and its key slots, but run no wallet tool in app mode, so a
-  wallet entry the widget made stays there (useless without the slot) until
-  the widget's remove or uninstall; purge's reply then has no
-  `wallet-entry`. Both skip the wallet by their own app-mode check, not only
-  because app mode finds no wallet tools, and the vault's argv check refuses
-  every kwallet-query, qdbus6 and openssl argv, and the `kwallet-query`
-  extpass, in app mode.
+- KDE Wallet (app mode): the wallet slot (`vault-keys/wallet.conf`) belongs
+  to the Plasma widget and is never used or changed. The vault's argv check
+  refuses every kwallet-query and qdbus6 argv, and the `kwallet-query`
+  extpass, in app mode; Plasma mode refuses every `secret-tool` and
+  `busctl` argv and the `secret-tool` extpass in the same way, so neither
+  mode runs the other's tools. `openssl rand -hex 32` is the one program
+  both modes may run. `destroy` and `--web-data purge` still delete the shared folder and
+  its key slots, but run no wallet tool in app mode, so a wallet entry the
+  widget made stays there (useless without the slot) until the widget's
+  remove or uninstall; purge's reply then has no `wallet-entry`.
+- Secret Service (app mode, task 014): the method `wallet` means the
+  session keyring through libsecret's `secret-tool` (`core/secretkey.py`).
+  Plasma mode is unchanged and never runs `secret-tool` or `busctl`.
+  - Key slot: `vault-keys/secret-service.conf` (mode 0400; with `.new`,
+    gocryptfs's `.tmp` and `.old` while a set-up swaps), separate from
+    `wallet.conf`, made and swapped in by the same staging, commit and
+    rollback steps as the KDE Wallet slot. Its key is 64 hex digits from
+    `openssl rand -hex 32`, stored without a trailing LF in the keyring item
+    `application hearthwire item encrypted-chat-folder` (the staging item is
+    `encrypted-chat-folder.new`). The key moves only through pipes: openssl
+    into `secret-tool store`, `secret-tool lookup` into `gocryptfs -passwd`,
+    or `secret-tool lookup` as gocryptfs's `-extpass` program. The helper
+    never reads it, and an empty key is never stored.
+  - CLI: `--vault unlock|add-key|remove-key --method wallet` and
+    `--vault auto-unlock` mean the Secret Service in app mode. No new
+    option and no new error code.
+  - `--vault status` in app mode, with `state` `locked` or `unlocked` only,
+    adds `"keyring":"secret-service"` (always that word) and
+    `"keyringStorage"`: `plain`, `encrypted` or `unknown`. Plasma-mode
+    replies never contain either field. `wallet` keeps its three words:
+    - `set-up`: `secret-service.conf` is a regular file of ours with mode
+      0400, and the Secret Service answers;
+    - `off`: the Secret Service answers but there is no slot;
+    - `unavailable`: `secret-tool` or `busctl` is missing, or the query of
+      the default collection's `Locked` property fails (no service, or no
+      default collection).
+    `missing` may list `secret-tool` and `openssl`, in that order (packages
+    libsecret and openssl); `busctl` (systemd) is never listed, without it
+    `wallet` is `unavailable`.
+  - `keyringStorage` describes gnome-keyring's files in
+    `$XDG_DATA_HOME/keyrings` (`~/.local/share/keyrings`): the directory must
+    be a real one of ours; the default keyring's name comes from the file
+    `default` (opened without following links, a regular file of ours, at
+    most 256 bytes, one trailing LF stripped, name `[A-Za-z0-9_.-]{1,64}` not
+    starting with `.` or `-`), or is `login` when there is no `default` file.
+    Then `<name>.keyring` (no link, a regular file of ours) gets exactly one
+    read of at most 32 bytes: it starts with `[keyring]` for `plain`, with
+    `GnomeKeyring` plus its binary marker for `encrypted`, anything else is
+    `unknown`. The rest of the file is never read. Anything odd is
+    `unknown`. A Secret Service that is not gnome-keyring (KeePassXC,
+    ksecretd) may be misdescribed by a stale gnome file; the UI warns on
+    `unknown` too.
+  - Tools, exact argv (`check_argv` and the extpass allow-list take these in
+    app mode only; the attributes are always `application hearthwire item
+    <ITEM>`, `<ITEM>` being `encrypted-chat-folder` or
+    `encrypted-chat-folder.new`):
+    - `secret-tool store --label=Hearthwire encrypted chat folder
+      application hearthwire item <ITEM>` (the label is one argv element;
+      stdin is a pipe);
+    - `secret-tool lookup application hearthwire item <ITEM>` (stdout
+      always into a pipe, or as the `-extpass` program, one `-extpass` per
+      word, no word starting with a dash);
+    - `secret-tool clear application hearthwire item <ITEM>`, after an
+      overwrite store of a fresh random value;
+    - `busctl --user --timeout=2 get-property org.freedesktop.secrets
+      /org/freedesktop/secrets/aliases/default
+      org.freedesktop.Secret.Collection Locked` (only `b true` and `b
+      false` are accepted);
+    - `busctl --user --timeout=2 call org.freedesktop.secrets
+      /org/freedesktop/secrets org.freedesktop.Secret.Service SearchItems
+      a{ss} 2 application hearthwire item <ITEM>` (object paths only, in
+      both the unlocked and the locked group; `secret-tool search` is never
+      used, it prints secrets);
+    - `openssl rand -hex 32`.
+    No secret is ever in an argument. Captured output is capped at 4096
+    bytes, comes only from busctl, and is never logged or returned. The
+    busctl calls time out after 2 s; store, lookup and clear after 120 s
+    (the keyring's own prompt may wait on the user); the lookup of an
+    auto-unlock after 10 s. The children run in their own process group and
+    stop as in 011c/d.
+  - Errors, existing codes only: `wallet-disabled` (no Secret Service or no
+    default collection), `wallet-closed` (auto-unlock only: the default
+    collection is locked and the keyring is not `plain`, or the lookup did
+    not answer in 10 s), `not-set-up` (no slot, or SearchItems finds no
+    item), `wallet-failed` (a query or lookup failed or timed out),
+    `wallet-write-failed` (a store failed, or a slot file could not be
+    swapped), `wallet-mismatch` and `wallet-passwd-*` as in Plasma mode.
+    `missing-tool` when `secret-tool`, or `openssl` for a set-up, is missing.
+  - Auto-unlock never prompts. While `Locked` is not `false` nothing more
+    runs and the reply is `wallet-closed`, except for a `plain` keyring whose
+    item sits only in the default collection: gnome-keyring starts locked
+    after every restart and unlocks a plain keyring silently on a lookup, so
+    the folder still opens at app start with no prompt. A manual unlock may
+    show the keyring's own password prompt (the lookup then waits up to 120
+    s; cancelling it is `wallet-failed`).
+  - `remove-key` deletes the slot files, then overwrites and clears both
+    items. `destroy` deletes the files as before and then, only if this
+    folder held a `secret-service.conf` slot, overwrites and clears both
+    items (`wallet-failed` if that fails; the files are already gone).
+    `--web-data purge`, and the Plasma widget's destroy and uninstall, run no
+    `secret-tool`: the app's keyring item stays, useless without the slot.
+  - The plain-keyring warning and its confirm are the UI's (`ChatStorage.keyringWarning`
+    and `keyringNeedsConfirm`, from `keyring` and `keyringStorage`); the helper
+    has no flag for them and no `keyringWarning` field.
+- Chat in the app (task 013): the app runs the Chat tab in Qt WebEngine's
+  own processes (`app/src/WebEngineEnv.h`, `QpaPolicy.h`); no helper is
+  involved.
+  - The Chromium sandbox is always on. Before `QtWebEngineQuick::initialize()`
+    (which runs before `QGuiApplication`) the app unsets every variable whose
+    name starts with `QTWEBENGINE` except exactly
+    `QTWEBENGINE_ENABLE_LINUX_ACCESSIBILITY` (screen readers), and
+    `SSLKEYLOGFILE`, `CHROME_DEVEL_SANDBOX`, `CHROME_SANDBOX_DEBUGGING`,
+    `CHROME_LOG_FILE`, `GOOGLE_API_KEY`, `GOOGLE_DEFAULT_CLIENT_ID` and
+    `GOOGLE_DEFAULT_CLIENT_SECRET`. If one remains, the app prints one fixed
+    line and exits 2. Proxy variables stay. The app never sets a
+    `QTWEBENGINE_*` variable or adds a Chromium switch.
+  - The command line: `--webEngineArgs` and the Chromium switches that
+    weaken the sandbox, the site isolation, what the renderer runs or where
+    data goes (`--no-sandbox`, `--remote-debugging-*`, `--user-data-dir`,
+    `--proxy-server`, `--ssl-key-log-file` and the like; one or two dashes,
+    alone or with `=value`, any letter case) end with one fixed line and
+    exit 2, before `QGuiApplication`. `-platform` and `-plugin` (Qt's own
+    options) are refused the same way, and any other unknown option ends at
+    the app's own parser with exit 2.
+  - Qt's platform layer: `QT_QPA_PLATFORM` must be unset, empty, or exactly
+    one of `wayland`, `wayland-egl`, `xcb`, `wayland;xcb`, `xcb;wayland`,
+    `offscreen` (no `:options`), else the app exits 2 (vnc would serve the
+    window over the network, eglfs and linuxfb draw where nobody sees it).
+    `QT_QPA_GENERIC_PLUGINS` and the `QT_QPA_EVDEV_*`, `QT_QPA_TSLIB*` and
+    `QT_QPA_FB_*` settings are dropped (the tuiotouch plugin would listen on
+    UDP 3333). The same list serves `hearthwire-askpass`.
+  - No default-profile data: every chat profile is an off-the-record
+    profile or a profile inside the encrypted folder (applet id
+    2147483648), so Qt WebEngine's usual folders
+    `~/.local/share/QtWebEngine` and `~/.cache/QtWebEngine` are never
+    created (checked in the Omarchy VM).
+  - Sites, navigation, new windows, the owner check and the link prompt are
+    the widget's rules (`ChatSites.js`, `ChatWebView.qml`, see Chat tab):
+    the app builds from the same files (`app/tools/sync_plasmoid.py`).
+  - The app's code starts only the helper. Qt WebEngine's own processes and
+    the helper's dialogs (`hearthwire-askpass`) are not started by app code.
+    The one other thing a user-confirmed link does is a Qt call that asks the
+    desktop's portal to open the address (see Links below).
 
 ### The app's own interfaces (no helper involved)
 
@@ -1765,6 +1928,56 @@ These belong to the app itself (task 012 R3, `app/src/SingleInstance.h`,
 - Desktop file: `hearthwire-hyprland.desktop`; its name is the app id (the
   Wayland app id from `setDesktopFileName`, `StartupWMClass` and the
   notifications' `desktop-entry`). No D-Bus activation, no actions.
+- `hearthwire-askpass` (task 013 P2, `app/askpass/`): the passphrase window
+  the helper's vault runs instead of kdialog. Installed only at
+  `/usr/lib/hearthwire-hyprland/hearthwire-askpass` (root, 0755).
+  - Argv: exactly `--title TITLE --password PROMPT` or `--title TITLE
+    --newpassword PROMPT`, in that order. TITLE and PROMPT are 1..200
+    characters of valid UTF-8 without control, line-separator or bidi
+    characters, shown as plain text. Anything else (`--title=T`, another
+    order, a missing or extra word, a Qt option such as `-platform`) is a
+    usage error; Qt itself is given `argc = 1`.
+  - Answer: on OK the passphrase's UTF-8 bytes and one LF go to the stdout the
+    program was started with (a write loop on a private close-on-exec copy
+    of it; fd 1 is `/dev/null` from the start, so a library can't print in
+    front of the answer), exit 0. Cancel, Escape, closing the window,
+    SIGTERM, SIGINT, SIGHUP or the parent's death write nothing and exit 1.
+    A usage error, no display, a refused platform or a failed write exit 2
+    with one fixed line on stderr. The passphrase is 1..1024 bytes, never
+    `\n`, `\r` or NUL (refused in the window, which stays open);
+    `--newpassword` shows two fields that must match. The buffer is zeroed
+    after the write (best effort).
+  - Hardening: not dumpable (`PR_SET_DUMPABLE 0`, so the entries under `/proc/<pid>` (environ, mem, maps, fd, status) are
+    root's and no other process of the user can ptrace it), no core dumps
+    (`RLIMIT_CORE 0`), `PR_SET_PDEATHSIG`; `QT_QPA_PLATFORM` only unset or
+    one of the app's allow-list (no vnc); the environment's QML import, Qt
+    plugin, GTK and GIO module paths, the Qt generic input plugin and its
+    settings, GLib and Wayland debug output and the shader and pipeline
+    cache variables are dropped, and the QML and shader disk caches are off,
+    so nothing is written; QML only from the binary's resources and trusted
+    Qt folders; every Qt message is dropped (none is printed, so
+    `QT_LOGGING_RULES` can't log keys); no D-Bus, network, settings or file
+    writes of its own; built with `-z now` and `_FORTIFY_SOURCE=3`, QML
+    debugger off.
+  - Not covered (same-user residuals, see the privacy notes): the answer
+    pipe's read end can be opened through `/proc/<reader pid>/fd/N`;
+    `LD_PRELOAD` and the GL, EGL, Vulkan and GBM driver variables load code;
+    an input method sees the keys; on xcb a `DISPLAY` naming another host
+    sends the window over the network; `DISPLAY` or `WAYLAND_DISPLAY` can
+    point at another server; a library's writes before `main()` reach the
+    answer stream; a look-alike window. All need control of the user's own
+    session.
+- Links (task 013): a link the user confirmed goes to the desktop through
+  `Qt.openUrlExternally`, called only in `LinkOut.js`, which the widget and
+  the app use byte for byte (the app build refuses any other bytes, and
+  `check_no_opener` allows exactly that file). Qt hands it to the desktop
+  portal (`org.freedesktop.portal.OpenURI`), which starts the browser; the
+  app starts no browser itself. The rules are the widget's (Chat tab above):
+  `https:`, or `http:` after the once-per-site warning, at most 4096
+  characters; only after the user's click or Open on the prompt.
+  `chatHttpWarnedSites` is a key of the app's `settings.json` too (a JSON
+  array of strings, at most 1000 entries, otherwise dropped whole) and is
+  never in a settings backup.
 
 ### App settings file
 
