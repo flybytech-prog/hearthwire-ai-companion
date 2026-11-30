@@ -132,6 +132,29 @@ TestCase {
             : "A KDE Wallet key is set up but not applied. Apply KDE Wallet under Settings → General → Privacy to use it, or remove the key there.")
     }
 
+    // 013 build-10 O3: the app has no Plasma session.
+    function test_sessionWording_data() {
+        return [
+            {view: "create", method: "passphrase",
+             widget: "Your sign-ins are kept in an encrypted folder. You choose its passphrase now and enter it once per Plasma session. If you forget it, the saved data can't be recovered.",
+             app: "Your sign-ins are kept in an encrypted folder. You choose its passphrase now and enter it once per sign-in. If you forget it, the saved data can't be recovered."},
+            {view: "unlock", method: "passphrase",
+             widget: "Enter your passphrase to open them for this Plasma session.",
+             app: "Enter your passphrase to open them for this session."},
+            {view: "unlock", method: "wallet",
+             widget: "Open them with KDE Wallet for this Plasma session.",
+             app: "Open them with the keyring."}
+        ]
+    }
+
+    function test_sessionWording(data) {
+        var view = makeView({current: true, storageMode: "encrypted", card: {view: data.view, message: ""}})
+        view.unlockMethod = data.method
+        var text = findByName(view, "storageCardText").text
+        compare(text, Host.isApp ? data.app : data.widget)
+        verify(!Host.isApp || text.indexOf("Plasma") < 0)
+    }
+
     // --- the settings page (app stand-ins only) ---------------------------------
 
     function test_choiceReadsKeyringInTheApp() {

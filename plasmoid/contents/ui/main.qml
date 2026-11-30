@@ -2275,6 +2275,19 @@ PlasmoidItem {
                 root.chatEnqueue(["status"])
         }
     }
+    // The folder's state can change while the popup stays open (the app's
+    // window never collapses; the widget's popup may stay open too): Delete
+    // encrypted folder in Settings. Showing the Chat tab again reads it.
+    onShownTabChanged: {
+        if (root.shownTab === "chat" && root.chatShown)
+            root.vaultMayHaveChanged()
+    }
+    // The app calls this when its Settings window closes: the folder may
+    // have been deleted or changed there while the Chat tab stayed shown.
+    function vaultMayHaveChanged() {
+        if (root.chatShown && root.chatStorageMode === "encrypted" && root.chatVaultState !== "")
+            root.chatEnqueue(["status"], true)
+    }
     onChatSiteIdsChanged: {
         root.syncChatSite()
         if (root.chatSplit)
