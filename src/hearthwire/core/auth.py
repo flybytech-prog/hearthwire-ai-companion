@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .childenv import child_environment
 from .environment import LoginShellEnvironment
 from .http import HttpResponse, http_post_json
 from .parsing import (
@@ -117,6 +118,7 @@ class SecretToolStore:
         try:
             result = self._runner(
                 [self.executable, "lookup", *attributes],
+                env=child_environment(),  # Task 014: no HEARTHWIRE_* (childenv.py).
                 check=False,
                 capture_output=True,
                 text=True,
@@ -151,6 +153,7 @@ class SecretToolStore:
                     *attributes,
                 ],
                 input=value,
+                env=child_environment(),  # Task 014: no HEARTHWIRE_* (childenv.py).
                 check=False,
                 capture_output=True,
                 text=True,
