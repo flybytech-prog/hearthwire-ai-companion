@@ -40,7 +40,8 @@ if(NOT IS_ABSOLUTE "${HW_HELPER_PYTHON}")
     message(FATAL_ERROR "HW_HELPER_PYTHON must be an absolute path")
 endif()
 
-set(hw_qt_components Gui Qml Quick QuickControls2 DBus WebEngineQuick)
+# Widgets: QApplication, QSystemTrayIcon and QMenu (task 016, the tray).
+set(hw_qt_components Gui Widgets Qml Quick QuickControls2 DBus WebEngineQuick)
 if(HW_TESTS)
     list(APPEND hw_qt_components Test QuickTest)
 endif()
@@ -120,7 +121,20 @@ function(hw_compat name)
     target_link_libraries(hwcompat_${name} PRIVATE Qt6::Quick Qt6::QuickControls2)
 endfunction()
 
-hw_compat(Kirigami src/KirigamiCompat.h src/KirigamiCompat.cpp src/ThemeWatcher.h src/ThemeWatcher.cpp)
+hw_compat(Kirigami src/KirigamiCompat.h src/KirigamiCompat.cpp src/ThemeWatcher.h src/ThemeWatcher.cpp
+    src/IconSupport.h src/IconSupport.cpp)
+# Task 016 item 9: the bundled fallback icons (app/icons, MIT, drawn for the
+# project) and Hearthwire's own from assets/, under :/hearthwire/icons
+# (IconSupport.h). Used only when the icon theme lacks a name.
+file(GLOB hw_bundled_icons CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/icons/*.svg)
+file(GLOB hw_own_icons CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../assets/hearthwire*.svg)
+foreach(file IN LISTS hw_bundled_icons hw_own_icons)
+    get_filename_component(base ${file} NAME)
+    set_source_files_properties(${file} PROPERTIES QT_RESOURCE_ALIAS ${base})
+endforeach()
+qt_add_resources(hwcompat_Kirigami hwicons
+    PREFIX /hearthwire/icons
+    FILES ${hw_bundled_icons} ${hw_own_icons})
 hw_compat(PlasmaComponents)
 hw_compat(PlasmaExtras)
 hw_compat(PlasmaCore)
@@ -199,7 +213,8 @@ qt_add_executable(hearthwire-hyprland
     src/ImportPaths.h
     src/ImportTrust.h src/ImportTrust.cpp
     src/UrlGuard.h
-    src/WebEngineEnv.h)
+    src/WebEngineEnv.h
+    src/SignalQuit.h src/SignalQuit.cpp)
 
 file(GLOB hw_app_qml CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/qml/Hearthwire/App/*.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/qml/Hearthwire/App/*.js)
@@ -215,7 +230,8 @@ qt_add_qml_module(hearthwire-hyprland
     VERSION 1.0
     DEPENDENCIES Hearthwire.Compat.Plasmoid
     QML_FILES ${hw_app_qml}
-    SOURCES src/AppTools.h src/AppTools.cpp src/SingleInstance.h src/SingleInstance.cpp src/OmarchyGrammar.h)
+    SOURCES src/AppTools.h src/AppTools.cpp src/SingleInstance.h src/SingleInstance.cpp src/OmarchyGrammar.h
+        src/Tray.h src/Tray.cpp)
 target_include_directories(hearthwire-hyprland PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${HW_GENERATED})
 target_compile_definitions(hearthwire-hyprland PRIVATE HW_VERSION="${PROJECT_VERSION}")
 
@@ -234,7 +250,7 @@ if(HW_FIXTURES)
 endif()
 
 target_link_libraries(hearthwire-hyprland PRIVATE
-    Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::WebEngineQuick
+    Qt6::Gui Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::WebEngineQuick
     hwplasmoidplugin hwstyleplugin
     hwcompat_Kirigamiplugin hwcompat_PlasmaComponentsplugin hwcompat_PlasmaExtrasplugin
     hwcompat_PlasmaCoreplugin hwcompat_Plasmoidplugin hwcompat_Plasma5Supportplugin

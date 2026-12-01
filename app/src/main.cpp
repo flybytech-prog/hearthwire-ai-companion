@@ -13,6 +13,8 @@
 //   --checks           run the app checks (SpikeChecks.qml), then quit
 //   --session-bus      use the session bus (single instance, notifications);
 //                      without it a fixture build never connects to a bus
+//   --hold-quit        quit requests are only counted (App.holdQuit), so a
+//                      test can send a second SIGTERM while the app runs
 //
 // Options (every build): --toggle, or --tab usage|chat|ollama (not both),
 // or --background (task 015: the login start, autostart's Exec).
@@ -26,21 +28,30 @@
 // copy already running it ends with 0 and calls nothing.
 // Without a session bus the app runs alone, without single instance.
 //
+// SIGTERM and SIGINT (task 016, SignalQuit.h) quit as the Quit action does
+// (unapplied Settings changes dropped) and end with 0; a second one while
+// quitting kills at once (143 / 130). SIGHUP is left as it is.
+//
+// The tray icon (task 016, Tray.h): opt-in (settings.json app.tray, only
+// with app.background), made only while a StatusNotifierWatcher with a
+// registered host is on the session bus and this copy owns the
+// single-instance name. Hence QApplication (QSystemTrayIcon, QMenu).
+//
 // The look follows the Omarchy theme (ThemeWatcher.h) through the app's
 // Qt Quick Controls style, Hearthwire.Style (Material behind it).
 //
 // The Chat tab runs in Qt WebEngine (task 013) with Chromium's sandbox on:
 // Chromium switches on the command line end with exit 2, and every
 // QTWEBENGINE* variable is dropped before QtWebEngineQuick::initialize(),
-// which runs before QGuiApplication (WebEngineEnv.h). The same step drops
+// which runs before QApplication (WebEngineEnv.h). The same step drops
 // Qt's generic input plugin variables (tuiotouch would listen on UDP).
 // -plugin and -platform on the command line, and a QT_QPA_PLATFORM outside
 // QpaPolicy.h's list (vnc would serve the window over the network), end
 // with exit 2 before QGuiApplication.
 #include <QCommandLineParser>
 #include <QDBusConnection>
+#include <QApplication>
 #include <QDir>
-#include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -56,6 +67,7 @@
 #include "AppTools.h"
 #include "ConfigStore.h"
 #include "IconProvider.h"
+#include "IconSupport.h"
 #include "ImportPaths.h"
 #include "ImportTrust.h"
 #include "KirigamiCompat.h"
@@ -64,8 +76,10 @@
 #include "PlasmoidHost.h"
 #include "ProcessRunner.h"
 #include "QpaPolicy.h"
+#include "SignalQuit.h"
 #include "SingleInstance.h"
 #include "ThemeWatcher.h"
+#include "Tray.h"
 #include "UrlGuard.h"
 #include "WebEngineEnv.h"
 
@@ -140,7 +154,15 @@ int main(int argc, char *argv[])
     // process starts here; the first profile, made by the Chat tab, starts
     // them).
     hwStartWebEngine();
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
+    // Right after the application object: from here on SIGTERM/SIGINT are
+    // parked in the pipe and handled in app.exec(), when AppTools exists
+    // (every earlier return destroys SignalQuit first).
+    SignalQuit signalQuit;
+    QObject::connect(&signalQuit, &SignalQuit::requested, &app, [] {
+        if (AppTools *tools = AppTools::current())
+            tools->requestQuit();
+    });
     // Some platforms (offscreen, a bare Wayland session) give no icon
     // folders; add the XDG ones so theme icons resolve.
     QStringList iconPaths = QIcon::themeSearchPaths();
@@ -154,6 +176,8 @@ int main(int argc, char *argv[])
     if (QIcon::themeName().isEmpty() || QIcon::themeName() == QLatin1String("hicolor"))
         QIcon::setThemeName(QStringLiteral("breeze"));
     QIcon::setFallbackThemeName(QStringLiteral("hicolor"));
+    // Task 016 item 9: the bundled icons, only for names the theme lacks.
+    IconSupport::install();
 
     QCommandLineParser parser;
     parser.addHelpOption();
@@ -163,6 +187,7 @@ int main(int argc, char *argv[])
     parser.addOption({QStringLiteral("shots"), QStringLiteral("Save screenshots there, then quit."), QStringLiteral("dir")});
     parser.addOption({QStringLiteral("checks"), QStringLiteral("Run the config dialog checks, then quit.")});
     parser.addOption({QStringLiteral("session-bus"), QStringLiteral("Use the session bus (tests on a private bus only).")});
+    parser.addOption({QStringLiteral("hold-quit"), QStringLiteral("Only count quit requests (tests only).")});
 #endif
     parser.addOption({QStringLiteral("toggle"), QStringLiteral("Show the window, or hide it when it is shown and active.")});
     parser.addOption({QStringLiteral("tab"), QStringLiteral("Show the window on this tab: usage, chat or ollama."), QStringLiteral("tab")});
@@ -275,7 +300,24 @@ int main(int argc, char *argv[])
     host->setConfiguration(store);
     PlasmoidHost::setInstance(host);
 
+    // Task 016: the tray. No QSystemTrayIcon without a session bus (a
+    // fixture build without --session-bus never makes one either).
+    // Owned here, after `app`: its QMenu and QSystemTrayIcon (widgets) go
+    // after the engine and before ~QApplication (review-2 L5).
+    const auto trayOwner =
+        std::make_unique<Tray>(bus, bus.isConnected() ? Tray::systemIcon() : Tray::IconFactory());
+    Tray *tray = trayOwner.get();
+    tray->setBaseIcon(QIcon(QStringLiteral(":/qt/qml/Hearthwire/images/hearthwire.svg")));
+    const auto passTray = [store, tray] {
+        tray->setFlags(store->appFlag(QStringLiteral("tray")), store->appFlag(QStringLiteral("background")));
+    };
+    passTray();
+    QObject::connect(store, &ConfigStore::appFlagsChanged, tray, passTray);
+    tray->setClaimed(instance->available());
+    QObject::connect(instance, &SingleInstance::availableChanged, tray, [tray, instance] { tray->setClaimed(instance->available()); });
+
     auto *tools = new AppTools(host, instance, &app);
+    tools->setTray(tray);
     tools->setStartHidden(AppTools::startsHidden(background, claim));
 #ifdef HW_FIXTURES
     tools->shotsDir = parser.value(QStringLiteral("shots"));
@@ -283,6 +325,10 @@ int main(int argc, char *argv[])
     tools->file = settingsFile;
 #endif
     AppTools::setInstance(tools);
+#ifdef HW_FIXTURES
+    if (parser.isSet(QStringLiteral("hold-quit")))
+        tools->holdQuit(true);
+#endif
 
     int code = 0;
     {

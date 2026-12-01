@@ -21,7 +21,10 @@
 // dropped one by one; missing ids read as off) and keybind (only a value of
 // OmarchyGrammar.h's grammar; written only once set, absent reads as
 // SUPER+CTRL+ALT+U). Every setter checks its input, saves at once and emits
-// appFlagsChanged(); a refused value changes nothing. The format version
+// appFlagsChanged(); a refused value changes nothing.
+// Task 016: "tray" is never true while "background" is false: setting it
+// true then is refused, setting background false writes tray false too, and
+// a file holding tray true with background off reads as tray false. The format version
 // stays 1: older builds ignore the new keys.
 // Writing: the folder is created 0700 (and set to exactly 0700 whatever the
 // umask), opened without following a link, must be ours and have no

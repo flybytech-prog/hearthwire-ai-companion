@@ -1926,9 +1926,8 @@ These belong to the app itself (task 012 R3, `app/src/SingleInstance.h`,
   un-escaped (`&lt;`, `&gt;`, then `&amp;`) and then every `<`, `>` and `&`
   is dropped, for every daemon, so none gets markup (not even one that
   re-parses escaped text). The title is sent as it is (plain text).
-  `GetCapabilities` is asked on the first notification, and again on the
-  next one after a failed call (at most 3 times, one call at a time); its
-  answer does not change the body.
+  `GetCapabilities` is never called (its answer could not change the
+  stripped body).
 - Desktop file: `hearthwire-hyprland.desktop`; its name is the app id (the
   Wayland app id from `setDesktopFileName`, `StartupWMClass` and the
   notifications' `desktop-entry`). No D-Bus activation, no actions.
@@ -2010,6 +2009,20 @@ app's writer must create exactly those modes); the helper only reads it, for a b
   `agentsPanelProviders` (`{"<catalog id>":bool}`) and the string `keybind`
   (the canonical key); unknown ids and wrong types are dropped by the app,
   and the format version stays 1.
+- `app.tray` (task 016) means the system tray icon of the app. It counts only
+  with `app.background` true and a running tray: the icon is shown when
+  `tray`, `background`, the single-instance name is claimed and
+  `org.kde.StatusNotifierWatcher` has an owner whose
+  `IsStatusNotifierHostRegistered` is a real boolean `true`. Turning the
+  background off writes `tray` false, and the app refuses `tray` true while the
+  background is off; a file holding `tray` true with `background` false reads
+  as `tray` false (the settings store enforces all three). The helper only carries the flag in a backup.
+- App exit codes for signals (task 016): SIGTERM and SIGINT quit the app
+  through the same path as the window's close-quit, with exit status 0 (the
+  name is released). A second signal while the quit is still running kills it
+  with the signal's default status (143 for SIGTERM). A signal the parent left
+  ignored stays ignored; SIGHUP is not handled. The tray's Quit is the same
+  quit path.
 
 ## Omarchy extras (task 015)
 

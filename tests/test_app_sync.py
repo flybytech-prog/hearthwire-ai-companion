@@ -622,7 +622,8 @@ def test_check_synced_wants_the_reviewed_link_out(synced, tmp_path):
 
 # Task 013: Qt WebEngine starts only through WebEngineEnv.h's
 # hwStartWebEngine() (environment dropped, then initialize), after the argv
-# refusal and before QGuiApplication; nothing in app/ turns the sandbox off.
+# refusal and before the application object (QApplication since task 016,
+# the tray); nothing in app/ turns the sandbox off.
 def _code_lines(path):
     """The lines of a C++/CMake file without whole-line comments."""
     return [line for line in path.read_text(encoding="utf-8").splitlines()
@@ -637,7 +638,7 @@ def test_main_starts_webengine_after_the_refusals_and_before_the_app():
     refusal = code.index("hwRefusedChromiumArgument(argc, argv)")
     plugin_refusal = code.index("hwRefusedArgument(argc, argv)")
     start = code.index("hwStartWebEngine();")
-    application = code.index("QGuiApplication app(argc, argv);")
+    application = code.index("QApplication app(argc, argv);")
     assert plugin_refusal < refusal < start < application
     assert "#include \"WebEngineEnv.h\"" in text
 

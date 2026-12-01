@@ -10,7 +10,7 @@ import "OmarchySetup.js" as Setup
 // before About. It has no cfg_ properties, so opening it never enables Apply
 // and leaving it never asks: every control acts at once.
 // - The app's own settings (settings.json "app": background, agentsPanel,
-//   omarchyBar, the per-provider switches, the keybind) go through `tools`
+//   tray, omarchyBar, the per-provider switches, the keybind) go through `tools`
 //   (the App singleton: appFlag/setAppFlag, agentsPanelProviders/
 //   setAgentsPanelProvider, keybind/setKeybind).
 // - Everything on disk is the helper's: `--omarchy-setup status|add|remove`
@@ -51,6 +51,12 @@ Item {
 
     // The app's own settings, read through `tools`.
     property bool backgroundOn: false
+    // Task 016: settings.json app.tray, and the tray itself (tools.tray:
+    // hostPresent, shown; null without one).
+    property bool trayOn: false
+    readonly property var trayObject: page.tools && page.tools.tray ? page.tools.tray : null
+    readonly property bool trayHost: page.trayObject !== null && page.trayObject.hostPresent === true
+    readonly property bool trayShown: page.trayObject !== null && page.trayObject.shown === true
     property bool agentsPanelOn: false
     property bool barFlagOn: false
     property var providerMap: ({})
@@ -92,6 +98,7 @@ Item {
         if (!page.tools)
             return
         page.backgroundOn = page.tools.appFlag("background") === true
+        page.trayOn = page.tools.appFlag("tray") === true
         page.agentsPanelOn = page.tools.appFlag("agentsPanel") === true
         page.barFlagOn = page.tools.appFlag("omarchyBar") === true
         var map = page.tools.agentsPanelProviders()
@@ -370,9 +377,26 @@ Item {
             return
         }
         page.readFlags()
+        // No background, no tray icon (task 016 Q1): it could not bring a
+        // closed window back otherwise.
+        if (!on && page.trayOn) {
+            if (!page.tools.setAppFlag("tray", false))
+                page.say(i18n("That setting couldn't be saved."), true)
+            page.readFlags()
+        }
         // No background, no login start (Q4).
         if (!on && page.status !== null && page.status.autostart)
             page.perform("remove", "autostart")
+    }
+
+    // Task 016: the tray icon, only with the background on.
+    function setTray(on) {
+        if (!page.tools || !page.idle || (on && !page.backgroundOn))
+            return
+        page.clearMessage()
+        if (!page.tools.setAppFlag("tray", on))
+            page.say(i18n("That setting couldn't be saved."), true)
+        page.readFlags()
     }
 
     function setAgentsPanel(on) {
@@ -536,7 +560,9 @@ Item {
                 Layout.rightMargin: Kirigami.Units.largeSpacing
                 wrapMode: Text.WordWrap
                 opacity: 0.72
-                text: i18n("Closing the window hides it and the app keeps refreshing your usage. Open it again with the shortcut or the launcher. To quit, turn this off, then close the window.")
+                text: page.trayShown
+                    ? i18n("Closing the window hides it and the app keeps refreshing your usage. Open it again with the shortcut, the launcher or the tray icon. To quit, choose Quit in the tray icon's menu.")
+                    : i18n("Closing the window hides it and the app keeps refreshing your usage. Open it again with the shortcut or the launcher. To quit, turn this off, then close the window.")
             }
             Switch {
                 objectName: "loginSwitch"
@@ -556,6 +582,29 @@ Item {
                 wrapMode: Text.WordWrap
                 opacity: 0.72
                 text: i18n("Starts hidden when you log in. Needs Keep running in the background.")
+            }
+            Switch {
+                objectName: "traySwitch"
+                Layout.leftMargin: Kirigami.Units.largeSpacing
+                text: i18n("Show an icon in the system tray")
+                // On can always be turned off, host or not (review-2 L4).
+                enabled: page.idle && page.backgroundOn && (page.trayHost || page.trayOn)
+                checked: page.trayOn
+                onToggled: {
+                    page.setTray(checked)
+                    checked = Qt.binding(() => page.trayOn)
+                }
+            }
+            Label {
+                objectName: "trayHint"
+                Layout.fillWidth: true
+                Layout.leftMargin: Kirigami.Units.largeSpacing
+                Layout.rightMargin: Kirigami.Units.largeSpacing
+                wrapMode: Text.WordWrap
+                opacity: 0.72
+                text: page.trayHost
+                    ? i18n("The icon's menu can show or hide the window, refresh, open Settings and quit. Needs Keep running in the background.")
+                    : i18n("No system tray is running, so there is no icon. Omarchy's bar has a tray; on plain Hyprland, add one to your bar.")
             }
 
             Kirigami.Separator {

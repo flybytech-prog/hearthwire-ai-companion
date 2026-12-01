@@ -5,6 +5,7 @@
 // booleans only, the Agents-panel providers, the keybind), --background's
 // start rule and the close rule.
 #include <QClipboard>
+#include <QCloseEvent>
 #include <QDBusConnection>
 #include <QFile>
 #include <QGuiApplication>
@@ -15,6 +16,8 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
+#include <QWindow>
 
 #include "AppTools.h"
 #include "ConfigStore.h"
@@ -26,6 +29,20 @@ Q_DECLARE_METATYPE(SingleInstance::Claim)
 using Step = AppTools::Step;
 using Steps = QList<AppTools::Step>;
 Q_DECLARE_METATYPE(Steps)
+
+// A window that refuses every close, as AppWindow does with the background on.
+class RefusingWindow : public QWindow
+{
+public:
+    int closeRequests = 0;
+
+protected:
+    void closeEvent(QCloseEvent *event) override
+    {
+        ++closeRequests;
+        event->ignore();
+    }
+};
 
 class TestAppTools : public QObject
 {
@@ -378,6 +395,47 @@ private Q_SLOTS:
         instance.simulateAvailable(available);
         QCOMPARE(tools.hidesOnClose(), hides);
 #endif
+    }
+
+    // Task 016: a signal's quit goes to the window when it listens (one
+    // quitRequested); without a listener nothing is emitted and the event
+    // loop is asked to end with 0.
+    void requestQuitGoesToTheWindow()
+    {
+        AppTools tools(nullptr, nullptr);
+        QSignalSpy spy(&tools, &AppTools::quitRequested);
+        tools.requestQuit();
+        QCOMPARE(spy.size(), 1);
+    }
+
+    void requestQuitWithoutAWindowEndsTheLoopWithZero()
+    {
+        AppTools tools(nullptr, nullptr);
+        // The application's own loop (exec() clears an earlier exit's
+        // quitNow; a nested QEventLoop would return -1 after one).
+        QTimer::singleShot(5000, &tools, [] { QCoreApplication::exit(7); });
+        tools.requestQuit();
+        QCOMPARE(QCoreApplication::exec(), 0);
+    }
+
+    // review-1 HIGH-1: the app's quit is not a request a window can refuse.
+    // With "Keep running in the background" on, AppWindow's onClosing
+    // refuses a close (it hides instead); QCoreApplication::quit() would
+    // ask the shown windows to close and be cancelled. quit() ends the
+    // loop with 0 anyway.
+    void quitEndsTheLoopEvenWhenAWindowRefusesToClose()
+    {
+        RefusingWindow window;
+        window.resize(100, 100);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        AppTools tools(nullptr, nullptr);
+        QTimer::singleShot(5000, &tools, [] { QCoreApplication::exit(7); });
+        QTimer::singleShot(0, &tools, [&tools] { tools.quit(); });
+        QCOMPARE(QCoreApplication::exec(), 0);
+        // The window was never asked (it would have refused).
+        QCOMPARE(window.closeRequests, 0);
+        QVERIFY(window.isVisible());
     }
 
     void copyAboutCopiesOnlyTheLinks()

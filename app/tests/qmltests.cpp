@@ -17,6 +17,7 @@
 
 #include "ConfigStore.h"
 #include "IconProvider.h"
+#include "IconSupport.h"
 #include "ImportPaths.h"
 #include "LocalizedContext.h"
 #include "Notifier.h"
@@ -50,6 +51,8 @@ public Q_SLOTS:
         // The app's style, as main.cpp sets it.
         QQuickStyle::setStyle(QStringLiteral("Hearthwire.Style"));
         QQuickStyle::setFallbackStyle(QStringLiteral("Material"));
+        // The bundled icons, as in the app (main.cpp).
+        IconSupport::install();
         // An empty book: every command gets exit code 127, nothing runs.
         ProcessRunner::useFixtures(QStringLiteral(HW_EMPTY_BOOK));
         m_store = new ConfigStore(this);

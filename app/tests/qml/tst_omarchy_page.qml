@@ -26,6 +26,11 @@ TestCase {
             property string key: ""
             property var log: []
             property bool refuseFlags: false
+            // Task 016: App.tray's two properties.
+            property QtObject tray: QtObject {
+                property bool hostPresent: false
+                property bool shown: false
+            }
             signal appFlagsChanged()
             function appFlag(name) {
                 return flags[name] === true
@@ -474,6 +479,106 @@ TestCase {
         control(m.page, "backgroundSwitch").click()
         compare(m.page.messageText, "That setting couldn't be saved.")
         verify(!control(m.page, "backgroundSwitch").checked)
+    }
+
+    // ---- tray icon (task 016) ------------------------------------------------
+
+    readonly property string trayHostHint: "The icon's menu can show or hide the window, refresh, open Settings and quit. Needs Keep running in the background."
+    readonly property string trayNoHostHint: "No system tray is running, so there is no icon. Omarchy's bar has a tray; on plain Hyprland, add one to your bar."
+    readonly property var backgroundOnFlags: ({ background: true, agentsPanel: false, tray: false, omarchyBar: false })
+
+    function test_traySwitchIsDisabledWithoutAHost() {
+        var m = make(status({}), { flags: backgroundOnFlags })
+        var sw = control(m.page, "traySwitch")
+        verify(sw.visible)
+        verify(!sw.enabled)
+        compare(control(m.page, "trayHint").text, trayNoHostHint)
+        // A host comes up: enabled, the other hint.
+        m.tools.tray.hostPresent = true
+        verify(sw.enabled)
+        compare(control(m.page, "trayHint").text, trayHostHint)
+    }
+
+    function test_traySwitchIsDisabledWithTheBackgroundOff() {
+        var m = make(status({}))
+        m.tools.tray.hostPresent = true
+        var sw = control(m.page, "traySwitch")
+        verify(sw.visible)
+        verify(!sw.enabled)
+        compare(control(m.page, "trayHint").text, trayHostHint)
+        control(m.page, "backgroundSwitch").click()
+        verify(sw.enabled)
+    }
+
+    // review-2 L4: the host went away while the tray is on: still enabled,
+    // so it can be turned off; once off it greys out until a host returns.
+    function test_anOnTraySwitchCanBeTurnedOffWithoutAHost() {
+        var m = make(status({}), { flags: { background: true, agentsPanel: false, tray: true, omarchyBar: false } })
+        var sw = control(m.page, "traySwitch")
+        verify(sw.checked)
+        verify(sw.enabled)
+        compare(control(m.page, "trayHint").text, trayNoHostHint)
+        sw.click()
+        compare(m.tools.flags.tray, false)
+        verify(!sw.checked)
+        verify(!sw.enabled)
+    }
+
+    function test_traySwitchWritesTheFlag() {
+        var m = make(status({}), { flags: backgroundOnFlags })
+        m.tools.tray.hostPresent = true
+        var sw = control(m.page, "traySwitch")
+        verify(!sw.checked)
+        sw.click()
+        compare(m.tools.flags.tray, true)
+        verify(sw.checked)
+        sw.click()
+        compare(m.tools.flags.tray, false)
+        verify(!sw.checked)
+        // Nothing of the helper runs for it.
+        compare(m.page.issued.length, 1)
+    }
+
+    function test_backgroundOffAlsoTurnsTheTrayOff() {
+        var m = make(status({}), { flags: { background: true, agentsPanel: false, tray: true, omarchyBar: false } })
+        m.tools.tray.hostPresent = true
+        verify(control(m.page, "traySwitch").checked)
+        control(m.page, "backgroundSwitch").click()
+        compare(m.tools.flags.background, false)
+        compare(m.tools.flags.tray, false)
+        verify(m.tools.log.indexOf("flag tray=false") >= 0)
+        verify(!control(m.page, "traySwitch").checked)
+        verify(!control(m.page, "traySwitch").enabled)
+        // Turning the background on again does not bring the tray back.
+        control(m.page, "backgroundSwitch").click()
+        compare(m.tools.flags.tray, false)
+    }
+
+    function test_trayCannotBeTurnedOnWithoutTheBackground() {
+        var m = make(status({}))
+        m.tools.tray.hostPresent = true
+        m.page.setTray(true)
+        compare(m.tools.flags.tray, false)
+        compare(m.tools.log.length, 0)
+    }
+
+    function test_backgroundHintNamesTheTrayWhenTheIconIsShown() {
+        var m = make(status({}), { flags: { background: true, agentsPanel: false, tray: true, omarchyBar: false } })
+        var hint = control(m.page, "backgroundHint")
+        compare(hint.text, "Closing the window hides it and the app keeps refreshing your usage. Open it again with the shortcut or the launcher. To quit, turn this off, then close the window.")
+        m.tools.tray.hostPresent = true
+        m.tools.tray.shown = true
+        compare(hint.text, "Closing the window hides it and the app keeps refreshing your usage. Open it again with the shortcut, the launcher or the tray icon. To quit, choose Quit in the tray icon's menu.")
+        m.tools.tray.shown = false
+        verify(hint.text.indexOf("To quit, turn this off, then close the window.") >= 0)
+    }
+
+    function test_aPageWithoutATrayStillWorks() {
+        var m = make(status({}), { flags: backgroundOnFlags, tray: null })
+        verify(!control(m.page, "traySwitch").enabled)
+        compare(control(m.page, "trayHint").text, trayNoHostHint)
+        control(m.page, "backgroundSwitch").click()
+        compare(m.tools.flags.background, false)
     }
 
     // ---- Agents panel -------------------------------------------------------------

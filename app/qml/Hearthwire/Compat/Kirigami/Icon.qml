@@ -2,7 +2,8 @@ import QtQuick
 import QtQuick.Effects
 
 // Kirigami.Icon: a theme icon name (image://icon/), or a URL. color with
-// isMask tints it.
+// isMask tints it. A name the icon theme lacks is drawn from the app's
+// bundled icons (IconSupport.h), tinted with the theme's text colour.
 Item {
     id: icon
 
@@ -26,7 +27,12 @@ Item {
             return text
         return "image://icon/" + text
     }
-    readonly property bool tinted: icon.isMask || icon.color.a > 0
+    // The bundle draws this name (the theme lacks it).
+    readonly property bool bundled: {
+        var text = icon.source === undefined || icon.source === null ? "" : icon.source.toString()
+        return text.length > 0 && text.indexOf(":") < 0 && text.charAt(0) !== "/" && IconSupport.usesBundle(text)
+    }
+    readonly property bool tinted: icon.isMask || icon.color.a > 0 || icon.bundled
 
     implicitWidth: Units.iconSizes.medium
     implicitHeight: Units.iconSizes.medium

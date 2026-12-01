@@ -425,12 +425,13 @@ private Q_SLOTS:
         QCOMPARE(store.value("backupAutoExport"), store.defaultValue("backupAutoExport"));
         QCOMPARE(store.dropped(), 4);
         QVERIFY(!store.contains("unknownKey"));
-        QVERIFY(store.appFlag("tray"));
+        // Task 016: tray true with the background off (dropped) reads false.
+        QVERIFY(!store.appFlag("tray"));
         QVERIFY(!store.appFlag("background"));
         QVERIFY(store.save());
         const QJsonObject saved = QJsonDocument::fromJson(readAll(m_file)).object();
         QVERIFY(!saved.value("settings").toObject().contains("unknownKey"));
-        QCOMPARE(saved.value("app").toObject().value("tray").toBool(), true);
+        QCOMPARE(saved.value("app").toObject().value("tray"), QJsonValue(false));
     }
 
     // --- Task 015 B3: the "app" object's new keys and their API.
@@ -493,6 +494,7 @@ private Q_SLOTS:
         QTest::newRow("unknown flag") << "flag" << "keybind" << QVariant(true);
         QTest::newRow("flag in the wrong case") << "flag" << "Background" << QVariant(true);
         QTest::newRow("empty flag") << "flag" << "" << QVariant(true);
+        QTest::newRow("tray on without the background") << "flag" << "tray" << QVariant(true);
         QTest::newRow("Omarchy's id agy") << "provider" << "agy" << QVariant(true);
         QTest::newRow("upper-case id") << "provider" << "Claude" << QVariant(true);
         QTest::newRow("list as an id") << "provider" << "claude,codex" << QVariant(true);
@@ -633,6 +635,54 @@ private Q_SLOTS:
     }
 
     // An unreadable file is never saved over: an app write stays in memory.
+    // Task 016 (review-2 L2): the tray needs the background, in the store.
+    void trayNeedsTheBackground()
+    {
+        {
+            ConfigStore store;
+            load(store);
+            QVERIFY(store.open(m_file));
+            QSignalSpy changed(&store, &ConfigStore::appFlagsChanged);
+            QVERIFY(!store.setAppFlag("tray", true));
+            QVERIFY(!store.appFlag("tray"));
+            QCOMPARE(changed.count(), 0);
+            QVERIFY(store.setAppFlag("background", true));
+            QVERIFY(store.setAppFlag("tray", true));
+            QVERIFY(store.appFlag("tray"));
+            QCOMPARE(QJsonDocument::fromJson(readAll(m_file)).object().value("app").toObject().value("tray"), QJsonValue(true));
+            // Background off writes tray false too, in the same save.
+            QVERIFY(store.setAppFlag("background", false));
+            QVERIFY(!store.appFlag("tray"));
+            const QJsonObject app = QJsonDocument::fromJson(readAll(m_file)).object().value("app").toObject();
+            QCOMPARE(app.value("background"), QJsonValue(false));
+            QCOMPARE(app.value("tray"), QJsonValue(false));
+            // Background on again does not bring the tray back.
+            QVERIFY(store.setAppFlag("background", true));
+            QVERIFY(!store.appFlag("tray"));
+            // Tray off is always allowed.
+            QVERIFY(store.setAppFlag("tray", false));
+        }
+        // A hand-edited tray:true with the background off can't come back.
+        QJsonObject root = QJsonDocument::fromJson(document({})).object();
+        root.insert("app", QJsonObject{{"background", false}, {"tray", true}});
+        writeFile(m_file, QJsonDocument(root).toJson());
+        ConfigStore store;
+        load(store);
+        QVERIFY(store.open(m_file));
+        QCOMPARE(store.dropped(), 0);
+        QVERIFY(!store.appFlag("tray"));
+        QVERIFY(store.setAppFlag("background", true));
+        QVERIFY(!store.appFlag("tray"));
+        QCOMPARE(QJsonDocument::fromJson(readAll(m_file)).object().value("app").toObject().value("tray"), QJsonValue(false));
+        // With the background on in the file, tray true stays.
+        root.insert("app", QJsonObject{{"background", true}, {"tray", true}});
+        writeFile(m_file, QJsonDocument(root).toJson());
+        ConfigStore kept;
+        load(kept);
+        QVERIFY(kept.open(m_file));
+        QVERIFY(kept.appFlag("tray"));
+    }
+
     void appWritesNeverSaveOverAnUnreadableFile()
     {
         writeFile(m_file, document({}), 0644);
