@@ -171,6 +171,33 @@ Problem checkPassphrase(const QString &passphrase)
     return tooLong ? Problem::TooLong : Problem::None;
 }
 
+QString normalizeText(const QString &text)
+{
+    QString normalized = text;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    return normalized;
+}
+
+Problem checkText(const QString &text)
+{
+    // Nothing but white space (spaces, tabs, line breaks) is no text.
+    if (text.trimmed().isEmpty())
+        return Problem::Empty;
+    // A lone surrogate has no UTF-8 form.
+    if (!text.isValidUtf16())
+        return Problem::BadCharacter;
+    qsizetype characters = 0;
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        const char16_t unit = text.at(i).unicode();
+        if (unit < 0x20 && unit != u'\n' && unit != u'\t')
+            return Problem::BadCharacter;
+        // A surrogate pair is one character (one code point).
+        if (!QChar::isLowSurrogate(unit))
+            ++characters;
+    }
+    return characters > kMaxTextBoxCharacters ? Problem::TooLong : Problem::None;
+}
+
 bool writeAnswer(int fd, const QByteArray &bytes)
 {
     const auto writeAll = [fd](const char *data, size_t size) {
@@ -376,15 +403,21 @@ int AskpassDialog::accept(const QString &passphrase, const QString &repeat)
 {
     if (isFinished())
         return int(Askpass::Problem::None);
-    Askpass::Problem problem = Askpass::checkPassphrase(passphrase);
+    // The text box answers its normalized text; a passphrase is never changed.
+    QString text = textBox() ? Askpass::normalizeText(passphrase) : QString();
+    const QString &answer = textBox() ? text : passphrase;
+    Askpass::Problem problem = textBox() ? Askpass::checkText(answer) : Askpass::checkPassphrase(answer);
     if (problem == Askpass::Problem::None && newPassword() && passphrase != repeat)
         problem = Askpass::Problem::Mismatch;
-    if (problem != Askpass::Problem::None)
+    if (problem != Askpass::Problem::None) {
+        Askpass::wipe(text);
         return int(problem);
+    }
     QByteArray scratch;
     Askpass::beginAnswer();
-    const bool written = Askpass::sendAnswer(m_fd, passphrase, scratch);
+    const bool written = Askpass::sendAnswer(m_fd, answer, scratch);
     scratch.clear();
+    Askpass::wipe(text);
     // Exits here if a signal came during the write.
     Askpass::endAnswer(written);
     if (!written) {

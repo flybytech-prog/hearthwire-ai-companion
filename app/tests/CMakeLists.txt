@@ -64,6 +64,10 @@ hw_test(tst_helpercommand Qt6::Core)
 target_sources(tst_helpercommand PRIVATE ${hw_src}/HelperCommand.h ${hw_src}/HelperCommand.cpp)
 hw_test(tst_processrunner hwcompat_Plasma5Support Qt6::Qml)
 hw_test(tst_configstore hwcompat_Plasmoid Qt6::Qml)
+# Task 015 B4: the wording catalog (LocalizedContext), and the shipped one.
+hw_test(tst_localizedcontext Qt6::Core)
+target_sources(tst_localizedcontext PRIVATE ${hw_src}/LocalizedContext.h ${hw_src}/LocalizedContext.cpp)
+target_compile_definitions(tst_localizedcontext PRIVATE HW_WORDING="${CMAKE_CURRENT_SOURCE_DIR}/../wording/hyprland.json")
 hw_test(tst_plasmoidhost hwcompat_Plasmoidplugin Qt6::Quick)
 hw_test(tst_urlguard hwcompat_Plasmoidplugin Qt6::Quick Qt6::QuickControls2)
 hw_test(tst_themewatcher hwcompat_Kirigamiplugin Qt6::Quick)
@@ -245,6 +249,16 @@ target_compile_definitions(tst_askpass PRIVATE HW_ASKPASS_BINARY="$<TARGET_FILE:
 # failure (review-4 L3, review-4-security Low-4).
 set_tests_properties(tst_askpass PROPERTIES ENVIRONMENT "${hw_test_env};HW_REQUIRE_BINARY_TESTS=1")
 
+# Task 015 B4 (ledger row 32): every i18n text of the synced plasmoid that
+# names Plasma, KDE, System Settings, a widget or a panel has an entry in
+# app/wording/hyprland.json (an override or a reviewed "keep"), and no
+# entry is stale; plus the check's own rows.
+add_test(NAME app_wording COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_wording.py
+    --catalog ${CMAKE_CURRENT_SOURCE_DIR}/../wording/hyprland.json --source ${HW_SYNCED})
+set_tests_properties(app_wording PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
+add_test(NAME app_wording_selftest COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_wording.py --self-test)
+set_tests_properties(app_wording_selftest PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
+
 # The synced trees themselves, checked independently of the sync tools.
 add_test(NAME synced_tree_has_no_kde
     COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_synced.py ${HW_SYNCED} ${HW_QMLTESTS})
@@ -287,3 +301,12 @@ else()
         --desktop ${hw_desktop})
 endif()
 set_tests_properties(app_desktop_file_valid PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60 FAIL_REGULAR_EXPRESSION "error:|warning:|FAIL")
+
+# The Omarchy bar plugin's static rules (task 015 phase P) and the check's own rows.
+set(hw_bar_plugin ${CMAKE_CURRENT_SOURCE_DIR}/../omarchy-bar/hearthwire-usage)
+add_test(NAME app_omarchy_bar COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_omarchy_bar.py
+    --source ${hw_bar_plugin})
+set_tests_properties(app_omarchy_bar PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
+add_test(NAME app_omarchy_bar_selftest COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_omarchy_bar.py
+    --self-test --source ${hw_bar_plugin})
+set_tests_properties(app_omarchy_bar_selftest PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)

@@ -369,7 +369,9 @@ private Q_SLOTS:
         QCOMPARE(root.value("version").toVariant().typeId(), int(QMetaType::LongLong));
         QCOMPARE(root.value("version").toInt(), 1);
         const QJsonObject app = root.value("app").toObject();
-        QCOMPARE(QStringList(app.keys()), (QStringList{"agentsPanel", "background", "tray"}));
+        QCOMPARE(QStringList(app.keys()),
+                 (QStringList{"agentsPanel", "agentsPanelProviders", "background", "omarchyBar", "tray"}));
+        QCOMPARE(app.value("agentsPanelProviders"), QJsonValue(QJsonObject()));
         const QJsonObject settings = root.value("settings").toObject();
         QCOMPARE(settings.value("refreshInterval").toVariant().typeId(), int(QMetaType::LongLong));
         QCOMPARE(settings.value("refreshInterval").toInt(), 60);
@@ -429,6 +431,219 @@ private Q_SLOTS:
         const QJsonObject saved = QJsonDocument::fromJson(readAll(m_file)).object();
         QVERIFY(!saved.value("settings").toObject().contains("unknownKey"));
         QCOMPARE(saved.value("app").toObject().value("tray").toBool(), true);
+    }
+
+    // --- Task 015 B3: the "app" object's new keys and their API.
+    void appKeysRoundTrip()
+    {
+        {
+            ConfigStore store;
+            load(store);
+            QVERIFY(store.open(m_file));
+            QSignalSpy changed(&store, &ConfigStore::appFlagsChanged);
+            QVERIFY(store.setAppFlag("background", true));
+            QVERIFY(store.setAppFlag("omarchyBar", true));
+            QVERIFY(store.setAppFlag("agentsPanel", true));
+            QVERIFY(store.setAgentsPanelProvider("codex", true));
+            QVERIFY(store.setAgentsPanelProvider("claude", false));
+            QVERIFY(store.setAgentsPanelProvider("grok", true));
+            QVERIFY(store.setKeybind("SUPER+CTRL+U"));
+            QCOMPARE(changed.count(), 7);
+            // Saved at once (no event loop turn needed), 0600.
+            const QJsonObject app = QJsonDocument::fromJson(readAll(m_file)).object().value("app").toObject();
+            QCOMPARE(app.value("background"), QJsonValue(true));
+            QCOMPARE(app.value("omarchyBar"), QJsonValue(true));
+            QCOMPARE(app.value("agentsPanel"), QJsonValue(true));
+            QCOMPARE(app.value("tray"), QJsonValue(false));
+            QCOMPARE(app.value("agentsPanelProviders"),
+                     QJsonValue(QJsonObject{{"claude", false}, {"codex", true}, {"grok", true}}));
+            QCOMPARE(app.value("keybind"), QJsonValue("SUPER+CTRL+U"));
+            QCOMPARE(modeOf(m_file), 0600);
+        }
+        ConfigStore again;
+        load(again);
+        QVERIFY(again.open(m_file));
+        QCOMPARE(again.dropped(), 0);
+        QVERIFY(again.appFlag("background") && again.appFlag("omarchyBar") && again.appFlag("agentsPanel"));
+        QVERIFY(!again.appFlag("tray"));
+        QCOMPARE(again.agentsPanelProviders(),
+                 (QVariantMap{{"claude", false}, {"codex", true}, {"grok", true}}));
+        // On, in catalog order.
+        QCOMPARE(again.agentsPanelOn(), (QStringList{"codex", "grok"}));
+        QCOMPARE(again.keybind(), QStringLiteral("SUPER+CTRL+U"));
+    }
+
+    void keybindIsAbsentUntilSetAndDefaultsToSuperCtrlAltU()
+    {
+        ConfigStore store;
+        load(store);
+        QVERIFY(store.open(m_file));
+        QCOMPARE(store.keybind(), QStringLiteral("SUPER+CTRL+ALT+U"));
+        QVERIFY(store.save());
+        QVERIFY(!QJsonDocument::fromJson(readAll(m_file)).object().value("app").toObject().contains("keybind"));
+    }
+
+    // Only the four booleans, only catalog ids, only grammar-valid keys; a
+    // refused write changes nothing, saves nothing and emits nothing.
+    void appWritesAreChecked_data()
+    {
+        QTest::addColumn<QString>("call");
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QVariant>("value");
+        QTest::newRow("unknown flag") << "flag" << "keybind" << QVariant(true);
+        QTest::newRow("flag in the wrong case") << "flag" << "Background" << QVariant(true);
+        QTest::newRow("empty flag") << "flag" << "" << QVariant(true);
+        QTest::newRow("Omarchy's id agy") << "provider" << "agy" << QVariant(true);
+        QTest::newRow("upper-case id") << "provider" << "Claude" << QVariant(true);
+        QTest::newRow("list as an id") << "provider" << "claude,codex" << QVariant(true);
+        QTest::newRow("empty id") << "provider" << "" << QVariant(true);
+        for (const char *key : {"", "super+u", "SHIFT+SUPER+U", "SUPER+SUPER+U", "SHIFT+U", "U", "SUPER+SHIFT+U\"",
+                                "SUPER+SHIFT+U\n", "SUPER+]", "SUPER+..", "SUPER+U\") os.execute(\"x", "SUPER+U--",
+                                "SUPER+\xc3\x9c", "SUPER\xef\xbc\x8bU", "SUPER + U", "SUPER+F13", "CTRL+ALT+F2",
+                                "CTRL+ALT+F12", "CTRL+ALT+F1", "SUPER+CTRL+ALT+F2", "CTRL+ALT+SHIFT+F2",
+                                "SUPER+CTRL+ALT+SHIFT+F12", "SUPER+CTRL+ALT+F1", "SUPER+CTRL+ALT+SHIFT+FF", "SUPER+CTRL+ALT+SHIFT+F12+",
+                                "SUPER+F0", "SUPER+F01", "SUPER+u", "ALT+SUPER+U", "\nSUPER+U"})
+            QTest::newRow(qPrintable("key " + QString::fromUtf8(key).toHtmlEscaped().replace('\n', "\\n")))
+                << "key" << "" << QVariant(QString::fromUtf8(key));
+    }
+
+    void appWritesAreChecked()
+    {
+        QFETCH(QString, call);
+        QFETCH(QString, name);
+        QFETCH(QVariant, value);
+        ConfigStore store;
+        load(store);
+        QVERIFY(store.open(m_file));
+        QSignalSpy changed(&store, &ConfigStore::appFlagsChanged);
+        bool accepted = true;
+        if (call == "flag")
+            accepted = store.setAppFlag(name, value.toBool());
+        else if (call == "provider")
+            accepted = store.setAgentsPanelProvider(name, value.toBool());
+        else
+            accepted = store.setKeybind(value.toString());
+        QVERIFY(!accepted);
+        QCOMPARE(changed.count(), 0);
+        QVERIFY(!QFile::exists(m_file));
+        QCOMPARE(store.keybind(), QStringLiteral("SUPER+CTRL+ALT+U"));
+        QVERIFY(store.agentsPanelProviders().isEmpty());
+    }
+
+    void validKeybinds_data()
+    {
+        QTest::addColumn<QString>("key");
+        for (const char *key : {"SUPER+SHIFT+U", "SUPER+CTRL+ALT+U", "SUPER+U", "CTRL+U", "ALT+U", "SUPER+CTRL+ALT+SHIFT+Z", "SUPER+0",
+                                "CTRL+9", "ALT+SHIFT+F1", "SUPER+F10", "CTRL+SHIFT+Z", "SUPER+ALT+F2", "SUPER+CTRL+F3",
+                                "CTRL+ALT+U", "SUPER+CTRL+U", "SUPER+SHIFT+H", "CTRL+ALT+1"})
+            QTest::newRow(key) << QString::fromLatin1(key);
+    }
+
+    void validKeybinds()
+    {
+        QFETCH(QString, key);
+        ConfigStore store;
+        load(store);
+        QVERIFY(store.open(m_file));
+        QVERIFY(store.setKeybind(key));
+        QCOMPARE(store.keybind(), key);
+    }
+
+    // The shared key vectors (tests/fixtures/omarchy_keys.json, also read by
+    // the helper's pytest): the app and the helper accept exactly the same
+    // keys. CTRL+ALT+F1..F12 is refused with SUPER and/or SHIFT held too
+    // (xkb still switches the console).
+    void sharedKeyVectors()
+    {
+        QFile file(QStringLiteral(HW_REPO_SRC "/../tests/fixtures/omarchy_keys.json"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonObject vectors = QJsonDocument::fromJson(file.readAll()).object();
+        const QJsonArray valid = vectors.value("valid").toArray();
+        const QJsonArray invalid = vectors.value("invalid").toArray();
+        QVERIFY(valid.size() >= 10 && invalid.size() >= 18);
+        ConfigStore store;
+        load(store);
+        QVERIFY(store.open(m_file));
+        QStringList wrong;
+        for (const QJsonValue &key : valid) {
+            QVERIFY(key.isString());
+            if (!store.setKeybind(key.toString()) || store.keybind() != key.toString())
+                wrong << "refused valid " + key.toString();
+        }
+        QVERIFY(store.setKeybind(QStringLiteral("SUPER+CTRL+ALT+U")));
+        for (const QJsonValue &key : invalid) {
+            QVERIFY(key.isString());
+            if (store.setKeybind(key.toString()) || store.keybind() != QStringLiteral("SUPER+CTRL+ALT+U"))
+                wrong << "accepted invalid " + key.toString().toUtf8().toPercentEncoding();
+        }
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(QStringLiteral("; "))));
+    }
+
+    // Stored values are untrusted: unknown ids, non-bools, a bad key and a
+    // wrong type are dropped one by one and counted; the rest is kept.
+    void storedAppKeysAreChecked()
+    {
+        QJsonObject root = QJsonDocument::fromJson(document({})).object();
+        root.insert("app", QJsonObject{
+            {"background", true}, {"omarchyBar", "yes"}, {"agentsPanel", true}, {"tray", false},
+            {"agentsPanelProviders", QJsonObject{{"claude", true}, {"agy", true}, {"codex", 1}, {"grok", false},
+                                                 {"Cursor", true}, {"devin", QJsonValue()}}},
+            {"keybind", "SUPER+U\") os.execute(\"x"}, {"unknownAppKey", true}});
+        writeFile(m_file, QJsonDocument(root).toJson());
+        ConfigStore store;
+        load(store);
+        QVERIFY(store.open(m_file));
+        QCOMPARE(store.status(), ConfigStore::Status::Ok);
+        // omarchyBar, agy, codex, Cursor, devin, keybind.
+        QCOMPARE(store.dropped(), 6);
+        QVERIFY(store.appFlag("background") && store.appFlag("agentsPanel"));
+        QVERIFY(!store.appFlag("omarchyBar"));
+        QCOMPARE(store.agentsPanelProviders(), (QVariantMap{{"claude", true}, {"grok", false}}));
+        QCOMPARE(store.agentsPanelOn(), QStringList{"claude"});
+        QCOMPARE(store.keybind(), QStringLiteral("SUPER+CTRL+ALT+U"));
+        QVERIFY(store.save());
+        const QJsonObject app = QJsonDocument::fromJson(readAll(m_file)).object().value("app").toObject();
+        QVERIFY(!app.contains("keybind"));
+        QVERIFY(!app.contains("unknownAppKey"));
+        QCOMPARE(app.value("agentsPanelProviders"), QJsonValue(QJsonObject{{"claude", true}, {"grok", false}}));
+    }
+
+    void storedProvidersNotAnObjectAreDropped_data()
+    {
+        QTest::addColumn<QJsonValue>("providers");
+        QTest::newRow("array") << QJsonValue(QJsonArray{"claude"});
+        QTest::newRow("string") << QJsonValue("claude");
+        QTest::newRow("bool") << QJsonValue(true);
+        QTest::newRow("null") << QJsonValue(QJsonValue::Null);
+    }
+
+    void storedProvidersNotAnObjectAreDropped()
+    {
+        QFETCH(QJsonValue, providers);
+        QJsonObject root = QJsonDocument::fromJson(document({})).object();
+        root.insert("app", QJsonObject{{"agentsPanelProviders", providers}, {"keybind", 5}});
+        writeFile(m_file, QJsonDocument(root).toJson());
+        ConfigStore store;
+        load(store);
+        QVERIFY(store.open(m_file));
+        QCOMPARE(store.status(), ConfigStore::Status::Ok);
+        QCOMPARE(store.dropped(), 2);
+        QVERIFY(store.agentsPanelProviders().isEmpty());
+        QCOMPARE(store.keybind(), QStringLiteral("SUPER+CTRL+ALT+U"));
+    }
+
+    // An unreadable file is never saved over: an app write stays in memory.
+    void appWritesNeverSaveOverAnUnreadableFile()
+    {
+        writeFile(m_file, document({}), 0644);
+        const QByteArray before = readAll(m_file);
+        ConfigStore store;
+        load(store);
+        QVERIFY(!store.open(m_file));
+        QVERIFY(!store.setAppFlag("background", true));
+        QVERIFY(store.appFlag("background"));
+        QCOMPARE(readAll(m_file), before);
+        QCOMPARE(modeOf(m_file), 0644);
     }
 
     void intsMustBeWhole32BitIntegers_data()

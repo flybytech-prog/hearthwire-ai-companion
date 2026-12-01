@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "hearthwire.usage",
+  "name": "Hearthwire usage",
+  "version": "1.0.0",
+  "author": "Hearthwire",
+  "license": "MIT",
+  "description": "Shows the highest AI usage percent from Hearthwire in the bar.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Hearthwire usage",
+    "description": "Highest AI usage percent, with a tooltip per provider.",
+    "category": "Status",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

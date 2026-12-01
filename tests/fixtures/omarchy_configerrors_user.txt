@@ -1,0 +1,2 @@
+require("hypr.mystuff"): /home/user/.config/hypr/mystuff.lua:7: attempt to call a nil value (global 'nope')
+

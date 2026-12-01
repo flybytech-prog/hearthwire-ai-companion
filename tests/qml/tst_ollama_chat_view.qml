@@ -1105,15 +1105,28 @@ TestCase {
         var wrapper = ready()
         var view = wrapper.view
         var field = input(view)
-        var base = field.font.pointSize > 0 ? field.font.pointSize : field.font.pixelSize
-        verify(base > 0)
+        function size(font) {
+            return font.pointSize > 0 ? font.pointSize : font.pixelSize
+        }
+        // The size the view hands out at scale 1.0. The input's own size at
+        // 1.0 is the style's under Material (its text fields are 12 pt),
+        // so the 1.5 step is measured from the view's font, not the field's.
+        var natural = size(view.bodyFont)
+        var start = size(field.font)
+        verify(natural > 0)
+        verify(start > 0)
+        // Default and Plasma styles: the input uses the view's font at 1.0.
+        // Material (the app's style) keeps its own 12 pt for a text field
+        // whatever font is bound, so only that style may differ, and only so.
+        if (start !== natural)
+            compare(start, 12, "only Material's own 12 pt may differ from the view's font")
         view.textScale = 1.5
-        var scaled = field.font.pointSize > 0 ? field.font.pointSize : field.font.pixelSize
-        fuzzyCompare(scaled, base * 1.5, 1)
+        fuzzyCompare(size(field.font), natural * 1.5, 1)
         compare(view.bodyFont.family, field.font.family)
-        verify((view.codeFont.pointSize > 0 ? view.codeFont.pointSize : view.codeFont.pixelSize) > base)
+        verify(size(view.codeFont) > natural)
         view.textScale = 1.0
-        compare(field.font.pointSize > 0 ? field.font.pointSize : field.font.pixelSize, base)
+        compare(size(view.bodyFont), natural)
+        compare(size(field.font), start)
     }
 
     function test_ctrlWheelStepsTextScale() {

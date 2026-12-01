@@ -51,6 +51,10 @@ EXPECTED_FILES = {
     "usr/bin/" + APP_ID: 0o755,
     ASKPASS: 0o755,
     "usr/share/applications/" + APP_ID + ".desktop": 0o644,
+    # The Omarchy bar plugin (task 015 phase P), copied by the helper into the user's plugin folder.
+    "usr/share/hearthwire-hyprland/omarchy-bar/hearthwire-usage/BarLogic.js": 0o644,
+    "usr/share/hearthwire-hyprland/omarchy-bar/hearthwire-usage/BarWidget.qml": 0o644,
+    "usr/share/hearthwire-hyprland/omarchy-bar/hearthwire-usage/manifest.json": 0o644,
 }
 EXPECTED_KEYS = {
     "Type": "Application",

@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import Hearthwire.Compat.Kirigami as Kirigami
 import Hearthwire.Compat.Plasmoid
+import Hearthwire.App
 
 // Plasma's applet settings dialog, rebuilt from config.qml's ConfigModel.
 // The page logic follows plasma-desktop 6.8's AppletConfiguration.qml:
@@ -16,9 +17,11 @@ import Hearthwire.Compat.Plasmoid
 // - Cancel, closing the window or picking another page with unsaved
 //   changes asks: Apply, Discard or Cancel.
 // Plasma 6.8 has no Defaults button for applets; neither has this.
-// After config.qml's categories comes the app's own About (AboutPage.qml,
-// task 012 R4 P2c), always last: it has no settings, so opening it never
-// enables Apply, leaving it never asks, and OK there only closes.
+// After config.qml's categories come the app's own Omarchy page
+// (OmarchyPage.qml, task 015) and About (AboutPage.qml, task 012 R4 P2c),
+// always last: neither has cfg_ settings (the Omarchy page acts at once), so
+// opening them never enables Apply, leaving them never asks, and OK there
+// only closes.
 // Keys as in Plasma's dialog: Return/Enter = OK, Escape = Cancel. They act
 // only when the control with focus leaves the key alone (a text area keeps
 // its Return, an open ComboBox list or the prompt its Escape).
@@ -62,14 +65,25 @@ ApplicationWindow {
         readonly property string source: "about"
         readonly property bool visible: true
     }
+    readonly property QtObject omarchyCategory: QtObject {
+        readonly property string name: i18n("Omarchy")
+        readonly property string icon: "preferences-system-windows"
+        readonly property string source: "omarchy"
+        readonly property bool visible: true
+    }
     // qmllint enable unqualified
     readonly property bool aboutShown: dialog.currentSource === dialog.aboutCategory.source
-    // config.qml's categories, then About.
+    readonly property bool omarchyShown: dialog.currentSource === "omarchy"
+    // The Omarchy page asks for a usage refresh (a bar module was added or
+    // updated, Agents-panel switches were turned on); AppWindow runs it.
+    signal usageRefreshRequested()
+    // config.qml's categories, then Omarchy and About.
     readonly property var categoryList: {
         var list = []
         var model = dialog.configModel
         for (var i = 0; model && i < model.count; i++)
             list.push(model.get(i))
+        list.push(dialog.omarchyCategory)
         list.push(dialog.aboutCategory)
         return list
     }
@@ -112,8 +126,8 @@ ApplicationWindow {
     }
 
     function saveConfig() {
-        // About has nothing to save.
-        if (dialog.aboutShown)
+        // About and Omarchy have nothing to save (Omarchy acts at once).
+        if (dialog.aboutShown || dialog.omarchyShown)
             return
         var config = Plasmoid.configuration
         var page = stack.currentItem
@@ -154,9 +168,9 @@ ApplicationWindow {
     function open(item) {
         dialog.currentSource = item.source
         var props = { "title": item.name }
-        // About: the app's own page, no cfg_ properties.
-        var page = aboutComponent
-        if (item !== dialog.aboutCategory) {
+        // About and Omarchy: the app's own pages, no cfg_ properties.
+        var page = item === dialog.omarchyCategory ? omarchyComponent : aboutComponent
+        if (item !== dialog.aboutCategory && item !== dialog.omarchyCategory) {
             var config = Plasmoid.configuration
             config.keys().forEach(function (key) {
                 props["cfg_" + key] = config[key]
@@ -173,6 +187,13 @@ ApplicationWindow {
     Component {
         id: aboutComponent
         AboutPage {}
+    }
+
+    Component {
+        id: omarchyComponent
+        OmarchyPage {
+            tools: App
+        }
     }
 
     function openCategory(item) {
@@ -268,6 +289,9 @@ ApplicationWindow {
             }
             if (page.unsavedChangesChanged)
                 page.unsavedChangesChanged.connect(dialog.settingValueChanged)
+            // The Omarchy page (not a cfg_ page) asks for a usage refresh.
+            if (page.usageRefreshRequested)
+                page.usageRefreshRequested.connect(dialog.usageRefreshRequested)
             if (page.settingValueChanged) {
                 page.settingValueChanged.connect(function () {
                     dialog.wasConfigurationChangedSignalSent = true

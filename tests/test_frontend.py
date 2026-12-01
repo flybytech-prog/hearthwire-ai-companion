@@ -154,6 +154,10 @@ def argv_switch_problems(cli_source, frontend_source):
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_argument":
             flags = [arg.value for arg in node.args if isinstance(arg, ast.Constant) and isinstance(arg.value, str)]
+            # Task 015: --omarchy-setup edits Omarchy files in both modes; it never picks the front end.
+            # Exact name only (review A L6): any other option naming omarchy or hypr is still flagged.
+            if flags == ["--omarchy-setup"]:
+                continue
             if any(re.search(r"(?i)front|askpass|^--app\b|hypr|omarchy", flag) for flag in flags):
                 problems.append(f"cli option {flags} could choose the front end")
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (

@@ -13638,6 +13638,11 @@ def _cli_backup_problems(cli_source):
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and _called_name(node) == "add_argument":
             flags = [arg.value for arg in node.args if isinstance(arg, ast.Constant) and isinstance(arg.value, str)]
+            # Task 015: a keyboard key for --omarchy-setup add --keybind (canonical grammar), never a secret.
+            # Exact names only: a future option that carries a secret must never be named --key or --keybind
+            # (review A L6); any other name with 'key' in it is still flagged.
+            if flags in (["--keybind"], ["--key"]):
+                continue
             if any(re.search(r"(?i)key|sign|hmac|digest|secret", flag) for flag in flags):
                 problems.append(f"no CLI option carries a key or a signature, found {flags}")
     uses = sorted({ast.unparse(node) for node in ast.walk(tree)

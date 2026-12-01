@@ -22,6 +22,8 @@ Usage snapshots, stale readings, and rate-limit cooldowns live only in the
 Plasma widget process. They disappear when Plasma restarts. Hearthwire does not
 read local chat transcripts. The widget keeps no usage history unless you turn
 on **Usage history** (off by default; see [Usage history](#usage-history)).
+The one other exception is the Omarchy app's opt-in "usage written to disk"
+(off by default; see [Usage written to disk](#usage-written-to-disk-opt-in)).
 
 Usage notifications (**Settings → General → Usage → Notifications**, off by
 default) are sent to Plasma's notification server through KDE's notification
@@ -1361,10 +1363,15 @@ helper's dialogs are not started by app code.
   address on this computer or your home network; Local only for its own
   exact address. Your browser may keep the address in its history, and a
   clipboard manager may keep a link you copy.
-- **Saved prompts.** The app has no text window for the prompt library yet,
-  so adding or replacing a saved prompt or persona there is not available
-  (the helper reports a missing tool and never opens KDE's kdialog); saved
-  ones can still be listed and removed.
+- **Saved prompts.** Adding or replacing a saved prompt or persona opens
+  `hearthwire-askpass`'s text box (the same program as the passphrase
+  window, started by the helper with the same checks), never KDE's kdialog.
+  The text box is plain text; you can paste into it and copy out of it,
+  because it holds a prompt, not a secret. The text goes from the window to a
+  new `0600` file inside the unlocked encrypted folder (the window's standard
+  output is that file), never through a command line. The window is as locked down as the
+  passphrase one (not dumpable, no core dumps, no files, network or D-Bus of
+  its own).
 - **Only Qt's own plugin and QML folders.** The app ignores the variables
   that name extra folders to load code from: Qt's (`QT_PLUGIN_PATH`,
   `QT_QPA_PLATFORM_PLUGIN_PATH`, `QML_IMPORT_PATH`, `QML2_IMPORT_PATH`) and
@@ -1414,12 +1421,131 @@ helper's dialogs are not started by app code.
   (and any program watching your session bus) sees the text, and some
   daemons keep a history anyway. The app never logs their text.
 - **Closing and Minimize.** Closing the window (its close button or
-  Hyprland's close shortcut) quits the app; an open Settings window closes
-  with it and changes not yet applied are dropped. The popup's Minimize
+  Hyprland's close shortcut) quits the app, unless you turned on **Keep
+  running in the background** (Settings → Omarchy; off by default): then it
+  hides, and the app keeps running (refreshing usage, sending alerts, and
+  writing the files of the opt-in extras below) until you launch it again or
+  use `--toggle`. An open Settings window closes with it and changes not yet
+  applied are dropped. The popup's Minimize
   button hides the window and the app keeps running (refreshing usage and
   sending alerts) until you launch it again or use `--toggle`/`--tab`;
   without a session bus Minimize leaves the window where it is, since
   nothing could bring it back.
+
+## Omarchy extras (hearthwire-hyprland)
+
+These are opt-in extras of the Hyprland/Omarchy app. All of them are off until
+you turn them on in the app's **Settings → Omarchy** page. Each one has a
+Remove button, and each changes only files Hearthwire owns (plus one marked
+block in `hyprland.lua`). How to use them, and how to remove them by hand if
+the helper ever refuses, is in [Omarchy extras](omarchy.md).
+
+### Usage written to disk (opt-in)
+
+Everywhere else Hearthwire keeps the last usage readings in memory only. These
+two switches are the exception. While one is on, the helper writes a small file
+after each usage refresh:
+
+- **Show in Omarchy's Agents panel** (and one switch per provider) writes one
+  record per provider you switched on:
+  `~/.local/state/omarchy/agents/usage/hearthwire-<provider>.json`
+  (`$XDG_STATE_HOME` is used when set). Omarchy's own panel reads that folder.
+- **Add bar module** makes the helper also write
+  `~/.local/state/hearthwire/bar/usage.json`, which the bar module reads.
+
+What is in them: the provider's display name followed by "(Hearthwire)", the
+plan name, for each limit its caption, the percent used and the reset time,
+the time of the reading, and a fixed sentence such as "Waiting for auth". The
+bar file holds the highest percent used over all tracked providers, a colour
+class (normal, warn, critical) and a tooltip with one line per provider.
+
+What never is in them: tokens, API keys, an account name or e-mail address,
+error messages, raw provider replies and billing amounts. The helper builds
+each file field by field from a fixed list, never by copying the provider's
+reply. Text from a provider is limited to letters, digits, spaces and a few
+marks (`% : . , ( ) / + -`); anything else is replaced by a fixed word. That
+also means no `<`, `>`, `&` or quote can reach Omarchy's shell, which can show
+rich text from some of its widgets (a quirk of Quickshell's text items), so a
+provider's text can't turn into markup, a link or an image there.
+
+How they are stored: files `0600`, in folders only you can reach, written
+atomically (a temporary file, then a rename). The helper refuses a folder that
+is a link, belongs to someone else or that others can write. It never makes
+Omarchy's `agents/usage` folder; it makes `hearthwire/bar` (`0700`).
+
+How long: the files stay until you switch the item off or remove it. Turning
+the Agents panel off, or one provider off, deletes those records at once.
+**Remove** of the bar module deletes the bar file. The files hold only the
+latest reading; nothing older is kept. They are updated only while the app
+runs, so with the app closed they go stale: the bar shows `–` after 30
+minutes without an update.
+
+Who can read them: you, and any program running as you. Omarchy's panel shows
+the records to whoever sees your screen. If you turn on Omarchy's own agent
+sync, Omarchy may copy the name and plan of Hearthwire's entries to your sync
+folder; usage limits are not synced by Omarchy.
+
+### The bar module
+
+The bar module is a small Quickshell plugin that Omarchy loads into its own
+shell, which is not sandboxed. So it is kept as small as possible and checked
+by a script before every release. It can only read the bar file above: no
+network, no program start, no other file, no secrets, no click action. It
+shows its text as plain text only, and refuses a bar file that is over 4 KiB,
+is not exactly our format, or holds a character outside the allowed set. Its
+files are installed to `~/.config/omarchy/plugins/hearthwire-usage/` and
+switched on and off with Omarchy's own `omarchy plugin enable` and `disable`.
+The plugin code is trusted as installed from the package; if you edit it,
+the helper treats it as yours and refuses to remove it (see the manual
+steps).
+
+### What setup changes on your computer
+
+- **Key and window rules.** One module, `~/.config/hypr/hearthwire.lua`
+  (`0600`, with your chosen key and the rules that float the app and its
+  passphrase window), and one three-line block appended at the end of
+  `~/.config/hypr/hyprland.lua`. Before any change the helper copies the file
+  to `<name>.hearthwire-backup-<time>` (`0600`; the newest three stay). Those
+  backups are copies of your Hyprland config, so they hold whatever your
+  config holds; delete them by hand when you don't need them. The helper
+  never reads or edits any of Omarchy's own files under its install folder
+  (`$OMARCHY_PATH`, usually `/usr/share/omarchy`), `bindings.lua` or your other
+  Hyprland files. If Hyprland reports a new config error after the change, the
+  old file is put back.
+- **Start at login.** One file, `~/.config/autostart/hearthwire-hyprland.desktop`
+  (`0600`), that starts the app hidden when you log in.
+- **Bar module.** The plugin folder above and the bar file. Turning it on makes
+  Omarchy add one entry, `{"id":"hearthwire.usage"}`, to its own
+  `~/.config/omarchy/shell.json`. **The helper never writes `shell.json`**;
+  only Omarchy's own `omarchy plugin enable` and `disable` do, and `disable`
+  puts the file back as it was.
+- **A record of what was installed.** `~/.local/state/hearthwire/omarchy-setup.json`
+  (`0600`) holds the chosen key and a hash of each file we made, so Remove
+  only deletes files that are still exactly ours, and never one you edited.
+
+### Programs the helper starts
+
+For these extras the helper starts `hyprctl`, `omarchy-menu-keybindings`, and
+the three Omarchy tools `omarchy`, `omarchy-plugin-catalog` and
+`omarchy-shell`. All are found on your `PATH` and are never run from below
+Omarchy's install folder. Each gets a fixed list of words as arguments, the
+same on every run, runs in its own process group with a time limit and a size
+limit on its output, and its output is never printed or logged. The key you
+chose is never among those arguments: it is only in the helper's own
+arguments (`--key`, from the app), which is not secret, is checked against a
+strict pattern, and appears in `ps` while the helper runs. No file contents,
+no usage and no secrets go into any argument or into your journal. The usual same-user note
+applies: a program that comes earlier on your `PATH` would be run instead, as
+for every tool Hearthwire starts.
+
+### Removing everything
+
+Open Settings → Omarchy and press each Remove, then uninstall the package.
+Run Remove first: uninstalling the package does not touch your home folder, so
+the key block, autostart file and bar module would stay behind. If the helper
+refuses a Remove (it says a file is not safe, because you edited it), or the
+app is already gone, use the manual steps in
+[Omarchy extras](omarchy.md#removing-by-hand).
 
 ## Upgrading from Hearthside
 

@@ -10,7 +10,8 @@ which drops all of them, in both modes:
   new-passphrase dialog;
 - secretkey.py: secret-tool, busctl, openssl;
 - walletkey.py: kwallet-query, qdbus6, openssl, cmp;
-- promptstore.py: kdialog; auth.py: secret-tool; environment.py: the login shell.
+- promptstore.py: kdialog, or hearthwire-askpass in app mode (task 015 A4);
+- omarchysetup.py: hyprctl (task 015 A2); auth.py: secret-tool; environment.py: the login shell.
 
 None of them is the helper itself: the relay (``extpass_relay.py``) reads
 nothing from the environment, and the worker is a fork, not a new program.
@@ -31,8 +32,10 @@ from pathlib import Path
 import pytest
 
 from hearthwire import cli
-from hearthwire.core import auth, childenv, environment, promptstore, secretkey, vault, walletkey
+from hearthwire.core import auth, childenv, environment, omarchysetup, promptstore, secretkey, vault, walletkey
 from test_frontend import mutant
+from test_omarchy_setup import Setup
+from test_prompt_askpass import Askpass
 from test_promptstore import Library
 from test_secretkey import install_keyring_stubs
 from test_vault import Stubs
@@ -187,6 +190,30 @@ def promptstore_problems(module, lib, monkeypatch):
     return problems + leaks(probe, [("kdialog", True)])
 
 
+def promptstore_app_problems(module, lib, monkeypatch):
+    """The prompt library's text box in app mode: hearthwire-askpass at its fixed path."""
+    lib.mount()
+    askpass = Askpass(lib, monkeypatch)
+    probe = probe_all(lib.tmp, monkeypatch, APP_VARIABLES, extra=[askpass.path])
+    lib.answer("a prompt")
+    reply = module.add("prompt")
+    problems = [] if reply.get("ok") else [f"add: {reply}"]
+    return problems + leaks(probe, [("hearthwire-askpass", True)])
+
+
+def omarchysetup_problems(module, setup, monkeypatch):
+    """--omarchy-setup add and remove of the keybind: every hyprctl run (binds, configerrors, reload)."""
+    probe = probe_all(setup.tmp, monkeypatch, APP_VARIABLES, setup.bin)
+    monkeypatch.setattr(module, "ERROR_CHECK_DELAYS", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(module, "WRITE_GAP", 0.0)
+    problems = []
+    for operation, key in (("add", "SUPER+SHIFT+U"), ("remove", None)):
+        reply = module.run(operation, item="keybind", key=key)
+        if reply.get("ok") is not True:
+            problems.append(f"{operation}: {reply}")
+    return problems + leaks(probe, [("hyprctl", True)])
+
+
 class Runner:
     """The injected runner of auth.SecretToolStore / environment.LoginShellEnvironment: records ``env``."""
 
@@ -237,6 +264,11 @@ def library(tmp_path, monkeypatch, _private_runtime_dir):
     return Library(tmp_path, monkeypatch, _private_runtime_dir)
 
 
+@pytest.fixture
+def omarchy(tmp_path, monkeypatch, capsys):
+    return Setup(tmp_path, monkeypatch, capsys)
+
+
 def test_vault_app_mode_children_get_no_hearthwire_variable(app_stubs, monkeypatch):
     assert app_problems(vault, app_stubs, monkeypatch) == []
 
@@ -259,6 +291,14 @@ def test_walletkey_children_get_no_hearthwire_variable(plasma_stubs, monkeypatch
 
 def test_the_prompt_dialog_gets_no_hearthwire_variable(library, monkeypatch):
     assert promptstore_problems(promptstore, library, monkeypatch) == []
+
+
+def test_the_app_prompt_text_box_gets_no_hearthwire_variable(library, monkeypatch):
+    assert promptstore_app_problems(promptstore, library, monkeypatch) == []
+
+
+def test_hyprctl_gets_no_hearthwire_variable(omarchy, monkeypatch):
+    assert omarchysetup_problems(omarchysetup, omarchy, monkeypatch) == []
 
 
 def test_auth_secret_tool_gets_no_hearthwire_variable(monkeypatch):
@@ -460,7 +500,8 @@ def test_the_stripped_call_sites_are_pinned():
             if isinstance(node, ast.Call) and _stripped_env(node):
                 counted[relative] = counted.get(relative, 0) + 1
     assert counted == {"hearthwire/core/auth.py": 2, "hearthwire/core/environment.py": 2,
-                       "hearthwire/core/promptstore.py": 1, "hearthwire/core/secretkey.py": 2,
+                       "hearthwire/core/omarchysetup.py": 1, "hearthwire/core/promptstore.py": 1,
+                       "hearthwire/core/secretkey.py": 2,
                        "hearthwire/core/vault.py": 2, "hearthwire/core/walletkey.py": 3}
 
 
@@ -538,7 +579,9 @@ CALL_SITE_MUTATIONS = {
                          "            close_fds=True,\n", ("walletkey",)),
     "walletkey cmp": (walletkey, "            pass_fds=(first, second),\n" + ENV_LINE,
                       "            pass_fds=(first, second),\n", ("walletkey",)),
-    "promptstore kdialog": (promptstore, ENV_LINE, "", ("promptstore",)),
+    "promptstore kdialog": (promptstore, ENV_LINE, "", ("promptstore", "promptstore app")),
+    "omarchysetup hyprctl": (omarchysetup, "            env=child_environment(environment),  # Task 014: no HEARTHWIRE_* "
+                             "(childenv.py).\n", "", ("omarchysetup",)),
     "auth lookup": (auth, '"lookup", *attributes],\n                env=child_environment(),',
                     '"lookup", *attributes],', ("auth",)),
     "auth store": (auth, "                input=value,\n                env=child_environment(),",
@@ -546,7 +589,8 @@ CALL_SITE_MUTATIONS = {
 }
 FLOWS = {"app": (app_problems, "app_stubs"), "plasma": (plasma_problems, "plasma_stubs"),
          "secret service": (keyring_problems, "app_stubs"), "secretkey": (secretkey_problems, "app_stubs"),
-         "walletkey": (walletkey_problems, "plasma_stubs"), "promptstore": (promptstore_problems, "library")}
+         "walletkey": (walletkey_problems, "plasma_stubs"), "promptstore": (promptstore_problems, "library"),
+         "promptstore app": (promptstore_app_problems, "library"), "omarchysetup": (omarchysetup_problems, "omarchy")}
 
 
 def _mutant_copy(module, old, new):

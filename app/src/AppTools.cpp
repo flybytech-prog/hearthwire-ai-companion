@@ -1,6 +1,8 @@
 #include "AppTools.h"
 
 #include "AboutInfo.h"
+#include "ConfigStore.h"
+#include "OmarchyGrammar.h"
 #include "PlasmoidHost.h"
 #include "ProcessRunner.h"
 #include "UrlGuard.h"
@@ -32,6 +34,64 @@ AppTools::AppTools(PlasmoidHost *host, SingleInstance *instance, QObject *parent
     , m_host(host)
     , m_instance(instance)
 {
+    if (ConfigStore *config = store())
+        connect(config, &ConfigStore::appFlagsChanged, this, &AppTools::appFlagsChanged);
+}
+
+ConfigStore *AppTools::store() const
+{
+    return m_host ? qobject_cast<ConfigStore *>(m_host->configuration()) : nullptr;
+}
+
+bool AppTools::appFlag(const QString &name) const
+{
+    ConfigStore *config = store();
+    return config && ConfigStore::appFlagNames().contains(name) && config->appFlag(name);
+}
+
+bool AppTools::setAppFlag(const QString &name, bool value)
+{
+    ConfigStore *config = store();
+    return config && config->setAppFlag(name, value);
+}
+
+QVariantMap AppTools::agentsPanelProviders() const
+{
+    ConfigStore *config = store();
+    return config ? config->agentsPanelProviders() : QVariantMap();
+}
+
+bool AppTools::setAgentsPanelProvider(const QString &id, bool on)
+{
+    ConfigStore *config = store();
+    return config && config->setAgentsPanelProvider(id, on);
+}
+
+QString AppTools::keybind() const
+{
+    ConfigStore *config = store();
+    return config ? config->keybind() : HwOmarchy::defaultKeybind();
+}
+
+bool AppTools::setKeybind(const QString &key)
+{
+    ConfigStore *config = store();
+    return config && config->setKeybind(key);
+}
+
+bool AppTools::startsHidden(bool backgroundOption, SingleInstance::Claim claim)
+{
+    return backgroundOption && claim == SingleInstance::Claim::Claimed;
+}
+
+bool AppTools::closeHides(bool background, bool available)
+{
+    return background && available;
+}
+
+bool AppTools::hidesOnClose() const
+{
+    return closeHides(appFlag(QStringLiteral("background")), m_instance && m_instance->available());
 }
 
 QList<AppTools::Step> AppTools::presentSteps(bool hasToken, bool wasVisible, bool isWayland)
@@ -206,6 +266,17 @@ QVariant AppTools::storedValue(const QString &key) const
         return QVariant();
     const QJsonObject root = QJsonDocument::fromJson(f.read(1024 * 1024)).object();
     return root.value(QLatin1String("settings")).toObject().value(key).toVariant();
+}
+
+QVariant AppTools::storedAppValue(const QString &key) const
+{
+    if (!fixtures())
+        return QVariant();
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly))
+        return QVariant();
+    const QJsonObject root = QJsonDocument::fromJson(f.read(1024 * 1024)).object();
+    return root.value(QLatin1String("app")).toObject().value(key).toVariant();
 }
 
 void AppTools::finish(int code) const

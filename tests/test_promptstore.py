@@ -260,14 +260,23 @@ def test_missing_kdialog(mounted, capsys):
     assert prompts(capsys, "add", "--kind", "prompt") == {"ok": False, "error": "missing-tool"}
 
 
-# --- app mode (task 011, fix round 1): no text box yet, kdialog never looked up --------------------------
+# --- app mode without a trusted askpass (task 011; task 015 A4 adds the askpass text box) -----------------
+# The askpass text box itself: tests/test_prompt_askpass.py.
+
+
+def no_askpass(monkeypatch, tmp_path):
+    """App mode with no hearthwire-askpass at the fixed path, whatever the test machine has installed."""
+    from hearthwire.core import frontend
+
+    monkeypatch.setattr(frontend, "ASKPASS_PATH", str(tmp_path / "nowhere" / "hearthwire-askpass"))
 
 
 def app_dialog_problems(module, lib, monkeypatch):
-    """In app mode add and replace are missing-tool, the kdialog stub on PATH never runs and
-    kdialog is not even looked up; list still works. In Plasma mode the stub still runs."""
+    """In app mode without the askpass, add and replace are missing-tool, the kdialog stub on PATH
+    never runs and kdialog is not even looked up; list still works. In Plasma mode the stub still runs."""
     from hearthwire.core import webdata
 
+    no_askpass(monkeypatch, lib.tmp)
     problems = []
     lib.mount()
     lib.folder.mkdir(mode=0o700, exist_ok=True)
@@ -298,13 +307,15 @@ def app_dialog_problems(module, lib, monkeypatch):
     return problems
 
 
-def test_app_mode_has_no_text_box_and_never_runs_kdialog(lib, monkeypatch):
+def test_app_mode_without_askpass_has_no_text_box_and_never_runs_kdialog(lib, monkeypatch):
     assert app_dialog_problems(promptstore, lib, monkeypatch) == []
 
 
 @pytest.mark.parametrize(("old", "new"), [
-    ('    if frontend.is_app(environ):\n        # Task 011', '    if False:\n        # Task 011'),
-    ("    kdialog = _kdialog(environ)\n", "    kdialog = _kdialog({})\n"),
+    ("    if frontend.is_app(environ):\n        # Task 015 A4", "    if False:\n        # Task 015 A4"),
+    ("    program = _dialog_program(environ)\n", "    program = _dialog_program({})\n"),
+    ("        if askpass is None:\n            raise HelperError(\"missing-tool\")\n        return askpass\n",
+     "        if askpass is None:\n            return shutil.which(\"kdialog\") or \"/x/kdialog\"\n        return askpass\n"),
 ])
 def test_proof_the_app_dialog_rule_catches(lib, monkeypatch, old, new):
     from test_frontend import mutant
@@ -315,6 +326,7 @@ def test_proof_the_app_dialog_rule_catches(lib, monkeypatch, old, new):
 def test_app_replace_looks_the_item_up_before_missing_tool(lib, monkeypatch):
     """The order docs/provider-contracts.md gives (task 011b, N4): replace replies locked or absent
     before missing-tool in app mode; add has no item to look up and is missing-tool even locked."""
+    no_askpass(monkeypatch, lib.tmp)
     monkeypatch.setenv("HEARTHWIRE_FRONTEND", "app")
     assert promptstore.run("replace", item=1) == {"ok": False, "error": "locked"}
     assert promptstore.run("add", kind="prompt") == {"ok": False, "error": "missing-tool"}

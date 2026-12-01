@@ -87,6 +87,29 @@ TestCase {
         compare(choice.visible, !Host.isApp)
     }
 
+    function test_panelRowsOnlyInThePlasmaWidget() {
+        if (!testCase.standIns)
+            skip("the widget suite can't create the pages outside an applet; tests/mainqml checks the real files")
+        var general = page("../../plasmoid/contents/ui/configGeneral.qml")
+        var keepOpen = findByName(general, "keepOpenChoice")
+        verify(keepOpen !== null)
+        compare(keepOpen.visible, !Host.isApp)
+        var middle = findByName(general, "middleClickChoice")
+        verify(middle !== null)
+        compare(middle.visible, !Host.isApp)
+        var usage = page("../../plasmoid/contents/ui/configUsage.qml")
+        var names = ["hoverPopupHeading", "panelIconRow", "usageRingRow", "readingsRow"]
+        for (var i = 0; i < names.length; i++) {
+            var row = findByName(usage, names[i])
+            verify(row !== null, names[i])
+            compare(row.visible, !Host.isApp, names[i])
+        }
+        // Rows that stay in the app: Size is not panel-only.
+        var size = findByName(general, "popupSizeChoice")
+        verify(size !== null)
+        compare(size.visible, true)
+    }
+
     function test_unreadableText() {
         if (!testCase.standIns)
             skip("the widget suite can't create the pages outside an applet; tests/mainqml checks the real files")

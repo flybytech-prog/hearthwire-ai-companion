@@ -22,6 +22,12 @@ import "qrc:/qt/qml/Hearthwire/Plasmoid/SettingsLogic.js" as SettingsLogic
 //   quits the app; an open Settings dialog closes too and its unapplied
 //   changes are dropped, as Cancel + Discard would, without asking. The
 //   helpers stop as the engine is torn down.
+// - Task 015: with "Keep running in the background" on (settings.json
+//   app.background) and this copy owning the single-instance name
+//   (App.hidesOnClose()), closing hides the window instead, as Minimize
+//   does: the app keeps running and a launch, --toggle or --tab brings it
+//   back. Settings stays as it is. --background (the login start) starts
+//   hidden when this copy owns the name (App.startHidden).
 // - A compositor's own minimize needs nothing here.
 // - Focus loss never hides the window (main.qml's hideOnWindowDeactivate
 //   is a panel popup's and is ignored).
@@ -33,7 +39,7 @@ ApplicationWindow {
     id: window
 
     title: "Hearthwire"
-    visible: true
+    visible: !App.startHidden
     width: Kirigami.Units.gridUnit * 30
     height: Kirigami.Units.gridUnit * 36
     color: Kirigami.Theme.backgroundColor
@@ -164,7 +170,17 @@ ApplicationWindow {
         }
     }
 
-    onClosing: {
+    onClosing: (close) => {
+        if (App.hidesOnClose()) {
+            close.accepted = false
+            // Hidden, not presented: the call's token is not kept for later.
+            App.dropToken()
+            if (window.plasmoidItem)
+                window.plasmoidItem.expanded = false
+            if (window.visible)
+                window.hide()
+            return
+        }
         settingsWindow.dropAndClose()
         App.quit()
     }
@@ -178,6 +194,17 @@ ApplicationWindow {
 
     SettingsWindow {
         id: settingsWindow
+    }
+
+    // The Omarchy page asks for one usage refresh (a bar module was added or
+    // updated, Agents-panel switches were turned on) so the bar file and the
+    // records appear now, not at the next timer.
+    Connections {
+        target: settingsWindow
+        function onUsageRefreshRequested() {
+            if (window.plasmoidItem && typeof window.plasmoidItem.refresh === "function")
+                window.plasmoidItem.refresh()
+        }
     }
 
     // Settings can delete or change the encrypted folder while the Chat tab

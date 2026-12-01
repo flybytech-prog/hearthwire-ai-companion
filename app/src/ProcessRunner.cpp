@@ -1,8 +1,10 @@
 #include "ProcessRunner.h"
 
 #include "HelperCommand.h"
+#include "OmarchyGrammar.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -38,6 +40,11 @@ struct Rule {
 bool s_fixtures = false;
 QList<Rule> s_book;
 
+// Task 015: the app's Omarchy flags (setOmarchyFlags()).
+bool s_agentsPanel = false;
+QStringList s_agentsPanelIds;
+bool s_omarchyBar = false;
+
 QByteArray readFile(const QString &path)
 {
     QFile file(path);
@@ -63,8 +70,14 @@ ProcessRunner::~ProcessRunner()
         job->process->disconnect(this);
         job->process->terminate();
     }
+    // Each helper may take its own grace (a setup call undoes its edit first),
+    // counted from the SIGTERM above; the waits overlap, so the app waits as
+    // long as the slowest one, and never longer than that.
+    QElapsedTimer sinceTerm;
+    sinceTerm.start();
     for (Job *job : std::as_const(jobs)) {
-        if (!job->process->waitForFinished(1000)) {
+        const int left = job->graceMs == SetupKillGraceMs ? qMax(0, SetupKillGraceMs - int(sinceTerm.elapsed())) : 1000;
+        if (!job->process->waitForFinished(left)) {
             job->process->kill();
             job->process->waitForFinished(1000);
         }
@@ -123,6 +136,14 @@ void ProcessRunner::setTimeoutOverride(int ms)
     s_timeoutOverride = ms > 0 ? ms : 0;
 }
 
+int ProcessRunner::graceFor(const HelperCommand &command)
+{
+    // The helper option is the word right after "-m hearthwire", never a value.
+    const qsizetype module = command.arguments.indexOf(QLatin1String("hearthwire"));
+    const bool setup = command.ok && module >= 0 && command.arguments.value(module + 1) == QLatin1String("--omarchy-setup");
+    return setup ? SetupKillGraceMs : KillGraceMs;
+}
+
 int ProcessRunner::timeoutFor(const HelperCommand &command)
 {
     if (s_timeoutOverride > 0)
@@ -131,6 +152,49 @@ int ProcessRunner::timeoutFor(const HelperCommand &command)
     const qsizetype module = command.arguments.indexOf(QLatin1String("hearthwire"));
     const bool vault = module >= 0 && command.arguments.value(module + 1) == QLatin1String("--vault");
     return vault ? VaultTimeoutMs : DefaultTimeoutMs;
+}
+
+void ProcessRunner::setOmarchyFlags(bool agentsPanel, const QStringList &providers, bool omarchyBar)
+{
+    s_agentsPanel = agentsPanel;
+    s_agentsPanelIds = providers;
+    s_omarchyBar = omarchyBar;
+}
+
+bool ProcessRunner::isUsageCommand(const HelperCommand &command)
+{
+    static const QRegularExpression providers(
+        QRegularExpression::anchoredPattern(QStringLiteral("--providers=([a-z]+(,[a-z]+)*)?")));
+    if (!command.ok)
+        return false;
+    const QStringList &args = command.arguments;
+    const QStringList plain{QStringLiteral("-P"), QStringLiteral("-m"), QStringLiteral("hearthwire"), QStringLiteral("--json")};
+    const QStringList safe{QStringLiteral("-P"), QStringLiteral("-s"), QStringLiteral("-m"), QStringLiteral("hearthwire"),
+                           QStringLiteral("--json")};
+    const QStringList head = args.mid(0, args.size() - 1);
+    return (head == plain || head == safe) && providers.match(args.constLast()).hasMatch();
+}
+
+QString ProcessRunner::agentsPanelList(const QStringList &providers)
+{
+    QStringList on;
+    for (const QString &id : HwOmarchy::catalogIds()) {
+        if (providers.contains(id))
+            on.append(id);
+    }
+    return on.isEmpty() ? QStringLiteral("none") : on.join(QLatin1Char(','));
+}
+
+QList<QPair<QString, QString>> ProcessRunner::omarchyEnvironment(const HelperCommand &command)
+{
+    QList<QPair<QString, QString>> variables;
+    if (!isUsageCommand(command))
+        return variables;
+    if (s_agentsPanel) // The full panel list: the helper keeps the records of providers a subset run doesn't ask for.
+        variables.append({QStringLiteral("HEARTHWIRE_AGENTS_PANEL"), agentsPanelList(s_agentsPanelIds)});
+    if (s_omarchyBar)
+        variables.append({QStringLiteral("HEARTHWIRE_OMARCHY_BAR"), QStringLiteral("1")});
+    return variables;
 }
 
 int ProcessRunner::answered()
@@ -237,6 +301,10 @@ void ProcessRunner::start(const QString &source)
     }
     for (const auto &word : command.environment)
         environment.insert(word.first, word.second);
+    // Task 015: only the usage run, only with the app's flag on.
+    const QList<QPair<QString, QString>> omarchy = omarchyEnvironment(command);
+    for (const auto &variable : omarchy)
+        environment.insert(variable.first, variable.second);
     environment.insert(QStringLiteral("HEARTHWIRE_FRONTEND"), QStringLiteral("app"));
 
     auto *job = new Job;
@@ -259,6 +327,7 @@ void ProcessRunner::start(const QString &source)
         if (::getppid() != parent)
             ::_exit(ExitRefused);
     });
+    job->graceMs = graceFor(command);
     job->timer = new QTimer(job->process);
     job->timer->setSingleShot(true);
     job->timer->setInterval(timeoutFor(command));
@@ -329,9 +398,13 @@ bool ProcessRunner::owns(const Job *job, quint64 serial) const
 //   GTK_THEME, GDK_SCALE, GDK_DPI_SCALE, GDK_BACKEND, DESKTOP_SESSION,
 //   KDE_FULL_SESSION, KDE_SESSION_VERSION. QT_QPA_PLATFORM goes on as the
 //   app got it: the app only starts on one of QpaPolicy.h's platforms, and
-//   hearthwire-askpass checks it against the same list again.
-// HEARTHWIRE_FRONTEND=app and the command's own HEARTHWIRE_* words are
-// added afterwards.
+//   hearthwire-askpass checks it against the same list again;
+// - Omarchy (task 015, exactly these two names): HYPRLAND_INSTANCE_SIGNATURE
+//   (hyprctl finds the running Hyprland only through it) and OMARCHY_PATH
+//   (the `omarchy` commands need it; the helper checks the folder before
+//   any use).
+// HEARTHWIRE_FRONTEND=app, the command's own HEARTHWIRE_* words and the
+// Omarchy flags' two variables (omarchyEnvironment()) are added afterwards.
 bool ProcessRunner::passedToHelper(const QString &name)
 {
     static const QStringList exact{
@@ -349,7 +422,8 @@ bool ProcessRunner::passedToHelper(const QString &name)
         QStringLiteral("QT_WAYLAND_DISABLE_WINDOWDECORATION"), QStringLiteral("XCURSOR_THEME"),
         QStringLiteral("XCURSOR_SIZE"), QStringLiteral("GTK_THEME"), QStringLiteral("GDK_SCALE"),
         QStringLiteral("GDK_DPI_SCALE"), QStringLiteral("GDK_BACKEND"), QStringLiteral("DESKTOP_SESSION"),
-        QStringLiteral("KDE_FULL_SESSION"), QStringLiteral("KDE_SESSION_VERSION")};
+        QStringLiteral("KDE_FULL_SESSION"), QStringLiteral("KDE_SESSION_VERSION"),
+        QStringLiteral("HYPRLAND_INSTANCE_SIGNATURE"), QStringLiteral("OMARCHY_PATH")};
     // The app's activation token (task 012 R3.1) is the window's, never the helper's.
     if (name == QLatin1String("XDG_ACTIVATION_TOKEN"))
         return false;
@@ -380,7 +454,7 @@ void ProcessRunner::stop(Job *job, int forcedCode)
     if (job->process->state() == QProcess::NotRunning)
         return;
     job->process->terminate();
-    QTimer::singleShot(KillGraceMs, job->process, [process = job->process] {
+    QTimer::singleShot(job->graceMs, job->process, [process = job->process] {
         if (process->state() != QProcess::NotRunning)
             process->kill();
     });

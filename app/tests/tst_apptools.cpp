@@ -1,6 +1,9 @@
 // AppTools (task 012 R4): present()'s one activation per show and the
 // token's order and lifetime (P2b), and the About page's values and copy
 // (P2c). Offscreen only; no bus (the SingleInstance here is never on one).
+// Task 015 B3: the app settings API (App.appFlag/setAppFlag for the four
+// booleans only, the Agents-panel providers, the keybind), --background's
+// start rule and the close rule.
 #include <QClipboard>
 #include <QDBusConnection>
 #include <QFile>
@@ -9,11 +12,17 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QQuickWindow>
+#include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 
 #include "AppTools.h"
+#include "ConfigStore.h"
+#include "PlasmoidHost.h"
 #include "SingleInstance.h"
 
+using Claim = SingleInstance::Claim;
+Q_DECLARE_METATYPE(SingleInstance::Claim)
 using Step = AppTools::Step;
 using Steps = QList<AppTools::Step>;
 Q_DECLARE_METATYPE(Steps)
@@ -250,6 +259,125 @@ private Q_SLOTS:
         // The QML property is the same map.
         AppTools tools(nullptr, nullptr);
         QCOMPARE(tools.property("about").toMap(), about);
+    }
+
+    // --- Task 015 B3
+    void appSettingsApi()
+    {
+        QTemporaryDir dir;
+        ConfigStore store;
+        QVERIFY(store.loadSchema(QStringLiteral(HW_MAIN_XML)));
+        QVERIFY(store.open(dir.filePath(QStringLiteral("hearthwire-hyprland/settings.json"))));
+        PlasmoidHost host;
+        host.setConfiguration(&store);
+        AppTools tools(&host, nullptr);
+        QSignalSpy changed(&tools, &AppTools::appFlagsChanged);
+        for (const char *name : {"background", "agentsPanel", "tray", "omarchyBar"}) {
+            QVERIFY2(!tools.appFlag(QLatin1String(name)), name);
+            QVERIFY2(tools.setAppFlag(QLatin1String(name), true), name);
+            QVERIFY2(tools.appFlag(QLatin1String(name)), name);
+            QVERIFY2(store.appFlag(QLatin1String(name)), name);
+        }
+        QCOMPARE(changed.count(), 4);
+        for (const char *name : {"keybind", "agentsPanelProviders", "Background", "", "reemitCount"})
+            QVERIFY2(!tools.setAppFlag(QLatin1String(name), true) && !tools.appFlag(QLatin1String(name)), name);
+        QCOMPARE(changed.count(), 4);
+        QVERIFY(tools.agentsPanelProviders().isEmpty());
+        QVERIFY(tools.setAgentsPanelProvider(QStringLiteral("devin"), true));
+        QVERIFY(tools.setAgentsPanelProvider(QStringLiteral("claude"), false));
+        QVERIFY(!tools.setAgentsPanelProvider(QStringLiteral("agy"), true));
+        QCOMPARE(tools.agentsPanelProviders(), (QVariantMap{{QStringLiteral("claude"), false}, {QStringLiteral("devin"), true}}));
+        QCOMPARE(tools.keybind(), QStringLiteral("SUPER+CTRL+ALT+U"));
+        QVERIFY(!tools.setKeybind(QStringLiteral("SUPER+U\") os.execute(\"x")));
+        QVERIFY(!tools.setKeybind(QStringLiteral("CTRL+ALT+F2")));
+        QCOMPARE(tools.keybind(), QStringLiteral("SUPER+CTRL+ALT+U"));
+        QVERIFY(tools.setKeybind(QStringLiteral("SUPER+CTRL+U")));
+        QCOMPARE(tools.keybind(), QStringLiteral("SUPER+CTRL+U"));
+        QCOMPARE(changed.count(), 7);
+        // Saved at once.
+        QFile file(dir.filePath(QStringLiteral("hearthwire-hyprland/settings.json")));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonObject app = QJsonDocument::fromJson(file.readAll()).object().value(QLatin1String("app")).toObject();
+        QCOMPARE(app.value(QLatin1String("keybind")).toString(), QStringLiteral("SUPER+CTRL+U"));
+        QCOMPARE(app.value(QLatin1String("omarchyBar")).toBool(), true);
+    }
+
+    void appSettingsApiWithoutAStore()
+    {
+        AppTools tools(nullptr, nullptr);
+        QVERIFY(!tools.setAppFlag(QStringLiteral("background"), true));
+        QVERIFY(!tools.appFlag(QStringLiteral("background")));
+        QVERIFY(!tools.setAgentsPanelProvider(QStringLiteral("claude"), true));
+        QVERIFY(tools.agentsPanelProviders().isEmpty());
+        QVERIFY(!tools.setKeybind(QStringLiteral("SUPER+U")));
+        QCOMPARE(tools.keybind(), QStringLiteral("SUPER+CTRL+ALT+U"));
+        // Not a fixture build: the stored "app" object isn't read back for QML.
+        QCOMPARE(tools.storedAppValue(QStringLiteral("background")), QVariant());
+    }
+
+    // --background starts hidden only as the one copy others can reach.
+    void startsHidden_data()
+    {
+        QTest::addColumn<bool>("background");
+        QTest::addColumn<SingleInstance::Claim>("claim");
+        QTest::addColumn<bool>("hidden");
+        QTest::newRow("--background, name claimed") << true << Claim::Claimed << true;
+        QTest::newRow("--background, no bus: shown") << true << Claim::NoBus << false;
+        QTest::newRow("--background, taken (never gets here)") << true << Claim::Taken << false;
+        QTest::newRow("no option, claimed") << false << Claim::Claimed << false;
+        QTest::newRow("no option, no bus") << false << Claim::NoBus << false;
+    }
+
+    void startsHidden()
+    {
+        QFETCH(bool, background);
+        QFETCH(SingleInstance::Claim, claim);
+        QFETCH(bool, hidden);
+        QCOMPARE(AppTools::startsHidden(background, claim), hidden);
+    }
+
+    void startHiddenProperty()
+    {
+        AppTools tools(nullptr, nullptr);
+        QCOMPARE(tools.property("startHidden").toBool(), false);
+        tools.setStartHidden(true);
+        QCOMPARE(tools.property("startHidden").toBool(), true);
+    }
+
+    // Close hides only with "Keep running in the background" on and the
+    // single-instance name owned; otherwise it quits.
+    void closeHides_data()
+    {
+        QTest::addColumn<bool>("background");
+        QTest::addColumn<bool>("available");
+        QTest::addColumn<bool>("hides");
+        QTest::newRow("background, reachable") << true << true << true;
+        QTest::newRow("background, no single instance") << true << false << false;
+        QTest::newRow("no background, reachable") << false << true << false;
+        QTest::newRow("neither") << false << false << false;
+    }
+
+    void closeHides()
+    {
+        QFETCH(bool, background);
+        QFETCH(bool, available);
+        QFETCH(bool, hides);
+        QCOMPARE(AppTools::closeHides(background, available), hides);
+        // Through the object: the stored flag and the instance's state.
+        QTemporaryDir dir;
+        ConfigStore store;
+        QVERIFY(store.loadSchema(QStringLiteral(HW_MAIN_XML)));
+        QVERIFY(store.open(dir.filePath(QStringLiteral("hearthwire-hyprland/settings.json"))));
+        PlasmoidHost host;
+        host.setConfiguration(&store);
+        SingleInstance instance(QDBusConnection(QStringLiteral("hw-no-bus")));
+        AppTools tools(&host, &instance);
+        QVERIFY(tools.setAppFlag(QStringLiteral("background"), background));
+        QCOMPARE(tools.hidesOnClose(), false);
+#ifdef HW_FIXTURES
+        instance.simulateAvailable(available);
+        QCOMPARE(tools.hidesOnClose(), hides);
+#endif
     }
 
     void copyAboutCopiesOnlyTheLinks()

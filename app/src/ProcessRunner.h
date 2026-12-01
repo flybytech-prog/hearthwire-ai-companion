@@ -13,11 +13,25 @@
 // other open file of the app's, and it dies with the app. A source that
 // does not parse gets exit code 127 and nothing runs.
 //
+// Task 015 (Omarchy): two more variables, set by the app alone, never
+// inherited (every HEARTHWIRE_* is dropped first) and never from the command
+// (HelperCommand takes only HEARTHWIRE_RUN/HEARTHWIRE_APPLET words), and only
+// for the exact usage command shape (isUsageCommand(): -P [-s] -m hearthwire
+// --json --providers=<ids>, RefreshGate.js usageCommand()):
+// - HEARTHWIRE_AGENTS_PANEL=<list> while the app flag agentsPanel is on:
+//   the catalog ids switched on, in catalog order, no duplicates, or the
+//   literal "none" (agentsPanelList()); always the full list, also on a run
+//   of a subset (the helper keeps the records of the other providers);
+// - HEARTHWIRE_OMARCHY_BAR=1 while the app flag omarchyBar is on.
+// main.cpp hands the flags over (setOmarchyFlags()) at start and on every
+// change of settings.json's "app" object.
+//
 // Limits: at most MaxRunning helpers at once (more get exit code 1), stdout
 // up to MaxStdout (more: the helper is stopped, exit code 1), the last
 // MaxStderr bytes of stderr, and a time limit (timeoutFor(); then the helper
 // is stopped, exit code 124). A stopped helper gets SIGTERM, then SIGKILL
-// after KillGraceMs; its reply has empty stdout and stderr. Disconnecting a
+// after KillGraceMs (SetupKillGraceMs for --omarchy-setup calls; quitting
+// waits as long for them); its reply has empty stdout and stderr. Disconnecting a
 // running source stops its helper without a reply (as Plasma's engine drops
 // an unused source's process); so does destroying the DataSource or quitting.
 //
@@ -55,6 +69,8 @@ public:
     // A vault step may wait for the passphrase prompt.
     static constexpr int VaultTimeoutMs = 900 * 1000;
     static constexpr int KillGraceMs = 3000;
+    // --omarchy-setup calls undo their edit on SIGTERM (up to about 4.6 s).
+    static constexpr int SetupKillGraceMs = 6000;
     static constexpr int ExitRefused = 127;
     static constexpr int ExitTimedOut = 124;
     static constexpr int ExitStopped = 1;
@@ -78,10 +94,21 @@ public:
     // Tests: one time limit for every command (0 = the normal ones).
     static void setTimeoutOverride(int ms);
     static int timeoutFor(const HelperCommand &command);
+    // SIGTERM-to-SIGKILL grace: SetupKillGraceMs for -m hearthwire --omarchy-setup ..., else KillGraceMs.
+    static int graceFor(const HelperCommand &command);
     // Whether an inherited variable reaches the helper (an allow-list; see
     // ProcessRunner.cpp). Never HEARTHWIRE_*, PYTHON*, LD_*, GTK/GIO/Qt
     // module or plugin folders.
     static bool passedToHelper(const QString &name);
+
+    // Task 015: the app flags (see the top of this file).
+    static void setOmarchyFlags(bool agentsPanel, const QStringList &providers, bool omarchyBar);
+    // Exactly -P [-s] -m hearthwire --json --providers=<lower-case ids, comma-separated, or none>.
+    static bool isUsageCommand(const HelperCommand &command);
+    // "none", or the catalog ids among `providers`, in catalog order, once each.
+    static QString agentsPanelList(const QStringList &providers);
+    // What the flags add to `command`'s environment (empty unless isUsageCommand()).
+    static QList<QPair<QString, QString>> omarchyEnvironment(const HelperCommand &command);
 
     // Replies sent so far in this process, and helpers running now.
     static int answered();
@@ -100,6 +127,7 @@ private:
         QByteArray out;
         QByteArray err;
         int forcedCode = 0;
+        int graceMs = KillGraceMs;
         quint64 serial = 0;
     };
 

@@ -672,6 +672,23 @@ TestCase {
         combo.activated(index)
     }
 
+    // The widget keeps every panel-only row (the app hides them with
+    // `visible: !Host.isApp`; tests/qml/tst_host_rows.qml checks that side):
+    // each one and everything above it up to the page is visible here.
+    function test_settingsPanelRowsAreVisibleInTheWidget() {
+        var general = load(testCase.generalPageFile, {})
+        var usage = load(testCase.usagePageFile, {})
+        var rows = [[general, "keepOpenChoice"], [general, "middleClickChoice"], [usage, "hoverPopupHeading"],
+                    [usage, "panelIconRow"], [usage, "tooltipUsageChoice"], [usage, "usageRingRow"],
+                    [usage, "panelRingChoice"], [usage, "readingsRow"], [usage, "tooltipSameChoice"]]
+        for (var i = 0; i < rows.length; i++) {
+            var item = findChild(rows[i][0], rows[i][1])
+            verify(item !== null, rows[i][1])
+            for (var up = item; up && up !== rows[i][0]; up = up.parent)
+                verify(up.visible, rows[i][1] + " hidden by " + up)
+        }
+    }
+
     function test_settingsRingBoxSaves() {
         var page = load(testCase.usagePageFile, {})
         var combo = choiceBox(page, "panelRingChoice")
