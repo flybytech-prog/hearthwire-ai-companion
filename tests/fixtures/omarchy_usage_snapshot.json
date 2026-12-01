@@ -1,0 +1,89 @@
+{
+ "schema_version": 2,
+ "generated_at": "2026-11-30T12:34:50+00:00",
+ "catalog": [],
+ "installed_provider_ids": ["claude", "codex", "cursor", "copilot", "devin"],
+ "providers": [
+  {
+   "provider_id": "claude",
+   "display_name": "Claude Code",
+   "icon": "provider-claude.svg",
+   "plan": "Max",
+   "status": "ok",
+   "failure_kind": null,
+   "error_message": null,
+   "retry_at": null,
+   "last_updated": "2026-11-30T12:00:00.123456+00:00",
+   "available_metrics": ["session", "weekly"],
+   "billing_usage": {"kind": "bounded_spend", "used_amount": 12.5, "limit_amount": 50.0, "currency_code": "USD"},
+   "windows": [
+    {"caption": "Session", "kind": "session", "used_percent": 42.0, "color": "#3daee9",
+     "resets_at": "2026-12-01T03:00:00+00:00"},
+    {"caption": "Weekly", "kind": "weekly", "used_percent": 88.5, "color": "#da4453",
+     "resets_at": "2026-12-05T10:30:00+02:00"}
+   ]
+  },
+  {
+   "provider_id": "codex",
+   "display_name": "Codex",
+   "icon": "provider-codex.svg",
+   "plan": "pro\"<x>",
+   "status": "error",
+   "failure_kind": "transient",
+   "error_message": "SENTINEL-ERR-codex could not be reached",
+   "retry_at": null,
+   "last_updated": "2026-11-30T09:15:00+00:00",
+   "available_metrics": ["weekly"],
+   "billing_usage": null,
+   "windows": [
+    {"caption": "Weekly <i>x</i>", "kind": "weekly", "used_percent": 130, "color": "#da4453", "resets_at": null}
+   ]
+  },
+  {
+   "provider_id": "cursor",
+   "display_name": "Cursor",
+   "icon": "provider-cursor.svg",
+   "plan": null,
+   "status": "unauthenticated",
+   "failure_kind": null,
+   "error_message": "SENTINEL-ERR-cursor sign in",
+   "retry_at": null,
+   "last_updated": null,
+   "available_metrics": [],
+   "billing_usage": null,
+   "windows": []
+  },
+  {
+   "provider_id": "copilot",
+   "display_name": "Copilot <b>",
+   "icon": "provider-copilot.svg",
+   "plan": "Pro & Co",
+   "status": "error",
+   "failure_kind": "authentication",
+   "error_message": "SENTINEL-ERR-copilot user@example.invalid",
+   "retry_at": null,
+   "last_updated": null,
+   "available_metrics": [],
+   "billing_usage": null,
+   "windows": []
+  },
+  {
+   "provider_id": "devin",
+   "display_name": "Devin",
+   "icon": "provider-devin.svg",
+   "plan": "Team",
+   "status": "rate_limited",
+   "failure_kind": "rate_limited",
+   "error_message": "SENTINEL-ERR-devin slow down",
+   "retry_at": "2026-11-30T13:00:00+00:00",
+   "last_updated": "garbage",
+   "available_metrics": ["daily", "weekly"],
+   "billing_usage": null,
+   "windows": [
+    {"caption": "Daily", "kind": "daily", "used_percent": -5, "color": "#3daee9", "resets_at": "not a date"},
+    {"caption": "Weekly\nForged: 1%", "kind": "weekly", "used_percent": 59.5, "color": "#3daee9",
+     "resets_at": "2026-12-02T00:00:00Z"}
+   ]
+  }
+ ]
+}

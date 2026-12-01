@@ -1,5 +1,7 @@
 #include "ConfigStore.h"
 
+#include "OmarchyGrammar.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -21,7 +23,10 @@ namespace {
 const QString LastKey = QStringLiteral("backupAutoExport");
 const QString Format = QStringLiteral("hearthwire-app-settings");
 constexpr int Version = 1;
-const QStringList AppFlags = {QStringLiteral("background"), QStringLiteral("agentsPanel"), QStringLiteral("tray")};
+const QStringList AppFlags = {QStringLiteral("background"), QStringLiteral("agentsPanel"), QStringLiteral("tray"),
+                              QStringLiteral("omarchyBar")};
+const QString ProvidersKey = QStringLiteral("agentsPanelProviders");
+const QString KeybindKey = QStringLiteral("keybind");
 
 constexpr mode_t FolderMode = 0700;
 constexpr mode_t FileMode = 0600;
@@ -284,8 +289,84 @@ bool ConfigStore::open(const QString &path)
         else if (!value.isUndefined())
             ++m_dropped;
     }
+    // Task 015: catalog ids with a boolean each; anything else is dropped.
+    const QJsonValue providers = flags.value(ProvidersKey);
+    if (providers.isObject()) {
+        const QJsonObject entries = providers.toObject();
+        for (auto it = entries.begin(); it != entries.end(); ++it) {
+            if (HwOmarchy::catalogIds().contains(it.key()) && it.value().isBool())
+                m_providers.insert(it.key(), it.value().toBool());
+            else
+                ++m_dropped;
+        }
+    } else if (!providers.isUndefined()) {
+        ++m_dropped;
+    }
+    const QJsonValue keybind = flags.value(KeybindKey);
+    if (keybind.isString() && HwOmarchy::validKeybind(keybind.toString()))
+        m_keybind = keybind.toString();
+    else if (!keybind.isUndefined())
+        ++m_dropped;
     m_status = Status::Ok;
     return true;
+}
+
+const QStringList &ConfigStore::appFlagNames()
+{
+    return AppFlags;
+}
+
+bool ConfigStore::setAppFlag(const QString &name, bool value)
+{
+    if (!AppFlags.contains(name))
+        return false;
+    m_app.insert(name, value);
+    const bool saved = save();
+    Q_EMIT appFlagsChanged();
+    return saved;
+}
+
+QVariantMap ConfigStore::agentsPanelProviders() const
+{
+    QVariantMap map;
+    for (auto it = m_providers.cbegin(); it != m_providers.cend(); ++it)
+        map.insert(it.key(), it.value());
+    return map;
+}
+
+QStringList ConfigStore::agentsPanelOn() const
+{
+    QStringList on;
+    for (const QString &id : HwOmarchy::catalogIds()) {
+        if (m_providers.value(id, false))
+            on.append(id);
+    }
+    return on;
+}
+
+bool ConfigStore::setAgentsPanelProvider(const QString &id, bool on)
+{
+    if (!HwOmarchy::catalogIds().contains(id))
+        return false;
+    m_providers.insert(id, on);
+    const bool saved = save();
+    Q_EMIT appFlagsChanged();
+    return saved;
+}
+
+QString ConfigStore::keybind() const
+{
+    return m_keybind.isEmpty() ? HwOmarchy::defaultKeybind() : m_keybind;
+}
+
+bool ConfigStore::setKeybind(const QString &key)
+{
+    if (!HwOmarchy::validKeybind(key))
+        return false;
+    m_keybind = key;
+    const bool saved = save();
+    Q_EMIT appFlagsChanged();
+    return saved;
 }
 
 // A stored value of the key's JSON type, as the helper's appconfig reads it.
@@ -430,6 +511,12 @@ QByteArray ConfigStore::document() const
     QJsonObject app;
     for (const QString &flag : AppFlags)
         app.insert(flag, m_app.value(flag, false).toBool());
+    QJsonObject providers;
+    for (auto it = m_providers.cbegin(); it != m_providers.cend(); ++it)
+        providers.insert(it.key(), it.value());
+    app.insert(ProvidersKey, providers);
+    if (!m_keybind.isEmpty())
+        app.insert(KeybindKey, m_keybind);
     QJsonObject root;
     root.insert(QStringLiteral("format"), Format);
     root.insert(QStringLiteral("version"), Version);

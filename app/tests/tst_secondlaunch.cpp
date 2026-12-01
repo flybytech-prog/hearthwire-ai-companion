@@ -3,7 +3,8 @@
 // (a fake first copy) before every run, so the binary only ever runs as a
 // second copy: it must forward Show/Toggle with the filtered token and end,
 // without making a settings folder; a bad option ends with 2 before any
-// bus use.
+// bus use. Task 015: --background with a running copy ends with 0 and
+// calls nothing; with --toggle or --tab it is a usage error (2).
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusContext>
@@ -182,6 +183,27 @@ private Q_SLOTS:
         QVERIFY(QDir(folder).removeRecursively());
     }
 
+    // Task 015 B3: --background (the login start) with a copy already
+    // running ends with 0 and sends nothing: it never shows the running
+    // window, and never makes a settings folder.
+    void backgroundWithARunningCopyEndsQuietly()
+    {
+        const Run run = launch({QStringLiteral("--background")}, "abc");
+        QCOMPARE(run.code, 0);
+        QVERIFY(m_fake.calls.isEmpty());
+        QVERIFY(noSettingsFolder());
+        QVERIFY(!run.err.contains(QStringLiteral("abc")));
+    }
+
+    // Even a first copy that would fail is never called.
+    void backgroundNeverCallsTheRunningCopy()
+    {
+        m_fake.fail = true;
+        const Run run = launch({QStringLiteral("--background")});
+        QCOMPARE(run.code, 0);
+        QVERIFY(m_fake.calls.isEmpty());
+    }
+
     void aFirstCopyThatFailsEndsWithOne()
     {
         m_fake.fail = true;
@@ -204,6 +226,14 @@ private Q_SLOTS:
         QTest::newRow("--tab empty") << QStringList{QStringLiteral("--tab=")} << tabLine;
         QTest::newRow("--tab Usage") << QStringList{QStringLiteral("--tab"), QStringLiteral("Usage")} << tabLine;
         QTest::newRow("both") << QStringList{QStringLiteral("--toggle"), QStringLiteral("--tab"), QStringLiteral("usage")} << tabLine;
+        const QString backgroundLine = QStringLiteral("hearthwire-hyprland: --background can't be used with --toggle or --tab");
+        QTest::newRow("--background --toggle") << QStringList{QStringLiteral("--background"), QStringLiteral("--toggle")}
+                                               << backgroundLine;
+        QTest::newRow("--background --tab usage")
+            << QStringList{QStringLiteral("--background"), QStringLiteral("--tab"), QStringLiteral("usage")} << backgroundLine;
+        QTest::newRow("--tab=chat --background") << QStringList{QStringLiteral("--tab=chat"), QStringLiteral("--background")}
+                                                 << backgroundLine;
+        QTest::newRow("a value on --background") << QStringList{QStringLiteral("--background=yes")} << parseLine;
         // review-6 L2: Qt's own parse errors are 2 too, never 1.
         QTest::newRow("an unknown option") << QStringList{QStringLiteral("--tabb"), QStringLiteral("usage")} << parseLine;
         QTest::newRow("--tab without a value") << QStringList{QStringLiteral("--tab")} << parseLine;

@@ -7,13 +7,15 @@
 // (parseArguments): exactly
 //   hearthwire-askpass --title TITLE --password PROMPT
 //   hearthwire-askpass --title TITLE --newpassword PROMPT
+//   hearthwire-askpass --title TITLE --textinputbox LABEL
 // in that order. TITLE and PROMPT are 1..200 characters of valid UTF-8
 // without control characters (C0, DEL, C1, line/paragraph separators, bidi
 // controls) and are shown as plain text. Anything else (a missing or extra
 // word, another order, --title=T, a Qt option such as -platform or
 // -qmljsdebugger) is a usage error. Qt itself gets argc = 1, so it never
-// parses an option. The mode table (kModes) is where a later mode (015's
-// --textinputbox) is added; there is none now.
+// parses an option. The mode table (kModes) holds the three mode words;
+// --textinputbox (task 015 B1, ledger row 49) is the prompt library's text
+// box: kdialog's optional initial text is not accepted.
 //
 // Answer: OK writes the passphrase's UTF-8 bytes and one LF to the answer
 // channel with a write(2) loop and exits 0. The answer channel is the stdout
@@ -34,6 +36,15 @@
 // match. Its UTF-8 buffer is zeroed after the write (sendAnswer), best effort
 // (QString and the QML engine's copies can't all be reached; core dumps off
 // is the control).
+// The text box (--textinputbox): an empty multi-line plain-text area; OK is
+// off while it is empty. CR LF becomes LF (normalizeText), then the text
+// must be 1..kMaxTextBoxCharacters code points (as the helper counts) with
+// no NUL and no C0 control character but LF and TAB (checkText; refused in
+// the window, which stays open). Paste in and copy out work (user decision
+// Q6b: it holds a prompt, not a secret); Return is a new line, OK or
+// Ctrl+Return sends. The answer is the text's UTF-8 and one LF, as for a
+// passphrase, and its buffers are zeroed the same way. Every hardening
+// below is the same for all three modes.
 //
 // Hardening (harden(), takeAnswerChannel(), platformAllowed(),
 // dropEnvironment(), messageHandler()):
@@ -82,15 +93,17 @@ class UrlGuard;
 namespace Askpass {
 
 inline constexpr std::string_view kUsageLine =
-    "hearthwire-askpass: usage: hearthwire-askpass --title TITLE --password|--newpassword PROMPT\n";
+    "hearthwire-askpass: usage: hearthwire-askpass --title TITLE --password|--newpassword|--textinputbox PROMPT\n";
 inline constexpr std::string_view kNoWindowLine = "hearthwire-askpass: the window can't be shown (no display?)\n";
 inline constexpr std::string_view kWriteLine = "hearthwire-askpass: the answer could not be written\n";
 inline constexpr std::string_view kHardenLine = "hearthwire-askpass: the process could not be protected\n";
 
 inline constexpr int kMaxTextCharacters = 200;
 inline constexpr int kMaxPassphraseBytes = 1024;
+// The helper's longest prompt (promptstore.MAX_CHARS["prompt"]).
+inline constexpr int kMaxTextBoxCharacters = 32000;
 
-enum class Mode { Password, NewPassword };
+enum class Mode { Password, NewPassword, TextBox };
 
 // The mode words, in the one position they may take (argv[3]).
 struct ModeWord {
@@ -100,6 +113,7 @@ struct ModeWord {
 inline constexpr ModeWord kModes[] = {
     {"--password", Mode::Password},
     {"--newpassword", Mode::NewPassword},
+    {"--textinputbox", Mode::TextBox},
 };
 
 struct Request {
@@ -117,6 +131,10 @@ bool validText(std::string_view utf8);
 enum class Problem : int { None = 0, Empty, TooLong, BadCharacter, Mismatch };
 // The passphrase rules (not the match of the two fields).
 Problem checkPassphrase(const QString &passphrase);
+// The text box: CR LF becomes LF (nothing else changes).
+QString normalizeText(const QString &text);
+// The text box's rules, on normalized text (see the top of this file).
+Problem checkText(const QString &text);
 
 // Writes `bytes` and one LF to `fd` (a write(2) loop, EINTR retried).
 // False when not every byte was written.
@@ -188,6 +206,7 @@ class AskpassDialog : public QObject
     Q_PROPERTY(QString title READ title CONSTANT)
     Q_PROPERTY(QString prompt READ prompt CONSTANT)
     Q_PROPERTY(bool newPassword READ newPassword CONSTANT)
+    Q_PROPERTY(bool textBox READ textBox CONSTANT)
     Q_PROPERTY(bool dark READ dark CONSTANT)
     Q_PROPERTY(QColor accent READ accent CONSTANT)
     Q_PROPERTY(QColor background READ background CONSTANT)
@@ -201,6 +220,7 @@ public:
     QString title() const { return m_request.title; }
     QString prompt() const { return m_request.prompt; }
     bool newPassword() const { return m_request.mode == Askpass::Mode::NewPassword; }
+    bool textBox() const { return m_request.mode == Askpass::Mode::TextBox; }
     bool dark() const { return m_dark; }
     QColor accent() const { return m_accent; }
     QColor background() const { return m_background; }
@@ -209,7 +229,8 @@ public:
     // The Omarchy theme's colours (ThemeWatcher.h), or the built-in ones.
     void useTheme(const QString &themeDir);
 
-    // The passphrase (and its repeat; the same text in --password mode).
+    // The passphrase (and its repeat; the same text in --password mode),
+    // or in the text box the text (normalized here; `repeat` unused).
     // Returns the Problem; on None the answer is written and finished()
     // follows. Ignored (None) once finished.
     Q_INVOKABLE int accept(const QString &passphrase, const QString &repeat);

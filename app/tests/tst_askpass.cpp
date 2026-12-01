@@ -1,5 +1,8 @@
 // hearthwire-askpass (task 013 P2, app/askpass/Askpass.h).
 // - parseArguments' table on raw argv, the text and passphrase rules;
+// - task 015 B1: --textinputbox LABEL (argv, the text rules, the window:
+//   plain text, OK off while empty, Return a new line, paste in and copy
+//   out allowed, a refused text stays open, cancel ways, a signal exits 1);
 // - the writer: exact bytes and one LF into a pipe; a closed pipe is a
 //   failed write, and the dialog then ends with 2 and the fixed line;
 // - the window offscreen, in this process (the module the binary links):
@@ -96,6 +99,8 @@ bool rootIsMapped() { return rootHere() == 0; }
 
 const QByteArray kTitle = QByteArrayLiteral("Hearthwire");
 const QByteArray kPrompt = QByteArrayLiteral("Enter the passphrase for the Hearthwire encrypted chat folder.");
+// The helper's prompt-library label (promptstore.LABELS["prompt"]).
+const QByteArray kLabel = QByteArrayLiteral("Type or paste the prompt to save in the Hearthwire library.");
 
 // A pipe whose ends close with it.
 struct Pipe {
@@ -516,7 +521,6 @@ private Q_SLOTS:
         QTest::newRow("single-dash title") << QList<QByteArray>{"-title", t, "--password", p} << false << false;
         QTest::newRow("upper case") << QList<QByteArray>{"--TITLE", t, "--PASSWORD", p} << false << false;
         QTest::newRow("unknown mode") << QList<QByteArray>{"--title", t, "--passwd", p} << false << false;
-        QTest::newRow("textinputbox (not yet)") << QList<QByteArray>{"--title", t, "--textinputbox", p} << false << false;
         QTest::newRow("both modes") << QList<QByteArray>{"--title", t, "--password", "--newpassword", p} << false << false;
         QTest::newRow("empty title") << QList<QByteArray>{"--title", "", "--password", p} << false << false;
         QTest::newRow("empty prompt") << QList<QByteArray>{"--title", t, "--password", ""} << false << false;
@@ -564,6 +568,107 @@ private Q_SLOTS:
         QVERIFY(!Askpass::parseArguments(0, nullptr));
         const char *argv[] = {"hearthwire-askpass", "--title", nullptr, "--password", "P", nullptr};
         QVERIFY(!Askpass::parseArguments(5, argv));
+    }
+
+    // --- task 015 B1 (ledger row 49): --textinputbox LABEL, the prompt
+    // library's text box. Same argv shape and TITLE/LABEL rules as the
+    // passphrase modes; kdialog's optional initial text is not accepted.
+    void textBoxArguments_data()
+    {
+        QTest::addColumn<QList<QByteArray>>("words");
+        QTest::addColumn<bool>("ok");
+        const QByteArray t = kTitle;
+        const QByteArray l = kLabel;
+        QTest::newRow("textinputbox") << QList<QByteArray>{"--title", t, "--textinputbox", l} << true;
+        QTest::newRow("200 characters label") << QList<QByteArray>{"--title", t, "--textinputbox", QByteArray(200, 'L')} << true;
+        QTest::newRow("kdialog's initial text") << QList<QByteArray>{"--title", t, "--textinputbox", l, "init"} << false;
+        QTest::newRow("no label") << QList<QByteArray>{"--title", t, "--textinputbox"} << false;
+        QTest::newRow("--textinputbox=L") << QList<QByteArray>{"--title", t, "--textinputbox=" + l} << false;
+        QTest::newRow("reordered") << QList<QByteArray>{"--textinputbox", l, "--title", t} << false;
+        QTest::newRow("two modes") << QList<QByteArray>{"--title", t, "--textinputbox", "--password", l} << false;
+        QTest::newRow("single dash") << QList<QByteArray>{"--title", t, "-textinputbox", l} << false;
+        QTest::newRow("--inputbox (kdialog's one-line box)") << QList<QByteArray>{"--title", t, "--inputbox", l} << false;
+        QTest::newRow("201 characters label") << QList<QByteArray>{"--title", t, "--textinputbox", QByteArray(201, 'L')} << false;
+        QTest::newRow("newline in label") << QList<QByteArray>{"--title", t, "--textinputbox", "a\nb"} << false;
+        QTest::newRow("bidi override in label") << QList<QByteArray>{"--title", t, "--textinputbox", "a\xe2\x80\xae"} << false;
+        QTest::newRow("empty label") << QList<QByteArray>{"--title", t, "--textinputbox", ""} << false;
+        QTest::newRow("-platform after it") << QList<QByteArray>{"--title", t, "--textinputbox", l, "-platform", "x"} << false;
+    }
+
+    void textBoxArguments()
+    {
+        QFETCH(QList<QByteArray>, words);
+        QFETCH(bool, ok);
+        const std::optional<Askpass::Request> parsed = parse(words);
+        QCOMPARE(parsed.has_value(), ok);
+        if (!ok)
+            return;
+        QCOMPARE(parsed->mode, Askpass::Mode::TextBox);
+        QCOMPARE(parsed->title.toUtf8(), words.at(1));
+        QCOMPARE(parsed->prompt.toUtf8(), words.at(3));
+    }
+
+    // The text box's rules (Askpass::checkText, after normalizeText): 1 to
+    // 32000 characters (code points, as the helper counts), no NUL and no
+    // C0 control character other than LF and TAB; CR LF becomes LF.
+    void text_data()
+    {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<int>("problem");
+        QTest::addColumn<QByteArray>("answer");
+        const QString emoji = QString::fromUtf8("\xf0\x9f\x94\xa5");
+        QTest::newRow("one character") << QStringLiteral("a") << 0 << QByteArray("a");
+        QTest::newRow("lines and tabs") << QStringLiteral("a\n\tb\n") << 0 << QByteArray("a\n\tb\n");
+        QTest::newRow("CR LF becomes LF") << QStringLiteral("a\r\nb\r\n") << 0 << QByteArray("a\nb\n");
+        QTest::newRow("markup is just text") << QStringLiteral("<b>x</b> &amp;") << 0 << QByteArray("<b>x</b> &amp;");
+        QTest::newRow("DEL and C1 pass (only C0 is refused)") << QStringLiteral("a\x7f") + QChar(0x85) << 0
+                                                              << QByteArray("a\x7f\xc2\x85");
+        QTest::newRow("32000 characters") << QString(32000, QLatin1Char('x')) << 0 << QByteArray(32000, 'x');
+        QTest::newRow("32000 four-byte characters") << emoji.repeated(32000) << 0 << QByteArray("\xf0\x9f\x94\xa5").repeated(32000);
+        QTest::newRow("32000 after CR LF") << QString(31998, QLatin1Char('x')) + QStringLiteral("\r\n\r\n") << 0
+                                           << QByteArray(31998, 'x') + "\n\n";
+        QTest::newRow("empty") << QString() << 1 << QByteArray();
+        QTest::newRow("spaces only") << QStringLiteral("   ") << 1 << QByteArray();
+        QTest::newRow("lines and tabs only") << QStringLiteral(" \n\t\r\n ") << 1 << QByteArray();
+        QTest::newRow("32001 characters") << QString(32001, QLatin1Char('x')) << 2 << QByteArray();
+        QTest::newRow("32001 four-byte characters") << emoji.repeated(32001) << 2 << QByteArray();
+        QTest::newRow("NUL") << (QStringLiteral("ab") + QChar(0) + QStringLiteral("cd")) << 3 << QByteArray();
+        QTest::newRow("lone CR") << QStringLiteral("ab\rcd") << 3 << QByteArray();
+        QTest::newRow("escape") << QStringLiteral("a\x1b[31mb") << 3 << QByteArray();
+        QTest::newRow("unit separator") << QStringLiteral("a\x1f") << 3 << QByteArray();
+        QTest::newRow("form feed") << QStringLiteral("a\x0c") << 3 << QByteArray();
+        QTest::newRow("vertical tab") << QStringLiteral("a\x0b") << 3 << QByteArray();
+        QTest::newRow("backspace") << QStringLiteral("a\x08") << 3 << QByteArray();
+        QTest::newRow("lone surrogate") << (QStringLiteral("ab") + QChar(0xD800)) << 3 << QByteArray();
+    }
+
+    void text()
+    {
+        QFETCH(QString, text);
+        QFETCH(int, problem);
+        QFETCH(QByteArray, answer);
+        const QString normalized = Askpass::normalizeText(text);
+        QCOMPARE(int(Askpass::checkText(normalized)), problem);
+        // Through the dialog: the bytes and one LF, or nothing. The longest
+        // answer (128001 bytes) is more than a pipe holds by default, and
+        // the pipe is read only afterwards.
+        Pipe pipe;
+        QVERIFY(::fcntl(pipe.write, F_SETPIPE_SZ, 256 * 1024) >= 256 * 1024);
+        AskpassDialog dialog(request(Askpass::Mode::TextBox, QString::fromUtf8(kLabel)), pipe.write);
+        QCOMPARE(dialog.accept(text, QString()), problem);
+        QCOMPARE(dialog.isFinished(), problem == 0);
+        QCOMPARE(pipe.drain(), problem == 0 ? answer + "\n" : QByteArray());
+    }
+
+    // The passphrase modes keep their own rules: a line break is still refused there.
+    void passphraseModesKeepTheirRules()
+    {
+        Pipe pipe;
+        AskpassDialog dialog(request(Askpass::Mode::Password), pipe.write);
+        QCOMPARE(dialog.accept(QStringLiteral("a\nb"), QString()), int(Askpass::Problem::BadCharacter));
+        QCOMPARE(dialog.accept(QString(1025, QLatin1Char('x')), QString()), int(Askpass::Problem::TooLong));
+        QVERIFY(!dialog.isFinished());
+        QCOMPARE(pipe.drain(), QByteArray());
     }
 
     // --- the passphrase rules
@@ -1068,6 +1173,166 @@ private Q_SLOTS:
         QCOMPARE(pipe.drain(), QByteArrayLiteral("pasted-in\n"));
     }
 
+    // --- the text box window (task 015 B1)
+    void textBoxShowsOnlyTheTextArea()
+    {
+        Pipe pipe;
+        Shown shown(request(Askpass::Mode::TextBox, QString::fromUtf8(kLabel)), pipe.write);
+        QVERIFY(exposed(shown.window));
+        QVERIFY(shown.item("text") && shown.item("text")->isVisible());
+        QVERIFY(!shown.item("passphrase")->isVisible());
+        QVERIFY(!shown.item("repeat")->isVisible());
+        QVERIFY(shown.item("text")->hasActiveFocus());
+        QCOMPARE(QQmlProperty::read(shown.item("prompt"), QStringLiteral("text")).toString(), QString::fromUtf8(kLabel));
+        // Everything fits: the buttons are inside the window.
+        for (const char *name : {"ok", "cancel", "text"}) {
+            const QRectF box = shown.item(name)->mapRectToScene(QRectF(0, 0, shown.item(name)->width(), shown.item(name)->height()));
+            QVERIFY2(box.bottom() <= shown.window->height() && box.right() <= shown.window->width(), name);
+        }
+        // Plain text only: the area, the label and the problem line.
+        QCOMPARE(QQmlProperty::read(shown.item("text"), QStringLiteral("textFormat")).toInt(), int(Qt::PlainText));
+        QCOMPARE(QQmlProperty::read(shown.item("prompt"), QStringLiteral("textFormat")).toInt(), int(Qt::PlainText));
+        QCOMPARE(QQmlProperty::read(shown.item("problem"), QStringLiteral("textFormat")).toInt(), int(Qt::PlainText));
+        QCOMPARE(pipe.drain(), QByteArray());
+    }
+
+    void textBoxOkIsOffWhileEmpty()
+    {
+        Pipe pipe;
+        Shown shown(request(Askpass::Mode::TextBox, QString::fromUtf8(kLabel)), pipe.write);
+        QVERIFY(exposed(shown.window));
+        QSignalSpy finished(shown.dialog.get(), &AskpassDialog::finished);
+        QQuickItem *ok = shown.item("ok");
+        QVERIFY(!ok->isEnabled());
+        click(shown.window, ok);
+        QTest::keyClick(shown.window, Qt::Key_Return, Qt::ControlModifier);
+        QCOMPARE(finished.count(), 0);
+        typeText(shown.window, QStringLiteral("x"));
+        QVERIFY(ok->isEnabled());
+        QTest::keyClick(shown.window, Qt::Key_Backspace);
+        QVERIFY(!ok->isEnabled());
+        // Blank (spaces, a tab, a line break) is no text either.
+        typeText(shown.window, QStringLiteral("  \t"));
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QVERIFY(!ok->isEnabled());
+        click(shown.window, ok);
+        QTest::keyClick(shown.window, Qt::Key_Return, Qt::ControlModifier);
+        QCOMPARE(finished.count(), 0);
+        typeText(shown.window, QStringLiteral("y"));
+        QVERIFY(ok->isEnabled());
+        QCOMPARE(pipe.drain(), QByteArray());
+    }
+
+    // Return is a new line in the text box; OK (or Ctrl+Return) sends.
+    void textBoxReturnIsANewLineAndOkSends()
+    {
+        Pipe pipe;
+        Shown shown(request(Askpass::Mode::TextBox, QString::fromUtf8(kLabel)), pipe.write);
+        QVERIFY(exposed(shown.window));
+        QSignalSpy finished(shown.dialog.get(), &AskpassDialog::finished);
+        typeText(shown.window, QStringLiteral("first line"));
+        QTest::keyClick(shown.window, Qt::Key_Return);
+        QTest::keyClick(shown.window, Qt::Key_Enter);
+        typeText(shown.window, QStringLiteral("é✓ third"));
+        QCOMPARE(finished.count(), 0);
+        click(shown.window, shown.item("ok"));
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(finished.at(0).at(0).toInt(), 0);
+        QCOMPARE(pipe.drain(), QByteArrayLiteral("first line\n\n\xc3\xa9\xe2\x9c\x93 third\n"));
+        // The area does not keep it.
+        QCOMPARE(QQmlProperty::read(shown.item("text"), QStringLiteral("text")).toString(), QString());
+    }
+
+    void textBoxCtrlReturnSends()
+    {
+        Pipe pipe;
+        Shown shown(request(Askpass::Mode::TextBox, QString::fromUtf8(kLabel)), pipe.write);
+        QVERIFY(exposed(shown.window));
+        QSignalSpy finished(shown.dialog.get(), &AskpassDialog::finished);
+        typeText(shown.window, QStringLiteral("abc"));
+        QTest::keyClick(shown.window, Qt::Key_Return, Qt::ControlModifier);
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(finished.at(0).at(0).toInt(), 0);
+        QCOMPARE(pipe.drain(), QByteArrayLiteral("abc\n"));
+    }
+
+    void textBoxCancels_data()
+    {
+        QTest::addColumn<QString>("how");
+        QTest::newRow("Escape") << QStringLiteral("escape");
+        QTest::newRow("Cancel") << QStringLiteral("cancel");
+        QTest::newRow("close") << QStringLiteral("close");
+    }
+
+    void textBoxCancels()
+    {
+        QFETCH(QString, how);
+        Pipe pipe;
+        Shown shown(request(Askpass::Mode::TextBox, QString::fromUtf8(kLabel)), pipe.write);
+        QVERIFY(exposed(shown.window));
+        QSignalSpy finished(shown.dialog.get(), &AskpassDialog::finished);
+        typeText(shown.window, QStringLiteral("abc"));
+        if (how == QLatin1String("escape"))
+            QTest::keyClick(shown.window, Qt::Key_Escape);
+        else if (how == QLatin1String("cancel"))
+            click(shown.window, shown.item("cancel"));
+        else
+            shown.window->close();
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(finished.at(0).at(0).toInt(), 1);
+        QCOMPARE(pipe.drain(), QByteArray());
+    }
+
+    // User decision Q6b: paste in and copy out both work in the text box.
+    void textBoxPasteInAndCopyOut()
+    {
+        Pipe pipe;
+        Shown shown(request(Askpass::Mode::TextBox, QString::fromUtf8(kLabel)), pipe.write);
+        QVERIFY(exposed(shown.window));
+        QSignalSpy finished(shown.dialog.get(), &AskpassDialog::finished);
+        QClipboard *clipboard = QGuiApplication::clipboard();
+        clipboard->setText(QStringLiteral("pasted <i>prompt</i>\r\nline two"));
+        QTest::keySequence(shown.window, QKeySequence::Paste);
+        QQuickItem *area = shown.item("text");
+        const QString shownText = QQmlProperty::read(area, QStringLiteral("text")).toString();
+        QVERIFY2(shownText.startsWith(QStringLiteral("pasted <i>prompt</i>")), qPrintable(shownText));
+        QMetaObject::invokeMethod(area, "selectAll");
+        QTest::keySequence(shown.window, QKeySequence::Copy);
+        QCOMPARE(clipboard->text(), shownText);
+        click(shown.window, shown.item("ok"));
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(pipe.drain(), QByteArrayLiteral("pasted <i>prompt</i>\nline two\n"));
+        clipboard->clear();
+    }
+
+    void textBoxRefusedTextStaysOpen_data()
+    {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QString>("message");
+        const QString control = QStringLiteral("The text can't contain control characters (line breaks and tabs are fine).");
+        QTest::newRow("NUL") << (QStringLiteral("ab") + QChar(0) + QStringLiteral("cd")) << control;
+        QTest::newRow("escape") << QStringLiteral("a\x1b[31mb") << control;
+        QTest::newRow("32001 characters") << QString(32001, QLatin1Char('x'))
+                                          << QStringLiteral("The text is too long (at most 32000 characters).");
+    }
+
+    void textBoxRefusedTextStaysOpen()
+    {
+        QFETCH(QString, text);
+        QFETCH(QString, message);
+        Pipe pipe;
+        Shown shown(request(Askpass::Mode::TextBox, QString::fromUtf8(kLabel)), pipe.write);
+        QVERIFY(exposed(shown.window));
+        QSignalSpy finished(shown.dialog.get(), &AskpassDialog::finished);
+        // As a paste or an input method could put it there.
+        QQmlProperty::write(shown.item("text"), QStringLiteral("text"), text);
+        click(shown.window, shown.item("ok"));
+        QCOMPARE(finished.count(), 0);
+        QVERIFY(shown.window->isVisible());
+        QCOMPARE(QQmlProperty::read(shown.item("problem"), QStringLiteral("text")).toString(), message);
+        QCOMPARE(pipe.drain(), QByteArray());
+    }
+
     void fieldsAndTextsAreLockedDown()
     {
         Pipe pipe;
@@ -1256,6 +1521,8 @@ private Q_SLOTS:
                                                        QStringLiteral("--password"), p};
         QTest::newRow("control character") << QStringList{QStringLiteral("--title"), t, QStringLiteral("--password"),
                                                           QStringLiteral("a\x1b")};
+        QTest::newRow("text box with kdialog's initial text")
+            << QStringList{QStringLiteral("--title"), t, QStringLiteral("--textinputbox"), p, QStringLiteral("init")};
     }
 
     void binaryRefusesBadArguments()
@@ -1431,23 +1698,23 @@ private Q_SLOTS:
     void binarySignalExitsOne_data()
     {
         QTest::addColumn<int>("signal");
-        QTest::addColumn<bool>("newPassword");
-        QTest::newRow("SIGTERM") << int(SIGTERM) << false;
-        QTest::newRow("SIGINT") << int(SIGINT) << true;
-        QTest::newRow("SIGHUP") << int(SIGHUP) << false;
+        QTest::addColumn<QString>("mode");
+        QTest::newRow("SIGTERM") << int(SIGTERM) << QStringLiteral("--password");
+        QTest::newRow("SIGINT") << int(SIGINT) << QStringLiteral("--newpassword");
+        QTest::newRow("SIGHUP") << int(SIGHUP) << QStringLiteral("--password");
+        QTest::newRow("SIGTERM, text box") << int(SIGTERM) << QStringLiteral("--textinputbox");
     }
 
     void binarySignalExitsOne()
     {
         HW_NEED_ROOT_MAPPED();
         QFETCH(int, signal);
-        QFETCH(bool, newPassword);
+        QFETCH(QString, mode);
         QTemporaryDir home;
         QProcess process;
         process.setProcessEnvironment(binaryEnvironment(home.path()));
-        process.start(askpassBinary(), {QStringLiteral("--title"), QString::fromUtf8(kTitle),
-                                        newPassword ? QStringLiteral("--newpassword") : QStringLiteral("--password"),
-                                        QString::fromUtf8(kPrompt)});
+        process.start(askpassBinary(), {QStringLiteral("--title"), QString::fromUtf8(kTitle), mode,
+                                        QString::fromUtf8(mode == QLatin1String("--textinputbox") ? kLabel : kPrompt)});
         QVERIFY(process.waitForStarted(10000));
         const qint64 pid = process.processId();
         QVERIFY(waitHardened(pid));

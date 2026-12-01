@@ -5,6 +5,10 @@
 // into it works. OK (or Enter) hands the text to askpass.accept(), which
 // refuses it inline or writes it and ends the program; Cancel, Escape and
 // closing the window cancel.
+// Task 015 B1: in the text box mode (askpass.textBox) the passphrase
+// fields are hidden and a multi-line plain-text area takes their place:
+// paste in and copy out work (it holds a prompt, not a secret), Return is
+// a new line, OK and Ctrl+Return send, OK is off while the area is empty.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
@@ -24,7 +28,7 @@ ApplicationWindow {
     visible: true
     readonly property int fittedHeight: Math.ceil(column.implicitHeight) + 2 * column.anchors.margins
 
-    width: 460
+    width: window.askpass.textBox ? 560 : 460
     height: window.fittedHeight
     minimumWidth: 360
     minimumHeight: window.fittedHeight
@@ -36,6 +40,14 @@ ApplicationWindow {
 
     // Problem codes of AskpassDialog.accept() (Askpass::Problem).
     function problemText(code: int): string {
+        if (window.askpass.textBox) {
+            switch (code) {
+            case 1: return qsTr("Enter some text.")
+            case 2: return qsTr("The text is too long (at most 32000 characters).")
+            case 3: return qsTr("The text can't contain control characters (line breaks and tabs are fine).")
+            default: return ""
+            }
+        }
         switch (code) {
         case 1: return qsTr("Enter a passphrase.")
         case 2: return qsTr("The passphrase is too long (at most 1024 bytes).")
@@ -48,13 +60,18 @@ ApplicationWindow {
     function clearFields() {
         passphraseField.clear()
         repeatField.clear()
+        textArea.clear()
     }
 
     function submit() {
         if (window.done)
             return
         const repeat = window.askpass.newPassword ? repeatField.text : passphraseField.text
-        const code = window.askpass.accept(passphraseField.text, repeat)
+        // OK is off while the text box is empty or blank; Ctrl+Return does nothing then.
+        if (window.askpass.textBox && textArea.text.trim().length === 0)
+            return
+        const code = window.askpass.textBox ? window.askpass.accept(textArea.text, "")
+                                            : window.askpass.accept(passphraseField.text, repeat)
         if (code === 0) {
             window.done = true
             window.clearFields()
@@ -76,6 +93,13 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         onActivated: window.dismiss()
+    }
+
+    // The text box: Return is a new line there, so Ctrl+Return sends.
+    Shortcut {
+        enabled: window.askpass.textBox
+        sequences: ["Ctrl+Return", "Ctrl+Enter"]
+        onActivated: window.submit()
     }
 
     // Its text is only ever typed, pasted or cleared, never set from code
@@ -113,8 +137,9 @@ ApplicationWindow {
         PassphraseField {
             id: passphraseField
             objectName: "passphrase"
+            visible: !window.askpass.textBox
             placeholderText: window.askpass.newPassword ? qsTr("New passphrase") : qsTr("Passphrase")
-            focus: true
+            focus: !window.askpass.textBox
             onAccepted: window.submit()
             onTextEdited: window.problem = ""
         }
@@ -126,6 +151,25 @@ ApplicationWindow {
             placeholderText: qsTr("Repeat the passphrase")
             onAccepted: window.submit()
             onTextEdited: window.problem = ""
+        }
+
+        // The text box: plain text only (a paste of rich text arrives as
+        // its text), copy and paste on, never set from code.
+        ScrollView {
+            id: textScroll
+            visible: window.askpass.textBox
+            Layout.fillWidth: true
+            Layout.preferredHeight: 260
+
+            TextArea {
+                id: textArea
+                objectName: "text"
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.Wrap
+                placeholderText: qsTr("Text")
+                focus: window.askpass.textBox
+                onTextChanged: window.problem = ""
+            }
         }
 
         Label {
@@ -152,13 +196,17 @@ ApplicationWindow {
                 objectName: "ok"
                 text: qsTr("OK")
                 highlighted: true
+                enabled: !window.askpass.textBox || textArea.text.trim().length > 0
                 onClicked: window.submit()
             }
         }
     }
 
     Component.onCompleted: {
-        passphraseField.forceActiveFocus()
+        if (window.askpass.textBox)
+            textArea.forceActiveFocus()
+        else
+            passphraseField.forceActiveFocus()
         window.requestActivate()
     }
 }

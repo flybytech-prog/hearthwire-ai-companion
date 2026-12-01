@@ -1092,6 +1092,8 @@ KCM.SimpleKCM {
 
         QQC2.CheckBox {
             objectName: "keepOpenChoice"
+            // A panel popup's setting; the app window never hides on focus loss.
+            visible: !Host.isApp
             text: i18n("Keep the popup open when clicking elsewhere")
             checked: page.cfg_chatKeepOpen
             onToggled: page.cfg_chatKeepOpen = checked
@@ -1118,6 +1120,8 @@ KCM.SimpleKCM {
 
         RowLayout {
             Kirigami.FormData.label: i18n("Middle-click opens:")
+            // The panel icon's middle click; the app has no panel icon.
+            visible: !Host.isApp
             spacing: Kirigami.Units.smallSpacing
 
             QQC2.ComboBox {

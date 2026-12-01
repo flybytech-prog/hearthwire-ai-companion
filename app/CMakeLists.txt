@@ -124,8 +124,9 @@ hw_compat(Kirigami src/KirigamiCompat.h src/KirigamiCompat.cpp src/ThemeWatcher.
 hw_compat(PlasmaComponents)
 hw_compat(PlasmaExtras)
 hw_compat(PlasmaCore)
-hw_compat(Plasmoid src/PlasmoidHost.h src/PlasmoidHost.cpp src/ConfigStore.h src/ConfigStore.cpp)
-hw_compat(Plasma5Support src/ProcessRunner.h src/ProcessRunner.cpp src/HelperCommand.h src/HelperCommand.cpp)
+hw_compat(Plasmoid src/PlasmoidHost.h src/PlasmoidHost.cpp src/ConfigStore.h src/ConfigStore.cpp src/OmarchyGrammar.h)
+hw_compat(Plasma5Support src/ProcessRunner.h src/ProcessRunner.cpp src/HelperCommand.h src/HelperCommand.cpp
+    src/OmarchyGrammar.h)
 target_compile_definitions(hwcompat_Plasma5Support PRIVATE HW_HELPER_PYTHON="${HW_HELPER_PYTHON}")
 hw_compat(KCMUtils)
 hw_compat(Notification src/Notifier.h src/Notifier.cpp)
@@ -200,7 +201,8 @@ qt_add_executable(hearthwire-hyprland
     src/UrlGuard.h
     src/WebEngineEnv.h)
 
-file(GLOB hw_app_qml CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/qml/Hearthwire/App/*.qml)
+file(GLOB hw_app_qml CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/qml/Hearthwire/App/*.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/qml/Hearthwire/App/*.js)
 if(NOT HW_FIXTURES)
     list(FILTER hw_app_qml EXCLUDE REGEX "/SpikeChecks\\.qml$")
 endif()
@@ -213,9 +215,15 @@ qt_add_qml_module(hearthwire-hyprland
     VERSION 1.0
     DEPENDENCIES Hearthwire.Compat.Plasmoid
     QML_FILES ${hw_app_qml}
-    SOURCES src/AppTools.h src/AppTools.cpp src/SingleInstance.h src/SingleInstance.cpp)
+    SOURCES src/AppTools.h src/AppTools.cpp src/SingleInstance.h src/SingleInstance.cpp src/OmarchyGrammar.h)
 target_include_directories(hearthwire-hyprland PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${HW_GENERATED})
 target_compile_definitions(hearthwire-hyprland PRIVATE HW_VERSION="${PROJECT_VERSION}")
+
+# Task 015 B4: the app's wording catalog (LocalizedContext.h), every build.
+qt_add_resources(hearthwire-hyprland wording
+    PREFIX /hearthwire/wording
+    BASE wording
+    FILES wording/hyprland.json)
 
 if(HW_FIXTURES)
     target_compile_definitions(hearthwire-hyprland PRIVATE HW_FIXTURES)
@@ -294,6 +302,12 @@ else()
         PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
     install(FILES data/hearthwire-hyprland.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
         PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
+    # The Omarchy bar plugin (task 015 phase P): plain files 0644 in a 0755
+    # folder; the helper copies them into the user's plugin folder.
+    install(DIRECTORY omarchy-bar/hearthwire-usage
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/hearthwire-hyprland/omarchy-bar
+        FILE_PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
+        DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 endif()
 
 if(HW_TESTS)

@@ -493,6 +493,15 @@ them in the order you want, and untick the readings you don't need in the
 Usage tab. The hover popup shows the same readings unless you untick
 **Same as the Usage tab** there and choose its own.
 
+## Omarchy extras
+
+The Hyprland/Omarchy app, `hearthwire-hyprland`, has opt-in extras in
+**Settings → Omarchy**: a key and window rules, keep running in the
+background, start at login, entries in Omarchy's Agents panel, and a bar
+module. All are off by default and each has a Remove. See
+[Omarchy extras](docs/omarchy.md), including how to remove them by hand, and
+[Privacy](docs/privacy.md#omarchy-extras-hearthwire-hyprland).
+
 ## Install from a package
 
 Download the package for your system from the

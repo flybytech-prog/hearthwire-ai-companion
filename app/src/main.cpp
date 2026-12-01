@@ -14,12 +14,16 @@
 //   --session-bus      use the session bus (single instance, notifications);
 //                      without it a fixture build never connects to a bus
 //
-// Options (every build): --toggle, or --tab usage|chat|ollama (not both).
+// Options (every build): --toggle, or --tab usage|chat|ollama (not both),
+// or --background (task 015: the login start, autostart's Exec).
 // One copy per session (SingleInstance.h): a later launch asks the running
 // one to show itself (Show(tab, token)) or toggle (Toggle(token)) and ends
 // with 0; 1 when the running copy did not answer; 2 for any usage error
 // (an unknown option, a missing value, an extra argument, both options, a
-// tab outside the three), before any bus use.
+// tab outside the three, --background with --toggle or --tab), before any
+// bus use. --background starts with the window hidden when this copy owns
+// the single-instance name (a later launch shows it), else shown; with a
+// copy already running it ends with 0 and calls nothing.
 // Without a session bus the app runs alone, without single instance.
 //
 // The look follows the Omarchy theme (ThemeWatcher.h) through the app's
@@ -162,6 +166,8 @@ int main(int argc, char *argv[])
 #endif
     parser.addOption({QStringLiteral("toggle"), QStringLiteral("Show the window, or hide it when it is shown and active.")});
     parser.addOption({QStringLiteral("tab"), QStringLiteral("Show the window on this tab: usage, chat or ollama."), QStringLiteral("tab")});
+    parser.addOption({QStringLiteral("background"),
+                      QStringLiteral("Start with the window hidden (as at login); a later launch shows it.")});
     // parse(), not process(): process() ends a bad command line with 1, the
     // code for "another copy did not answer". Every usage error is 2.
     if (!parser.parse(app.arguments())) {
@@ -185,6 +191,11 @@ int main(int argc, char *argv[])
         std::fprintf(stderr, "hearthwire-hyprland: use --toggle or --tab usage|chat|ollama, not both\n");
         return 2;
     }
+    const bool background = parser.isSet(QStringLiteral("background"));
+    if (background && (toggle || parser.isSet(QStringLiteral("tab")))) {
+        std::fprintf(stderr, "hearthwire-hyprland: --background can't be used with --toggle or --tab\n");
+        return 2;
+    }
 
     // Single instance, before any settings, theme, helper or QML.
 #ifdef HW_FIXTURES
@@ -194,8 +205,12 @@ int main(int argc, char *argv[])
 #endif
     const QDBusConnection bus = useBus ? QDBusConnection::sessionBus() : QDBusConnection(QStringLiteral("hearthwire-no-bus"));
     auto *instance = new SingleInstance(bus, &app);
+    SingleInstance::Claim claim = SingleInstance::Claim::NoBus;
     if (useBus) {
-        SingleInstance::Claim claim = instance->claim();
+        claim = instance->claim();
+        // The login start never shows (or toggles) a copy that already runs.
+        if (claim == SingleInstance::Claim::Taken && background)
+            return 0;
         if (claim == SingleInstance::Claim::Taken) {
             // forward() filters it (the same rule as the receiving side).
             const QString token = qEnvironmentVariable("XDG_ACTIVATION_TOKEN");
@@ -244,11 +259,24 @@ int main(int argc, char *argv[])
     theme->start();
     ThemePalette::instance()->setTheme(theme->source());
 
+    // Task 015: the usage run's two Omarchy variables follow the app flags.
+    const auto passFlags = [store] {
+        ProcessRunner::setOmarchyFlags(store->appFlag(QStringLiteral("agentsPanel")), store->agentsPanelOn(),
+                                       store->appFlag(QStringLiteral("omarchyBar")));
+    };
+    passFlags();
+    QObject::connect(store, &ConfigStore::appFlagsChanged, &app, passFlags);
+
+    // Task 015 B4: the app's wording (app/wording/hyprland.json, compiled in).
+    if (!LocalizedContext::loadWording(QStringLiteral(":/hearthwire/wording/hyprland.json")))
+        std::fprintf(stderr, "hearthwire-hyprland: the wording catalog is broken; using the shared wording\n");
+
     auto *host = new PlasmoidHost(&app);
     host->setConfiguration(store);
     PlasmoidHost::setInstance(host);
 
     auto *tools = new AppTools(host, instance, &app);
+    tools->setStartHidden(AppTools::startsHidden(background, claim));
 #ifdef HW_FIXTURES
     tools->shotsDir = parser.value(QStringLiteral("shots"));
     tools->checks = parser.isSet(QStringLiteral("checks"));

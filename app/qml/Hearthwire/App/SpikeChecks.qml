@@ -15,6 +15,10 @@ import "qrc:/qt/qml/Hearthwire/Plasmoid/ChatStorage.js" as ChatStorage
 // ChatWebView (Qt WebEngine) without a QML warning; then the vault status
 // with hearthwire-askpass missing and the helper's bad-frontend refusal,
 // both from the fixture book (applet id 2147483648 in every command).
+// Task 015 B3: closing Settings re-reads the vault state (AppWindow's
+// Settings-close hook, ledger row 62) only in encrypted mode; the app
+// settings API reaches settings.json; Close hides the window with "Keep
+// running in the background" on and the name owned, else quits.
 Item {
     id: checks
 
@@ -36,6 +40,21 @@ Item {
     // QML warnings before Settings first opens (round 2: a TypeError while a
     // page goes away must fail a check, not only move the count).
     property int qmlWarningsBefore: -1
+    // Task 015: main.qml's vault status runs (chatOp "status"), and the
+    // quit requests before the close steps.
+    property int statusRuns: 0
+    property int statusRunsBefore: 0
+    property int quitsBefore: 0
+    property int warningsBefore015: 0
+    property int warningsBeforeOmarchy: 0
+
+    Connections {
+        target: checks.appWindow ? checks.appWindow.plasmoidItem : null
+        function onChatOpChanged() {
+            if (checks.appWindow.plasmoidItem.chatOp === "status")
+                checks.statusRuns += 1
+        }
+    }
 
     function check(name, ok, detail) {
         if (!ok)
@@ -108,6 +127,24 @@ Item {
         "env HEARTHWIRE_RUN=8 HEARTHWIRE_APPLET=2147483648 python3 -P -m hearthwire --web-data remove --store encrypted --applet 2147483648"
     ]
     property var helperReplies: ({})
+    // Exit code and stdout as the runner gave them (task 015: not chat replies).
+    property var rawReplies: ({})
+    function rawJson(source) {
+        var reply = checks.rawReplies[source]
+        if (!reply || reply.code !== 0)
+            return undefined
+        try {
+            return JSON.parse(reply.stdout)
+        } catch (error) {
+            return undefined
+        }
+    }
+    // Task 015: commands of the Omarchy page (fixture book rows).
+    readonly property var omarchyCommands: [
+        "env HEARTHWIRE_RUN=21 python3 -P -m hearthwire --omarchy-setup status",
+        "env HEARTHWIRE_RUN=22 python3 -P -m hearthwire --omarchy-setup add --keybind --key SUPER+W",
+        "python3 -P -m hearthwire --agents-panel clear --keep-providers=claude,grok"
+    ]
 
     Plasma5Support.DataSource {
         id: probe
@@ -116,6 +153,9 @@ Item {
             var replies = Object.assign({}, checks.helperReplies)
             replies[source] = ChatStorage.replyFor(data["exit code"], data["stdout"])
             checks.helperReplies = replies
+            var raw = Object.assign({}, checks.rawReplies)
+            raw[source] = {code: data["exit code"], stdout: data["stdout"]}
+            checks.rawReplies = raw
             probe.disconnectSource(source)
         }
     }
@@ -502,8 +542,10 @@ Item {
         // R4 P2c: About, the last category, with no settings.
         function () {
             var list = settings.categoryList
-            check("About is the last category, after config.qml's",
-                  list.length === settings.configModel.count + 1 && list[list.length - 1] === settings.aboutCategory
+            // Task 015: Omarchy comes before About.
+            check("About is the last category, after config.qml's and Omarchy",
+                  list.length === settings.configModel.count + 2 && list[list.length - 1] === settings.aboutCategory
+                  && list[list.length - 2] === settings.omarchyCategory
                   && settings.aboutCategory.name === "About", list.length + " categories")
             page.cfg_refreshInterval = 121
             settings.openCategory(settings.aboutCategory)
@@ -578,7 +620,168 @@ Item {
             Plasmoid.internalAction("configure").trigger()
             return 800
         },
-        // R3.4: closing the window quits, Settings and its changes go too.
+        // Task 015 phase C: the Omarchy page, with the real DataSource and the
+        // fixture book (its commands: replies.json), after the About steps.
+        function () {
+            checks.warningsBeforeOmarchy = App.qmlWarnings()
+            settings.openCategory(settings.omarchyCategory)
+            return 1000
+        },
+        function () {
+            check("015 C: Omarchy is the category before About",
+                  settings.categoryList[settings.categoryList.length - 2] === settings.omarchyCategory
+                  && settings.categoryList[settings.categoryList.length - 1] === settings.aboutCategory
+                  && settings.omarchyCategory.name === "Omarchy")
+            check("015 C: the Omarchy page opens, titled Omarchy, with no cfg_ property and Apply off",
+                  settings.currentSource === "omarchy" && page !== null && page.title === "Omarchy"
+                  && settings.applyEnabled === false
+                  && Object.keys(page).filter(function (key) { return key.indexOf("cfg_") === 0 }).length === 0)
+            check("015 C: the page read the status through the helper (fixture book) and is idle",
+                  page.status !== null && page.status.omarchy === true && page.status.hyprland === "lua"
+                  && page.status.collectors.length === 7 && page.busyItem === "" && page.issued.length === 1,
+                  "busy '" + page.busyItem + "', issued " + page.issued.length)
+            check("015 C: the key picker starts at the default key",
+                  page.composedKey === "SUPER+CTRL+ALT+U"
+                  && checks.shownText("keyPreview") === "Shortcut: SUPER + CTRL + ALT + U")
+            shot(settings, "settings-omarchy.png")
+            checks.findByName(page, "keyAdd").clicked()
+            return 800
+        },
+        function () {
+            // The fixture book answers the default key as installed, with a clash.
+            check("015 C: Add keybind sends the picked key and shows the conflict warning",
+                  page.issued.length === 2 && /--omarchy-setup add --keybind --key SUPER\+CTRL\+ALT\+U$/.test(page.issued[1])
+                  && page.status.keybind === true && page.status.keyConflict === true
+                  && checks.findByName(page, "conflictMessage").visible === true
+                  && checks.findByName(page, "keyChange").visible === true
+                  && App.keybind() === "SUPER+CTRL+ALT+U",
+                  "issued " + page.issued.length + ", " + JSON.stringify(page.status))
+            shot(settings, "settings-omarchy-conflict.png")
+            checks.findByName(page, "keyRemove").clicked()
+            return 800
+        },
+        function () {
+            check("015 C: Remove sends remove --keybind and the page shows no key installed",
+                  page.issued.length === 3 && /--omarchy-setup remove --keybind$/.test(page.issued[2])
+                  && page.status.keybind === false && checks.findByName(page, "keyAdd").visible === true)
+            check("015 C: no QML warning on the Omarchy steps", App.qmlWarnings() === checks.warningsBeforeOmarchy,
+                  (App.qmlWarnings() - checks.warningsBeforeOmarchy) + " new")
+            // The wording catalog is live: an override reaches i18n() (F6).
+            // qmllint disable unqualified
+            check("015 F6: the app's wording catalog overrides a plasmoid text (and leaves a kept one alone)",
+                  i18n("That text is too long.")
+                  === "That text is too long. A personality can have at most 8000 characters; a prompt 32000."
+                  && i18n("Panel icon:") === "Panel icon:",
+                  i18n("That text is too long."))
+            // qmllint enable unqualified
+            settings.openCategory(settings.configModel.get(0))
+            return 600
+        },
+        // Task 015 B3, ledger row 62: AppWindow's Settings-close hook.
+        function () {
+            settings.close()
+            checks.warningsBefore015 = App.qmlWarnings()
+            config.chatSignInStorage = "encrypted"
+            // The fixture book answers the Omarchy page's commands (phase C).
+            for (var i = 0; i < checks.omarchyCommands.length; i++)
+                probe.connectSource(checks.omarchyCommands[i])
+            return 1500
+        },
+        function () {
+            var status = checks.rawJson(checks.omarchyCommands[0])
+            var taken = checks.rawJson(checks.omarchyCommands[1])
+            var clear = checks.rawJson(checks.omarchyCommands[2])
+            check("015: the fixture book answers --omarchy-setup and --agents-panel clear",
+                  status !== undefined && status.ok === true && status.hyprland === "lua" && status.key === null
+                  && status.collectors.length === 7 && taken !== undefined && taken.ok === false
+                  && taken.error === "key-taken" && clear !== undefined && clear.ok === true && clear.removed === 0,
+                  JSON.stringify([status, taken, clear]))
+            var root = appWindow.plasmoidItem
+            check("015: encrypted mode with the vault state read (the hook's premise)",
+                  root.chatShown && root.chatStorageMode === "encrypted" && root.chatVaultState === "unavailable"
+                  && settings.visible === false, "state '" + root.chatVaultState + "'")
+            checks.statusRunsBefore = checks.statusRuns
+            Plasmoid.internalAction("configure").trigger()
+            return 800
+        },
+        function () {
+            check("015: opening Settings runs no vault status", checks.statusRuns === checks.statusRunsBefore,
+                  (checks.statusRuns - checks.statusRunsBefore) + " run(s)")
+            settings.close()
+            return 600
+        },
+        function () {
+            check("015 row 62: closing Settings re-reads the vault state once (vaultMayHaveChanged)",
+                  settings.visible === false && checks.statusRuns === checks.statusRunsBefore + 1,
+                  (checks.statusRuns - checks.statusRunsBefore) + " status run(s)")
+            config.chatSignInStorage = "memory"
+            return 800
+        },
+        function () {
+            checks.statusRunsBefore = checks.statusRuns
+            Plasmoid.internalAction("configure").trigger()
+            return 800
+        },
+        function () {
+            settings.close()
+            return 600
+        },
+        function () {
+            check("015 row 62: in memory mode closing Settings runs no vault status",
+                  settings.visible === false && checks.statusRuns === checks.statusRunsBefore,
+                  (checks.statusRuns - checks.statusRunsBefore) + " status run(s)")
+            // The app settings API (App.*), saved at once into "app" (0600).
+            var flags = App.setAppFlag("omarchyBar", true) && App.setAgentsPanelProvider("devin", true)
+                && App.setKeybind("SUPER+CTRL+U")
+            var refused = !App.setAppFlag("keybind", true) && !App.setAgentsPanelProvider("agy", true)
+                && !App.setKeybind("SUPER+U\") os.execute(\"x") && !App.setKeybind("CTRL+ALT+F2")
+            check("015: the app settings API stores valid values and refuses the rest",
+                  flags && refused && App.appFlag("omarchyBar") === true && App.storedAppValue("omarchyBar") === true
+                  && JSON.stringify(App.storedAppValue("agentsPanelProviders")) === "{\"devin\":true}"
+                  && App.storedAppValue("keybind") === "SUPER+CTRL+U" && App.keybind() === "SUPER+CTRL+U"
+                  && App.storedAppValue("keybind") !== undefined && App.fileMode() === 384,
+                  "stored " + JSON.stringify(App.storedAppValue("agentsPanelProviders")) + ", key "
+                  + App.storedAppValue("keybind") + ", mode " + App.fileMode().toString(8))
+            // Close with background on and the name owned: hides.
+            check("015: background set", App.setAppFlag("background", true) && App.storedAppValue("background") === true)
+            App.simulateInstance(true)
+            App.holdQuit(true)
+            checks.quitsBefore = App.quitRequests()
+            appWindow.close()
+            return 300
+        },
+        function () {
+            check("015: with background on and the name owned, Close hides the window and keeps running",
+                  appWindow.visible === false && appWindow.plasmoidItem.expanded === false
+                  && App.quitRequests() === checks.quitsBefore && App.tokenPending() === false,
+                  "visible " + appWindow.visible + ", quits " + (App.quitRequests() - checks.quitsBefore))
+            App.simulateShow("", "")
+            return 300
+        },
+        function () {
+            check("015: a later launch shows the hidden window again", appWindow.visible === true
+                  && appWindow.plasmoidItem.expanded === true)
+            App.setAppFlag("background", false)
+            appWindow.close()
+            return 300
+        },
+        function () {
+            check("015: with background off, Close quits even with the name owned",
+                  App.quitRequests() === checks.quitsBefore + 1, (App.quitRequests() - checks.quitsBefore) + " quit(s)")
+            App.setAppFlag("background", true)
+            App.simulateInstance(false)
+            App.simulateShow("", "")
+            return 300
+        },
+        function () {
+            check("015: no QML warning in the 015 steps", App.qmlWarnings() === checks.warningsBefore015,
+                  (App.qmlWarnings() - checks.warningsBefore015) + " new")
+            Plasmoid.internalAction("configure").trigger()
+            return 800
+        },
+        // R3.4: closing the window quits, Settings and its changes go too
+        // (task 015: also with background on, when no other launch could
+        // reach this copy).
         function () {
             page.cfg_refreshInterval = 333
             App.holdQuit(true)
@@ -587,9 +790,10 @@ Item {
         },
         function () {
             check("closing the window quits; open Settings closes without asking, its change dropped",
-                  App.quitRequests() === 1 && settings.visible === false && settings.promptOpen === false
-                  && config.refreshInterval === 120 && App.storedValue("refreshInterval") === 120,
-                  "quit " + App.quitRequests() + ", refreshInterval " + config.refreshInterval)
+                  App.quitRequests() === checks.quitsBefore + 2 && settings.visible === false && settings.promptOpen === false
+                  && config.refreshInterval === 120 && App.storedValue("refreshInterval") === 120
+                  && App.appFlag("background") === true && App.instance.available === false,
+                  "quit " + (App.quitRequests() - checks.quitsBefore) + ", refreshInterval " + config.refreshInterval)
             return -1
         }
     ]

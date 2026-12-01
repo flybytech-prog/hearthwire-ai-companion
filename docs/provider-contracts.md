@@ -1024,7 +1024,7 @@ Saved prompts and personas live only inside the unlocked encrypted folder
 | Command | Does | Success reply |
 | --- | --- | --- |
 | `--prompts list` | Returns every saved item, sorted by id, and the per-model persona defaults (only those pointing at a listed persona). Files that are not regular files of yours, symlinks, odd names, invalid UTF-8 or over the cap are skipped | `{"ok":true,"items":[{"id":N,"kind":"prompt"\|"persona","text":"..."}],"personas":{"<model>":N}}` |
-| `--prompts add --kind prompt\|persona` | Opens `kdialog --title Hearthwire --textinputbox "<fixed label>"` (no initial text) with its stdout on a new `O_EXCL` file inside `library/`; files it as the next id | `{"ok":true,"id":N}` |
+| `--prompts add --kind prompt\|persona` | Opens `kdialog --title Hearthwire --textinputbox "<fixed label>"` (app mode: `hearthwire-askpass`, same argv; no initial text) with its stdout on a new `O_EXCL` file inside `library/`; files it as the next id | `{"ok":true,"id":N}` |
 | `--prompts replace --id N` | The same dialog; replaces item `N` (same id and kind) | `{"ok":true,"id":N}` |
 | `--prompts remove --id N` | Deletes item `N` (and every persona default pointing at it) | `{"ok":true}` |
 | `--prompts set-persona --model <name> --id N` | Makes persona `N` the default for `<name>` | `{"ok":true}` |
@@ -1050,7 +1050,7 @@ Errors (`{"ok":false,"error":"<code>"}`): `locked` (nothing is mounted),
 open), `cancelled` (Cancel, or an empty answer), `too-long`, `not-text`
 (invalid UTF-8 or NUL), `full` (100 items, or 200 persona defaults),
 `absent` (no such item, or `set-persona --id` names a prompt), `busy` (vault
-lock held), `missing-tool` (no kdialog), `os-error` (anything else, including
+lock held), `missing-tool` (no kdialog; in app mode no trusted `hearthwire-askpass`), `os-error` (anything else, including
 a symlink or non-folder in place of `library/`). A stop signal while the
 text box is open closes it, removes the pending file and replies
 `interrupted` with exit status 143 (see Signal handling, under the Stay
@@ -1696,12 +1696,16 @@ exactly as in 1.1.0.
   `{"ok":false,"error":"bad-frontend"}` and exit status 2, before anything
   is read. `legacy.run_operation` refuses app mode (and a bad value) with
   `bad-frontend` again on its own.
-- `--prompts add|replace` (app mode): the prompt library has no text box in
-  app mode yet (the app's own comes in a later slice), so they reply
-  `missing-tool` and kdialog is never looked up; `list`, `remove` and
-  `set-persona` work as in Plasma mode. `replace` looks the item up first,
-  as in Plasma mode, so it replies `locked` while the encrypted folder is
-  locked and `absent` for an id that does not exist, before `missing-tool`.
+- `--prompts add|replace` (app mode, task 015): the text box is
+  `hearthwire-askpass --title Hearthwire --textinputbox <fixed label>` (see
+  Omarchy extras), run only at exactly
+  `/usr/lib/hearthwire-hyprland/hearthwire-askpass` and only while
+  `frontend.askpass_path()` trusts it; otherwise they reply `missing-tool`.
+  kdialog is never looked up in app mode. Cancel (exit 1), the one trailing
+  LF and the caps work as with kdialog. `list`, `remove` and `set-persona`
+  work as in Plasma mode. `replace` looks the item up first, as in Plasma
+  mode, so it replies `locked` while the encrypted folder is locked and
+  `absent` for an id that does not exist, before `missing-tool`.
 - `--settings-backup export --applet 2147483648` (app mode) reads the app's
   settings file below instead of Plasma's rc files. A missing folder or file,
   or a file that is not exactly the format, is `bad-data`; a link, a
@@ -1929,7 +1933,9 @@ These belong to the app itself (task 012 R3, `app/src/SingleInstance.h`,
   Wayland app id from `setDesktopFileName`, `StartupWMClass` and the
   notifications' `desktop-entry`). No D-Bus activation, no actions.
 - `hearthwire-askpass` (task 013 P2, `app/askpass/`): the passphrase window
-  the helper's vault runs instead of kdialog. Installed only at
+  the helper's vault runs instead of kdialog. Task 015 adds a third mode,
+  `--title TITLE --textinputbox LABEL`, the prompt library's text box (see
+  Omarchy extras); the rest of this entry is about the two passphrase modes. Installed only at
   `/usr/lib/hearthwire-hyprland/hearthwire-askpass` (root, 0755).
   - Argv: exactly `--title TITLE --password PROMPT` or `--title TITLE
     --newpassword PROMPT`, in that order. TITLE and PROMPT are 1..200
@@ -1987,7 +1993,7 @@ app's writer must create exactly those modes); the helper only reads it, for a b
 (`src/hearthwire/core/appconfig.py`):
 
 - `$XDG_CONFIG_HOME` (when absolute, else `~/.config`)`/hearthwire-hyprland/settings.json`
-- `{"format":"hearthwire-app-settings","version":1,"settings":{"<main.xml key>":<value>,...},"app":{"background":false,"agentsPanel":false,"tray":false}}`
+- `{"format":"hearthwire-app-settings","version":1,"settings":{"<main.xml key>":<value>,...},"app":{"background":false,"agentsPanel":false,"tray":false,"omarchyBar":false,"agentsPanelProviders":{"claude":true},"keybind":"SUPER+CTRL+ALT+U"}}`
 - Exactly `format`, `version` and `settings`, plus `app` (optional); any
   other top-level key, another `format`, a `version` other than the integer
   1, a non-object `settings` or `app`, or JSON that `strict_loads` refuses
@@ -1999,7 +2005,483 @@ app's writer must create exactly those modes); the helper only reads it, for a b
   unknown key is ignored; a value of the wrong JSON type (Bool: `true` or
   `false`; Int: an integer from -2147483648 to 2147483647, not a boolean;
   String: a string) is dropped and counted by the backup, as an unreadable
-  rc value is. `app.*` is never read into a backup.
+  rc value is. `app.*` is never read into a backup. The `app` keys are the
+  booleans `background`, `agentsPanel`, `tray` and `omarchyBar`, the object
+  `agentsPanelProviders` (`{"<catalog id>":bool}`) and the string `keybind`
+  (the canonical key); unknown ids and wrong types are dropped by the app,
+  and the format version stays 1.
+
+## Omarchy extras (task 015)
+
+Opt-in extras for `hearthwire-hyprland` on Omarchy (Hyprland with the Lua
+config). Each one changes only files Hearthwire owns, has a Remove, and is off
+until the user turns it on in the app's Settings → Omarchy page. The helper
+modules are `src/hearthwire/core/omarchysetup.py` (setup) and
+`src/hearthwire/core/agentspanel.py` (records and the bar file). Nothing here
+changes JSON v2, the snapshot, or any command's reply for the Plasma widget.
+
+### Options
+
+All of these use no network and no credentials, work in both front-end modes,
+and stand alone like the other helper modes (a mix with a snapshot option or
+another helper mode is an argparse usage error, exit 2).
+
+| Option | Meaning |
+| --- | --- |
+| `--omarchy-setup status` | Reports what is installed. Takes no item and no `--key`. |
+| `--omarchy-setup add --keybind --key KEY` | Installs the Hyprland key and window rules, or changes the key. `--key` is required here and allowed nowhere else. |
+| `--omarchy-setup add --autostart` | Installs Start at login. |
+| `--omarchy-setup add --bar` | Installs the bar module, or updates it when it is installed. |
+| `--omarchy-setup remove --keybind\|--autostart\|--bar` | Removes that one item. |
+| `--agents-panel clear [--keep-providers=LIST]` | Deletes Hearthwire's records in Omarchy's Agents panel folder, except the kept ones. `--keep-providers` needs `--agents-panel`; `LIST` is `none` or catalog ids (grammar below). Without it nothing is kept. |
+
+`add` and `remove` take exactly one of `--keybind`, `--autostart` and `--bar`.
+Any other combination is a usage error (exit 2, a message on stderr that never
+holds the key's value). The key's own value is checked by the setup (`bad-key`),
+not by argparse.
+
+### Environment variables
+
+Both are set by the app's process runner, in the child's environment only, and
+only for the usage run the app's `RefreshGate` builds:
+`-P [-s] -m hearthwire --json --providers=<ids>`. The app adds
+`HEARTHWIRE_AGENTS_PANEL` only while its `agentsPanel` flag is on, and
+`HEARTHWIRE_OMARCHY_BAR` only while its `omarchyBar` flag is on. Its exact
+child allow-list also gains exactly two names for the setup commands:
+`HYPRLAND_INSTANCE_SIGNATURE` (hyprctl finds the running Hyprland only
+through it) and `OMARCHY_PATH`.
+
+| Variable | Exact grammar |
+| --- | --- |
+| `HEARTHWIRE_AGENTS_PANEL` | `none`, or catalog ids joined by commas: `^(none\|ID(,ID)*)$` with ID one of `claude`, `codex`, `cursor`, `antigravity`, `copilot`, `devin`, `grok`, each at most once. It is the full list of providers switched on for the panel (the app never narrows it to the run). Any other value (empty, a duplicate, an unknown id, spaces, other case) is ignored. |
+| `HEARTHWIRE_OMARCHY_BAR` | Exactly `1`. Anything else is ignored. |
+
+The helper honours a variable only when all of these hold: the front end is
+`app`; the value matches its grammar; and the run is the default snapshot
+branch with `--providers`. Otherwise it is ignored without an error and
+without a file. The files are written after the one JSON reply was printed
+and flushed, so stdout, stderr and the exit status are byte-identical with
+the variables set or not. Any failure while writing is swallowed. Both names
+begin with `HEARTHWIRE_`, so no program the helper starts ever sees them.
+
+### Agents-panel records
+
+- Folder: `${XDG_STATE_HOME:-~/.local/state}/omarchy/agents/usage/` (the
+  environment value is used only when it is absolute). Omarchy makes it; the
+  helper never does. It is opened one folder at a time without following a
+  link, and every folder from `$HOME` (or from the absolute
+  `XDG_STATE_HOME`) down must be a real directory owned by the user and not
+  writable by group or others. Otherwise nothing is written.
+- File: `hearthwire-<id>.json`, 0600, at most 16 KiB. It is written
+  atomically: a temporary `.hearthwire-<id>.json.<16 hex>.tmp` made with
+  `O_CREAT|O_EXCL|O_NOFOLLOW`, fsync, rename over the old record, fsync of the
+  folder (Omarchy's panel rejects a half-written file). The names never
+  collide with Omarchy's own `<agent>.json`.
+- Retention. Let P be the list in `HEARTHWIRE_AGENTS_PANEL`, R the run's
+  `--providers` ids and S the provider ids in the snapshot:
+  - **P ∩ R ∩ S**: the record is written;
+  - **catalog ids not in P** (switched off for the panel) and **P ∩ R − S**
+    (asked for in this run, no data): our record is deleted;
+  - **P − R**: left as it is, so a refresh of a subset never removes the
+    other providers' records.
+  Omarchy's own `<agent>.json` and any foreign `hearthwire-*` name are never
+  touched. A provider whose record can't be built or written loses its old
+  record, and never stops the others.
+- Only tracked and installed providers are ever in the snapshot, so only they
+  can get a record. No second fetch is made.
+- `--agents-panel clear` deletes `hearthwire-<id>.json` for every catalog id
+  not in `--keep-providers`, plus our temporaries
+  (`.hearthwire-<id>.json.<16 hex>.tmp`). Reply `{"ok":true,"removed":N}`
+  (N counts records only; a missing folder is `removed:0`), or
+  `{"ok":false,"error":"unsafe-file"}` for a folder that fails the checks,
+  or `os-error`.
+- Fields, built one by one (never a copy of the provider's dict):
+
+| Key | Value |
+| --- | --- |
+| `schemaVersion` | `1` |
+| `id` | `hearthwire-<id>` |
+| `name` | `<display name> (Hearthwire)` |
+| `updatedAt` | write time, `YYYY-MM-DDTHH:MM:SSZ` (UTC) |
+| `ready` | true only for status `ok` |
+| `tierLabel` | the plan, or `""` |
+| `limits` | at most 16 entries, each exactly `{"label":S,"percent":F,"resetsAt":S}`. `percent` is the used fraction 0.0 to 1.0 (`used_percent / 100`, clamped, 4 decimals); `label` is the window caption, or `Limit`; `resetsAt` is `YYYY-MM-DDTHH:MM:SSZ` (UTC) or `""`. |
+| `limitsStale` | `false` |
+| `limitsFetchedAt` | the reading's `last_updated` as integer epoch milliseconds, `0` when unknown |
+| `retryAdvised` | true only for failure kind `transient` or `rate_limited` |
+| `usageStatusText` | fixed text: `""` for ok; `Waiting for auth` for unauthenticated; `Sign-in expired` for an authentication failure; otherwise `<Name> limits unavailable` |
+| `authHelpText` | one fixed English line |
+| `hasLocalStats`, `hasPromptStats` | always `false` (a missing key reads as true in Omarchy's panel) |
+
+  Omarchy's stats keys are left out on purpose (the panel defaults them).
+  `name`, `tierLabel` and every `label` must match
+  `^[A-Za-z0-9 %:.,()/+-]{1,64}$` (`tierLabel` may be empty); otherwise the
+  catalog display name, `""` and `Limit` are used. A record never holds
+  `error_message`, a token, an account or e-mail address, a raw response or
+  a billing amount.
+
+### Bar file
+
+- Path: `${XDG_STATE_HOME:-~/.local/state}/hearthwire/bar/usage.json`. The
+  folders are made 0700 (an existing `bar` folder is set to 0700) without
+  following a link; each must be the user's and have no group or other bits.
+  File 0600, atomic as above (temporary `.usage.json.<16 hex>.tmp`), at most
+  4 KiB (tooltip lines are dropped from the end until it fits).
+- Content, exactly these keys:
+  `{"format":"hearthwire-bar","version":1,"updatedAt":"<UTC YYYY-MM-DDTHH:MM:SSZ>","text":S,"tooltip":S,"class":C}`.
+  - `text`: the highest whole used percent over every limit of every
+    provider in the snapshot (0 to 100, half up) as `NN%`, or `""` with no
+    data. The bar is not tied to the panel switches.
+  - `class`: `critical` from 85, `warn` from 60, otherwise `normal`; `none`
+    with no data.
+  - `tooltip`: one line per provider, `<Name>: <label> NN%, <label> NN%`
+    (at most 8 labels) or `<Name>: <fixed status text>`; `Hearthwire: no
+    usage yet` with no provider.
+- Charset rule (the markup quirk, see privacy.md): every string is checked
+  against `^[A-Za-z0-9 %:.,()/+\n-]*$` before it is written. A name outside it
+  becomes the catalog id, a label becomes `limit`. No `<`, `>`, `&`, quote or
+  backslash ever reaches the file.
+- Removed by `--omarchy-setup remove --bar` (with its temporaries and the
+  `bar` folder when empty).
+
+### The key
+
+- Canonical form, the only accepted form (no normalization):
+  `^(SUPER\+)?(CTRL\+)?(ALT\+)?(SHIFT\+)?([A-Z]|[0-9]|F[1-9]|F1[0-2])$`, at
+  most 24 characters, at least one of SUPER, CTRL and ALT. Refused as
+  `bad-key`: lower case, another order, repeated modifiers, `SHIFT+U` alone,
+  `F13`, any other character, and `CTRL+ALT+F1` to `F12` (the console switch,
+  also with SUPER or SHIFT held). The vectors are in
+  `tests/fixtures/omarchy_keys.json`, used by the helper's tests and the
+  app's ctest, so both validate the same.
+- Default: `SUPER+CTRL+ALT+U`.
+- The Lua text is built from fixed token tables, joined as
+  `SUPER + CTRL + ALT + U`; no input byte is copied into a file.
+- Conflicts. Before writing, a key is `key-taken` when any of these matches:
+  - a bind in `hyprctl binds -j` with the same modifier mask (SHIFT 1, CTRL 4,
+    ALT 8, SUPER 64) and the same key name (any case);
+  - a line of `omarchy-menu-keybindings --print` (it also lists the Lua
+    binds that `hyprctl` shows with an empty key), read as
+    `MOD + … + KEY`, then a tab or two spaces, then the description. If the
+    tool is missing, fails, times out or prints non-UTF-8, it is ignored;
+  - SUPER with any digit (Omarchy's workspace keys);
+  - an entry of a fixed reserved table (empty on Omarchy 4.5).
+
+  The default key is exempt from the refusal: it installs and the clash is
+  reported. `status.keyConflict` is true when another bind has the installed
+  key, false when none does, null when there is no key of ours or hyprctl
+  can't tell. A key the user chose that clashes is refused with `key-taken`
+  before anything is written.
+
+### Reply
+
+`status`, and every successful `add` and `remove`, reply with one object:
+
+```json
+{"ok":true,"omarchy":true,"hyprland":"lua","keybind":true,"key":"SUPER+CTRL+ALT+U","keyConflict":false,"autostart":false,"bar":false,"barOutdated":false,"barOrphan":false,"collectors":["claude","codex"]}
+```
+
+- `omarchy`: `$OMARCHY_PATH` (when absolute, else `/usr/share/omarchy`) is a
+  real directory (not a link) owned by root or the user and not writable by
+  group or others.
+- `hyprland`: `lua` when `~/.config/hypr/hyprland.lua` exists, `conf` when
+  only `hyprland.conf` does, else `none` (`$XDG_CONFIG_HOME` is used when
+  absolute). `conf` and `none` make `add --keybind` reply `not-omarchy`.
+- `keybind` and `key`: the key is installed only when the state file names
+  it, our unedited module is there and the block is in `hyprland.lua` once.
+  `key` is `null` otherwise.
+- `bar`: `true` when our plugin files are there as recorded, `false` when
+  nothing of ours is, `null` when it can't tell (edited, partial, a cleanup
+  left to do, unreadable). `barOutdated`: the installed files differ from
+  the packaged ones (the Update button is `add --bar` again). `barOrphan`:
+  Omarchy's `shell.json` names `hearthwire.usage` while our plugin folder has
+  no manifest.
+- `collectors`: our catalog ids, in catalog order, for which Omarchy has its
+  own usage collector. Map: claude, codex, cursor, copilot, devin and grok to
+  the same name, antigravity to `agy`. Present means `omarchy-agent-usage-<name>`
+  is on `PATH`, or is a regular executable in `<OMARCHY_PATH>/bin` (`os.stat`
+  only: never opened and never run). On Omarchy 4.5 all seven were present; the app's panel switch for a provider starts off where its id is in `collectors`, on elsewhere.
+- An error is `{"ok":false,"error":CODE}` with exit status 0, except
+  `interrupted`.
+
+| Code | When |
+| --- | --- |
+| `not-omarchy` | Not Omarchy (the folder check above fails), `hyprland` is not `lua` for a keybind, or `~/.config/omarchy/plugins` is missing for the bar (we never make it). |
+| `unsafe-file` | A link, a file or folder of someone else, a folder others may write, a `hyprland.lua` over 1 MiB, a block or marker line the user edited or duplicated, a file of ours the user edited, an unknown file in our plugin folder, a packaged plugin file that is not root's. Nothing is changed. |
+| `bad-key` | The key is not in the canonical form. |
+| `key-taken` | See Conflicts. |
+| `config-error-restored` | After a change `hyprctl configerrors` printed a line it did not print before; the old bytes are back. |
+| `missing-tool` | `hyprctl`, or for the bar `omarchy`, `omarchy-plugin-catalog`, `omarchy-shell`, or the packaged plugin folder, is not found. |
+| `os-error` | Anything else (a tool failed or timed out, the plugin never showed in Omarchy's catalog, a write failed, the lock wasn't free in time). |
+| `interrupted` | SIGTERM, SIGHUP or SIGINT arrived. The unfinished step is undone first. Exit status 143. |
+
+### Setup files
+
+`<config>` is `$XDG_CONFIG_HOME` when absolute, else `~/.config`; `<state>`
+likewise with `XDG_STATE_HOME` and `~/.local/state`. Every file is opened
+below a descriptor of its folder without following links; every file of ours
+is 0600 and every folder we make 0700.
+
+| Item | File | Notes |
+| --- | --- | --- |
+| Keybind | `<config>/hypr/hearthwire.lua` | Ours (below). Made with `O_EXCL`; replaced atomically on a key change. |
+| Keybind | `<config>/hypr/hyprland.lua` | The user's. We append one block and cut it again: `\n-- >>> hearthwire (remove: hearthwire --omarchy-setup remove --keybind) >>>\nrequire("hypr.hearthwire")\n-- <<< hearthwire <<<\n`. The file's mode is kept. |
+| Keybind | `<config>/hypr/<name>.hearthwire-backup-<UTC YYYYmmddTHHMMSSZ>[.n]` | A copy made before any change of `hyprland.lua` or of our module (and of our module when the user edited it, before Remove deletes it). Our newest 3 of each name stay. |
+| Autostart | `<config>/autostart/hearthwire-hyprland.desktop` | Fixed bytes: `[Desktop Entry]`, `Type=Application`, `Name=Hearthwire`, `Exec=/usr/bin/hearthwire-hyprland --background`, `Icon=hearthwire`, `X-Hearthwire-Managed=true`. |
+| Bar | `<config>/omarchy/plugins/hearthwire-usage/` | Folder 0700 with `manifest.json`, `BarWidget.qml`, `BarLogic.js`, copied from `/usr/share/hearthwire-hyprland/omarchy-bar/hearthwire-usage/`. |
+| Bar | `<state>/hearthwire/bar/usage.json` | The bar file above. |
+| State | `<state>/hearthwire/omarchy-setup.json` | What we installed (below). |
+| State | `<state>/hearthwire/omarchy-setup.lock` | Empty; its `flock` serializes setup runs. |
+
+Our module, byte for byte (`K` is the joined key, for example
+`SUPER + CTRL + ALT + U`):
+
+```
+-- Managed by Hearthwire; `hearthwire --omarchy-setup remove --keybind` deletes it.
+hl.bind("K", hl.dsp.exec_cmd("/usr/bin/hearthwire-hyprland --toggle"), { description = "Hearthwire" })
+hl.window_rule({ name = "hearthwire-hyprland", match = { class = "hearthwire-hyprland" }, float = true, center = true })
+hl.window_rule({ name = "hearthwire-askpass", match = { class = "hearthwire-askpass" }, float = true, center = true })
+```
+
+How each item behaves:
+
+- **Keybind, add.** Checks (a regular, unlinked `hyprland.lua` of the user's
+  up to 1 MiB, our folder, no block or marker already there, the key), reads
+  the conflicts, takes the `configerrors` baseline (a multiset of the stripped
+  non-empty lines), reads whether Hyprland auto-reloads (`getoption`, before
+  any write), backs up `hyprland.lua`, writes our module, appends the block
+  through a temporary file and a rename, then reads `configerrors` three
+  times, one second apart. Any line not in the baseline puts the old bytes
+  back, removes our module, and replies `config-error-restored`. Then
+  `hyprctl binds -j` must show a bind described `Hearthwire` with the new
+  modifier mask and key (key name in any case); see "Loaded check" below. The
+  state file is written last; if that fails, the add is undone and the reply
+  is `os-error`.
+- **Reloads (task 015 F1).** A write of `hyprland.lua` or of our module makes
+  Hyprland reload by itself. `hyprctl reload` is sent (once after a change,
+  once after an undo or a remove) only when `hyprctl getoption
+  misc:disable_autoreload -j` says auto-reload is off: `{"option":
+  "misc:disable_autoreload", "bool": true, ...}` (Hyprland 0.56) or `"int": 1`
+  (older). Stock Omarchy replies `"bool": false`. It is read once per change,
+  before the first write, while Hyprland is idle (final review L1). An
+  unreadable reply (a failure, `no such option`, another shape) counts as
+  off, so the `configerrors` check never looks at a config that was not
+  loaded. Two
+  triggers of ours (a write of either file, a reload) are always at least 1 s
+  apart: Hyprland 0.56.2 can deadlock on two reloads in quick succession while
+  a config error is shown. (`hyprctl reload` exits 0 and prints `ok` even for
+  a broken module, so its result is not used.) The 1 s gap spaces the writes
+  within one helper run only: two runs back to back are not spaced, but in
+  practice each run spends more than 1 s on its checks before its first
+  write.
+- **Loaded check (task 015 final review M1).** With auto-reload on, no reload
+  of ours follows a write, so `configerrors` alone could pass on a module
+  Hyprland never loaded. After the `configerrors` looks, `hyprctl binds -j`
+  must show our bind (description `Hearthwire`) at the new key and none at
+  the old key (a change). If not, one `hyprctl reload` of ours (spaced like
+  every trigger; auto-reload then counts as off for the rest of the change,
+  so the undo reloads too), the three `configerrors` looks again (a new line
+  is `config-error-restored`), and `binds -j` again. Still not shown: the add
+  or change is undone and the reply is `os-error`. A remove checks the same
+  way that no bind of ours is left at the removed key (any key when the
+  module was edited); if one is still shown after our reload, the files stay
+  removed and the state entry cleared (the next reload of any kind drops the
+  bind), and the reply is `os-error`. A failing `binds -j` here is `os-error`
+  for an add or change (undone); for a remove it means there is no Hyprland
+  to ask (no session), and the remove replies ok as before.
+- **Undo bound (final review L2).** A keybind undo is at most three spaced
+  writes and one reload: 3 x 1 s of gaps, then `hyprctl reload` with a 1 s
+  limit (never cut short by the stop signal that started the undo), plus
+  0.3 s to stop a hung `hyprctl`: about 4.3 s. Every call and wait of the
+  check before it ends at once on a stop signal (our own reload looks for
+  the stop before its 1 s gap, final review N1), so from SIGTERM to exit is
+  at most about 5.3 s (a stop right after the first write still waits the
+  1 s gap before the second one), inside the app's 6 s grace. A `hyprctl
+  reload` cut at 1 s may leave Hyprland on the rejected config until its next
+  reload; the files are already back.
+- **Keybind, change** (the item is installed with another key): the block
+  stays, our module is backed up and replaced atomically; the same
+  `configerrors` check; any problem puts the old module back. The same key is
+  a no-op. A module that is not the one the state file records is
+  `unsafe-file`. A kill between our writes and the state file leaves our exact
+  module and block; the next add adopts them when they match byte for byte.
+- **Keybind, remove.** The block must occur exactly once (a marker line
+  without the whole block, or a second block, is `unsafe-file`). It backs up
+  `hyprland.lua`, cuts the block, deletes our module (first copying it to a
+  backup when the user edited it; a `hearthwire.lua` that is neither ours nor
+  starts with our header line stays and is `unsafe-file`) 1 s after the
+  block, reloads when auto-reload is off, clears the state entry, then runs
+  the loaded check (no bind of ours left). A stop signal during that check
+  replies `interrupted`, but the remove stays done and recorded. Add then
+  Remove leaves `hyprland.lua` byte-identical, also without a final newline.
+- **Autostart.** Add writes the file (the autostart folder is made when
+  missing). Remove deletes it only when its hash is the one the state file
+  recorded, else `unsafe-file`. Needs neither Omarchy nor hyprctl.
+- **Bar, add (new).** The packaged files must be a real folder and regular
+  files owned by root or the user that nobody else can write, each at most
+  64 KiB, with manifest `id` `hearthwire.usage`. The three tools `omarchy`,
+  `omarchy-plugin-catalog` and `omarchy-shell` must all be on `PATH`. Then:
+  copy the files (`BarWidget.qml`, `BarLogic.js`, `manifest.json` last, each
+  atomically); poll the catalog (`omarchy-plugin-catalog`, no arguments) for
+  the id for up to 10 s, then run `omarchy-shell shell rescanPlugins` once and
+  poll for up to 10 s more; run `omarchy plugin enable hearthwire.usage`
+  (tried again for up to 10 s while the shell catches up); write the state
+  entry. Any failure, or a stop signal, undoes it: `omarchy plugin disable`
+  first when an enable was tried, then the files, then the folder. If that
+  disable fails, every file is kept (the id may be in `shell.json`) and a
+  cleanup entry is recorded.
+- **Bar, add (installed) = update.** The files are replaced in place; no
+  catalog, no disable and no enable. A folder holding exactly the packaged
+  files but no state entry is adopted. A cleanup entry is not "installed": the
+  full path runs again.
+- **Bar, remove.** The files must be the packaged ones or the ones the state
+  file records, else `unsafe-file` and nothing runs. Then
+  `omarchy plugin disable hearthwire.usage` FIRST (a failure leaves every
+  file in place), the cleanup entry is recorded, the files and the folder go
+  (`manifest.json` first), then the bar file and its folder, then the state
+  entry is cleared. Deleting the folder before the disable would leave an
+  orphan id in `shell.json` that `omarchy plugin disable` can't remove.
+  With nothing installed no tool runs and only the bar file is removed.
+- **shell.json is never written by the helper.** Only Omarchy's own
+  `omarchy plugin enable` and `disable` change it, and Omarchy's disable puts
+  the file back as it was. The helper only reads it, for `barOrphan`.
+
+### State file
+
+`<state>/hearthwire/omarchy-setup.json`, 0600, written atomically, at most
+16 KiB, depth at most 4, read with the same checks. It holds what we
+installed, so Remove compares against those hashes and a package upgrade that
+changes our template never blocks it. Anything that is not exactly this shape
+reads as "nothing installed".
+
+```json
+{"format":"hearthwire-omarchy-setup","version":1,
+ "keybind":{"key":"SUPER+CTRL+ALT+U","sha256":"<64 hex>"},
+ "autostart":{"sha256":"<64 hex>"},
+ "bar":{"pluginId":"hearthwire.usage","files":{"manifest.json":"<64 hex>","BarWidget.qml":"<64 hex>","BarLogic.js":"<64 hex>"}}}
+```
+
+Each of the three entries is `null` when not installed. `bar` has a second
+exact shape, the cleanup entry, for files we wrote that may still be on disk
+after a failed step:
+
+```json
+{"pluginId":"hearthwire.usage","files":{"BarLogic.js":"<64 hex>"},"enabled":false,"pending":"cleanup"}
+```
+
+`files` holds the hashes of some of the three names; `enabled` is `false`
+(disabled, the files are left to delete) or `null` (can't tell; the undo's
+disable failed); `pending` is exactly `"cleanup"`. It is written after a
+successful disable in Remove, before any delete (it becomes `null` when every
+delete worked), and when an Add's undo could not disable. While it is there
+`status` says `bar:null`, `barOutdated:false`. Add then installs again (files,
+catalog, enable, a normal entry); Remove disables (harmless when it isn't
+enabled), deletes, and clears it. Because it keeps the hashes, those bytes stay
+known as ours after a package upgrade.
+
+### Programs the helper starts for setup
+
+From an absolute path found with `shutil.which` on `PATH` only; never from
+below `$OMARCHY_PATH` (a test plants one there and checks it never runs). Each
+runs with an argv list of fixed words from a per-tool allow-list, no shell,
+stdin and stderr on `/dev/null`, its own process group, no `HEARTHWIRE_*`
+variable, and output that is capped and never echoed. The `omarchy` tools
+also get exactly the resolved `OMARCHY_PATH` added.
+
+| Program | Argv | Timeout | Output cap |
+| --- | --- | --- | --- |
+| `hyprctl` | `binds -j`, `reload`, `configerrors`, `getoption misc:disable_autoreload -j` | 5 s | 1 MiB for `binds -j`, else 64 KiB |
+| `omarchy-menu-keybindings` | `--print` | 15 s | 256 KiB |
+| `omarchy` | `plugin enable hearthwire.usage`, `plugin disable hearthwire.usage` | 15 s (4 s in an undo) | 64 KiB |
+| `omarchy-plugin-catalog` | no arguments | 15 s | 1 MiB |
+| `omarchy-shell` | `shell rescanPlugins` | 15 s | 64 KiB |
+
+A child that overruns its time or cap, or exits non-zero, is `os-error`.
+
+### Time bounds
+
+Every `--omarchy-setup` run has **one deadline**, counted from its start
+(task 015 round 3). The setup lock wait (at most 20 s), every tool call
+(the smaller of its own timeout in the table above and what is left) and
+every wait (the `configerrors` looks, the bar add's catalog polls) share
+it, and so does the status the run replies with after a change. Only an
+undo keeps its own short limits after the deadline: the keybind undo's
+`hyprctl reload` (1 s) and the bar undo's `omarchy plugin disable` (4 s).
+
+- **Deadline passes before a change**: `os-error`, nothing changed. A keybind
+  add, change or remove also starts writing only with at least 8 s left (our
+  writes, the three looks and the `binds -j` look take about 5 s with tools
+  that answer at once); less is `os-error` with nothing changed.
+- **Deadline passes in the middle of a change**: the same undo as on a stop
+  signal (keybind: old bytes back, the undo's own reload; bar add: disable if
+  an enable was tried, our files and new folder out) and the reply is
+  `os-error` (no new code). A keybind remove has nothing to undo: its check
+  cut short counts as "no Hyprland to ask", the files stay removed and the
+  reply is the status, as for a `hyprctl` that does not answer.
+- **Deadline passes in the status after a change** (or in `status` itself):
+  the reply keeps its shape. Only `keyConflict` comes from tools (`binds -j`
+  and the menu); when the deadline has passed by the end of those calls (the
+  menu may not have answered), it is `null` (can't tell). Every other field is
+  read from files.
+- `--agents-panel clear` runs no tool and waits for nothing: no deadline.
+
+Worst cases (deadline, plus at most one 1 s write gap already started or
+0.3 s to stop a cut call, plus the undo; plus the helper's start-up, well
+under 1 s) against the app's limits (`OmarchySetup.js` `timeoutMs`, unchanged):
+
+| Call | Deadline | Worst case | App limit |
+| --- | --- | --- | --- |
+| keybind add or change | 53 s | 53 + 1 gap + undo 4.3 (3 x 1 s gaps, 1 s reload, 0.3 s stop) = about 58.3 s | 65 s |
+| keybind remove | 53 s | 53 + 1 gap + 0.3 stop = about 54.3 s (no undo) | 65 s |
+| autostart add or remove | 53 s | 53 (lock wait) + file work | 65 s |
+| `add --bar` | 64 s | 64 + 0.3 stop + undo 4.3 (4 s disable, 0.3 s stop) = about 68.6 s | 75 s |
+| `remove --bar` | 54 s | 54 + 0.3 stop + file work = about 54.3 s | 60 s |
+| `status` | 14 s | 14 + 0.3 stop = about 14.3 s | 20 s |
+| `--agents-panel clear` | none | file work only | 20 s |
+
+Each stays at least about 5.7 s under the app's limit, so the helper always
+replies itself (the app's SIGTERM at its limit is no longer part of any
+normal path; it stays the backstop, with the 6 s grace and the stop-signal
+undo above). The slowest case per call is what fills the deadline: for a
+keybind add with every tool slow but answering inside its limit (lock 20 +
+`binds -j` 5 + menu 15 + baseline 5 + `getoption` 5 = 50 s) less than 8 s is
+left, so it ends `os-error` with nothing changed; with the lock free, the
+deadline ends the check and the change is undone. A successful bar add or
+remove with an installed keybind and a slow menu replies with `keyConflict`
+`null`.
+
+- Bar add/remove details: the add's catalog polls and enable retries
+  (`BAR_WAIT`, 10 s each) end at the deadline too. A stop signal ends every
+  wait of the add at once and its undo takes at most about 4.6 s; the app
+  gives setup calls a SIGTERM grace of at least 6 s before SIGKILL. What a
+  SIGKILL leaves (the exact files, perhaps enabled, no state entry) is
+  adopted by the next add and cleaned by Remove. A failed `remove --bar`
+  makes the app re-read the status, and its `omarchyBar` flag is set from it.
+  Remove disables first (a bar file that can't be deleted is `os-error`).
+
+### hearthwire-askpass text box
+
+`hearthwire-askpass --title TITLE --textinputbox LABEL` is the app's text box
+for the prompt library (`--prompts add|replace`, app mode), in that order and
+with the same TITLE and LABEL rules as the passphrase modes; `kdialog`'s
+optional initial text is not accepted. It shows an empty multi-line
+plain-text area with OK and Cancel; OK is off while the text is blank. Return
+is a new line; OK or Ctrl+Return sends. `\r\n` becomes `\n`; the text must be
+1 to 32000 code points with no NUL and no control character except LF and TAB
+(refused in the window, which stays open). Paste in and copy out work (it
+holds a prompt, not a secret). OK writes the UTF-8 bytes and one LF to the
+answer channel and exits 0; cancel, Escape, closing the window or a signal
+write nothing and exit 1; errors exit 2. All the passphrase modes' hardening
+is the same.
+
+The helper's `--prompts add|replace` in app mode runs it at exactly
+`/usr/lib/hearthwire-hyprland/hearthwire-askpass`, only while
+`frontend.askpass_path()` trusts it (same checks as for the vault); otherwise
+the reply is `missing-tool`. kdialog is never used in app mode and the askpass
+never runs in Plasma mode. The helper keeps its own rule for the answer: NUL
+and invalid UTF-8 are refused (`not-text`), one trailing LF is dropped, a
+blank answer is `cancelled`, and the caps are 32000 characters for a prompt and
+8000 for a persona (`too-long`); the window itself allows 32000 for both.
 
 ## Upgrading from Hearthside
 

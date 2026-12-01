@@ -1,0 +1,3 @@
+require("hypr.hearthwire"): error loading module 'hypr.hearthwire' from file '/home/user/.config/hypr/hearthwire.lua':
+/home/user/.config/hypr/hearthwire.lua:2: syntax error near 'is'
+

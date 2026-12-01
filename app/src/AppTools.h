@@ -4,6 +4,11 @@
 // in a fixture build (CMake HW_FIXTURES=ON; never a release) the helpers
 // the fixture checks and screenshots use (SpikeChecks.qml). In a release
 // build `fixtures` is false and those helpers do nothing.
+// Task 015 B3: the app's own settings (settings.json "app", ConfigStore.h)
+// for the Omarchy page and the window: appFlag/setAppFlag (background,
+// agentsPanel, tray, omarchyBar only), the Agents-panel providers, the
+// keybind; each write is checked, saved at once and emits appFlagsChanged.
+// startHidden (--background) and hidesOnClose() for AppWindow.qml.
 #pragma once
 
 #include <QList>
@@ -15,6 +20,7 @@
 
 #include "PlasmoidHost.h"
 #include "SingleInstance.h"
+class ConfigStore;
 class QQmlEngine;
 class QJSEngine;
 
@@ -28,6 +34,8 @@ class AppTools : public QObject
     Q_PROPERTY(SingleInstance *instance READ instance CONSTANT)
     // The About page's values, fixed at build time (AboutInfo.h).
     Q_PROPERTY(QVariantMap about READ about CONSTANT)
+    // Task 015: started with --background as the one reachable copy (main.cpp).
+    Q_PROPERTY(bool startHidden READ startHidden CONSTANT)
 
 public:
     AppTools(PlasmoidHost *host, SingleInstance *instance, QObject *parent = nullptr);
@@ -106,6 +114,25 @@ public:
     // clipboard; false for any other key. Nothing is opened or started.
     Q_INVOKABLE bool copyAbout(const QString &key) const;
 
+    // --- Task 015 B3: the app settings (ConfigStore's "app" object, through
+    // the host's configuration). Without a store: false / empty / default.
+    Q_INVOKABLE bool appFlag(const QString &name) const;
+    Q_INVOKABLE bool setAppFlag(const QString &name, bool value);
+    Q_INVOKABLE QVariantMap agentsPanelProviders() const;
+    Q_INVOKABLE bool setAgentsPanelProvider(const QString &id, bool on);
+    Q_INVOKABLE QString keybind() const;
+    Q_INVOKABLE bool setKeybind(const QString &key);
+
+    // --background: hidden at start only when this copy claimed the
+    // single-instance name (a later launch can show it); else shown.
+    static bool startsHidden(bool backgroundOption, SingleInstance::Claim claim);
+    bool startHidden() const { return m_startHidden; }
+    void setStartHidden(bool hidden) { m_startHidden = hidden; }
+    // Closing the window hides it (the app keeps running) only with
+    // "Keep running in the background" on and the name owned; else it quits.
+    static bool closeHides(bool background, bool available);
+    Q_INVOKABLE bool hidesOnClose() const;
+
     // Fixture builds only (set by main.cpp's fixture options).
     QString shotsDir;
     bool checks = false;
@@ -120,6 +147,8 @@ public:
     // The file's permission bits (0600 expected) and a value as stored.
     Q_INVOKABLE int fileMode() const;
     Q_INVOKABLE QVariant storedValue(const QString &key) const;
+    // A value of the stored "app" object (task 015).
+    Q_INVOKABLE QVariant storedAppValue(const QString &key) const;
     Q_INVOKABLE void finish(int code) const;
     // UrlGuard refusals so far (-1 in a release build).
     Q_INVOKABLE int guardRefusals() const;
@@ -143,7 +172,12 @@ public:
     static int s_warnings;
     static int s_qmlWarnings;
 
+Q_SIGNALS:
+    void appFlagsChanged();
+
 private:
+    ConfigStore *store() const;
+
     PlasmoidHost *m_host = nullptr;
     SingleInstance *m_instance = nullptr;
     bool m_holdQuit = false;
@@ -151,4 +185,5 @@ private:
     int m_presents = 0;
     // present() is running (a nested call is ignored, see present()).
     bool m_presenting = false;
+    bool m_startHidden = false;
 };

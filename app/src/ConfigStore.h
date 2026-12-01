@@ -12,7 +12,17 @@
 //   $XDG_CONFIG_HOME (absolute, else ~/.config)/hearthwire-hyprland/settings.json
 //   {"format":"hearthwire-app-settings","version":1,
 //    "settings":{"<main.xml key>": <Bool|Int|String>, ...},
-//    "app":{"background":false,"agentsPanel":false,"tray":false}}
+//    "app":{"background":false,"agentsPanel":false,"tray":false,"omarchyBar":false,
+//           "agentsPanelProviders":{"<catalog id>":<Bool>, ...},
+//           "keybind":"<canonical key>"}}
+// Task 015 B3: the "app" object holds the app's own settings, never main.xml
+// keys and never in a backup: the four booleans (appFlag()),
+// agentsPanelProviders (unknown ids and values that are not booleans are
+// dropped one by one; missing ids read as off) and keybind (only a value of
+// OmarchyGrammar.h's grammar; written only once set, absent reads as
+// SUPER+CTRL+ALT+U). Every setter checks its input, saves at once and emits
+// appFlagsChanged(); a refused value changes nothing. The format version
+// stays 1: older builds ignore the new keys.
 // Writing: the folder is created 0700 (and set to exactly 0700 whatever the
 // umask), opened without following a link, must be ours and have no
 // permission bit beyond 0700 (an existing folder is never loosened or
@@ -70,8 +80,21 @@ public:
     Status status() const { return m_status; }
     // Values of the wrong type found by open().
     int dropped() const { return m_dropped; }
-    // The "app" object's flags (not main.xml keys; never in a backup).
+    // The "app" object's flags (not main.xml keys; never in a backup):
+    // background, agentsPanel, tray, omarchyBar.
+    static const QStringList &appFlagNames();
     bool appFlag(const QString &name) const { return m_app.value(name, false).toBool(); }
+    // Task 015 B3. Each returns false for a refused value (nothing changes)
+    // or when the file could not be saved (the value is kept in memory).
+    bool setAppFlag(const QString &name, bool value);
+    // {<catalog id>: bool} as stored (only explicit entries).
+    QVariantMap agentsPanelProviders() const;
+    // The ids switched on, in catalog order.
+    QStringList agentsPanelOn() const;
+    bool setAgentsPanelProvider(const QString &id, bool on);
+    // The stored key, or the default SUPER+CTRL+ALT+U.
+    QString keybind() const;
+    bool setKeybind(const QString &key);
 
     // Each key's "<key>Default" entry, then the key, in main.xml order.
     Q_INVOKABLE QStringList keys() const;
@@ -86,6 +109,8 @@ public:
 
 Q_SIGNALS:
     void reemitted();
+    // An "app" value changed (setAppFlag, setAgentsPanelProvider, setKeybind).
+    void appFlagsChanged();
 
 protected:
     QVariant updateValue(const QString &key, const QVariant &input) override;
@@ -101,6 +126,8 @@ private:
     QHash<QString, QString> m_types;
     QHash<QString, QVariant> m_defaults;
     QVariantHash m_app;
+    QHash<QString, bool> m_providers;
+    QString m_keybind;
     QString m_file;
     Status m_status = Status::Missing;
     bool m_writable = false;
