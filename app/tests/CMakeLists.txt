@@ -87,11 +87,35 @@ if(HW_FIXTURES)
     target_compile_definitions(tst_secondlaunch PRIVATE HW_APP_FIXTURES)
 endif()
 
+# SignalQuit (task 016, ledger row 30): in this process (raise, the pipe,
+# the dispositions, R-B1: a Qt WebEngine context keeps the handlers) and the
+# real binary's SIGTERM/SIGINT exits (fixture builds only: a release first
+# copy would start the helper; the rows skip there).
+hw_bus_test(tst_signalquit Qt6::Gui Qt6::Qml Qt6::Quick Qt6::WebEngineQuick)
+target_sources(tst_signalquit PRIVATE ${hw_src}/SignalQuit.h ${hw_src}/SignalQuit.cpp)
+add_dependencies(tst_signalquit hearthwire-hyprland)
+target_compile_definitions(tst_signalquit PRIVATE HW_APP_BINARY="$<TARGET_FILE:hearthwire-hyprland>")
+if(HW_FIXTURES)
+    target_compile_definitions(tst_signalquit PRIVATE HW_APP_FIXTURES)
+endif()
+
+# Tray (task 016 C+D): the host check against a fake StatusNotifierWatcher
+# on the private bus (present, absent, a new owner), the flag rule, the menu,
+# the tooltip's sanitiser, the level dot and the activation token, through
+# a fake platform icon (offscreen has no D-Bus tray: its registration with
+# a real watcher is a VM row).
+hw_bus_test(tst_tray Qt6::Widgets Qt6::Qml)
+target_sources(tst_tray PRIVATE ${hw_src}/Tray.h ${hw_src}/Tray.cpp)
+
+# Task 016 item 9: the bundled icons draw for every name when the theme has
+# none, a theme icon wins, and only lacking names use the bundle.
+hw_test(tst_iconsupport hwcompat_Kirigamiplugin Qt6::Quick Qt6::QuickControls2)
+
 # AppTools (R4 P2b/P2c): present()'s steps and token order, About's values
 # against plasmoid/metadata.json and the .desktop file. No bus.
-hw_test(tst_apptools hwcompat_Plasmoidplugin hwcompat_Plasma5Support Qt6::Quick Qt6::QuickControls2 Qt6::DBus)
+hw_test(tst_apptools hwcompat_Plasmoidplugin hwcompat_Plasma5Support Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Widgets)
 target_sources(tst_apptools PRIVATE ${hw_src}/AppTools.h ${hw_src}/AppTools.cpp
-    ${hw_src}/SingleInstance.h ${hw_src}/SingleInstance.cpp)
+    ${hw_src}/SingleInstance.h ${hw_src}/SingleInstance.cpp ${hw_src}/Tray.h ${hw_src}/Tray.cpp)
 target_include_directories(tst_apptools PRIVATE ${HW_GENERATED})
 target_compile_definitions(tst_apptools PRIVATE
     HW_METADATA="${HW_PLASMOID}/metadata.json"
@@ -258,6 +282,16 @@ add_test(NAME app_wording COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SO
 set_tests_properties(app_wording PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
 add_test(NAME app_wording_selftest COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_wording.py --self-test)
 set_tests_properties(app_wording_selftest PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
+
+# Task 016 item 9: every icon name the app's QML and the synced plasmoid use
+# has a bundled SVG (app/icons, assets/) or an allow-list entry; plus the
+# check's own rows.
+add_test(NAME app_icons COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_icons.py
+    --icons ${CMAKE_CURRENT_SOURCE_DIR}/../icons --icons ${CMAKE_CURRENT_SOURCE_DIR}/../../assets
+    --source ${CMAKE_CURRENT_SOURCE_DIR}/../qml --source ${HW_SYNCED})
+set_tests_properties(app_icons PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
+add_test(NAME app_icons_selftest COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_icons.py --self-test)
+set_tests_properties(app_icons_selftest PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
 
 # The synced trees themselves, checked independently of the sync tools.
 add_test(NAME synced_tree_has_no_kde

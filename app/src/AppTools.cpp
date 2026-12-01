@@ -7,6 +7,7 @@
 #include "ProcessRunner.h"
 #include "UrlGuard.h"
 
+#include <QAction>
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -15,6 +16,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
+#include <QMenu>
+#include <QMetaMethod>
 #include <QQmlEngine>
 #include <QQuickWindow>
 #include <QScopedValueRollback>
@@ -36,6 +39,15 @@ AppTools::AppTools(PlasmoidHost *host, SingleInstance *instance, QObject *parent
 {
     if (ConfigStore *config = store())
         connect(config, &ConfigStore::appFlagsChanged, this, &AppTools::appFlagsChanged);
+}
+
+void AppTools::setTray(Tray *tray)
+{
+    if (m_tray)
+        disconnect(m_tray, nullptr, this, nullptr);
+    m_tray = tray;
+    if (m_tray)
+        connect(m_tray, &Tray::quitRequested, this, &AppTools::requestQuit);
 }
 
 ConfigStore *AppTools::store() const
@@ -166,7 +178,22 @@ void AppTools::quit()
         ++m_quitRequests;
         return;
     }
-    QCoreApplication::quit();
+    // exit(), not quit(): QGuiApplication's quit() asks every shown window
+    // to close and is cancelled if one refuses, and AppWindow's onClosing
+    // refuses with the background on (review-1 HIGH-1). The windows go
+    // with the engine in main.cpp.
+    QCoreApplication::exit(0);
+}
+
+void AppTools::requestQuit()
+{
+    if (isSignalConnected(QMetaMethod::fromSignal(&AppTools::quitRequested))) {
+        Q_EMIT quitRequested();
+        return;
+    }
+    // Queued: also right if this runs before the event loop does.
+    QMetaObject::invokeMethod(
+        QCoreApplication::instance(), [] { QCoreApplication::exit(0); }, Qt::QueuedConnection);
 }
 
 QVariantMap AppTools::about()
@@ -199,6 +226,11 @@ bool AppTools::copyAbout(const QString &key) const
 AppTools *AppTools::create(QQmlEngine *, QJSEngine *)
 {
     QQmlEngine::setObjectOwnership(s_tools, QQmlEngine::CppOwnership);
+    return s_tools;
+}
+
+AppTools *AppTools::current()
+{
     return s_tools;
 }
 
@@ -355,4 +387,51 @@ bool AppTools::sendKey(QObject *window, int key) const
     QCoreApplication::sendEvent(quick, &press);
     QCoreApplication::sendEvent(quick, &release);
     return true;
+}
+
+void AppTools::simulateTrayHost(bool present)
+{
+#ifdef HW_FIXTURES
+    if (m_tray)
+        m_tray->simulateHost(present);
+#else
+    Q_UNUSED(present)
+#endif
+}
+
+QVariantMap AppTools::trayState() const
+{
+    if (!fixtures() || !m_tray)
+        return QVariantMap();
+    QStringList labels;
+    const QList<QAction *> actions = m_tray->menu()->actions();
+    for (const QAction *action : actions) {
+        if (!action->isSeparator())
+            labels.append(action->text());
+    }
+    return QVariantMap{
+        {QStringLiteral("shown"), m_tray->shown()},
+        {QStringLiteral("hostPresent"), m_tray->hostPresent()},
+        {QStringLiteral("level"), m_tray->level()},
+        {QStringLiteral("text"), m_tray->toolTip()},
+        {QStringLiteral("menu"), labels},
+    };
+}
+
+bool AppTools::simulateTrayAction(const QString &name)
+{
+    if (!fixtures() || !m_tray)
+        return false;
+    if (name == QLatin1String("activate")) {
+        m_tray->activate(QSystemTrayIcon::Trigger);
+        return true;
+    }
+    const QList<QAction *> actions = m_tray->menu()->actions();
+    for (QAction *action : actions) {
+        if (!action->isSeparator() && action->objectName() == name) {
+            action->trigger();
+            return true;
+        }
+    }
+    return false;
 }

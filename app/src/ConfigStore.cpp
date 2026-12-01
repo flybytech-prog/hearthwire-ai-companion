@@ -289,6 +289,9 @@ bool ConfigStore::open(const QString &path)
         else if (!value.isUndefined())
             ++m_dropped;
     }
+    // Task 016: no tray without the background (a hand-edited file too).
+    if (!appFlag(QStringLiteral("background")))
+        m_app.insert(QStringLiteral("tray"), false);
     // Task 015: catalog ids with a boolean each; anything else is dropped.
     const QJsonValue providers = flags.value(ProvidersKey);
     if (providers.isObject()) {
@@ -320,7 +323,13 @@ bool ConfigStore::setAppFlag(const QString &name, bool value)
 {
     if (!AppFlags.contains(name))
         return false;
+    // Task 016: the tray icon needs the background; refused, nothing changes.
+    if (name == QLatin1String("tray") && value && !appFlag(QStringLiteral("background")))
+        return false;
     m_app.insert(name, value);
+    // Turning the background off turns the tray off with it.
+    if (name == QLatin1String("background") && !value)
+        m_app.insert(QStringLiteral("tray"), false);
     const bool saved = save();
     Q_EMIT appFlagsChanged();
     return saved;

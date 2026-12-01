@@ -16,10 +16,8 @@
 //   then every <, > and & is dropped, for every daemon (review-7-security
 //   INFO-1): no daemon gets markup, not even one that re-parses escaped
 //   text as quickshell does. The title is sent as it is (plain text by the
-//   spec, and not escaped by main.qml). GetCapabilities is still asked on
-//   the first send and, after a failed call, again on the next send: at
-//   most MaxCapabilityAttempts calls in all, never two at a time (task 012
-//   R4 P2d); its answer no longer changes the body.
+//   spec, and not escaped by main.qml). GetCapabilities is never asked
+//   (task 016, ledger row 39): its answer could change nothing.
 // - Logging: never a title, body, event id or reply. The first failure
 //   logs one fixed line, "notifications are not available"; then nothing.
 //
@@ -58,7 +56,6 @@ public:
     static constexpr const char *AppIcon = "hearthwire";
     static constexpr const char *DesktopEntry = "hearthwire-hyprland";
     static constexpr int CallTimeoutMs = 10000;
-    static constexpr int MaxCapabilityAttempts = 3;
 
     // Bus mode talks on `connection` (the session bus in the app).
     Notifier(Mode mode, const QDBusConnection &connection, QObject *parent = nullptr);
@@ -72,11 +69,6 @@ public:
     int count() const { return m_count; }
     // Record mode: {eventId, title, text, urgency} of the last send.
     QVariantMap lastCall() const { return m_last; }
-    bool capabilitiesKnown() const { return m_capabilitiesKnown; }
-    // GetCapabilities calls made so far, and whether one is waiting.
-    int capabilityAttempts() const { return m_capabilityAttempts; }
-    bool capabilitiesPending() const { return m_capabilitiesPending; }
-    bool bodyMarkup() const { return m_bodyMarkup; }
 
     // urgency: KNotification's (Notification.qml's enum).
     Q_INVOKABLE void send(const QString &eventId, const QString &title, const QString &text, int urgency);
@@ -92,16 +84,11 @@ Q_SIGNALS:
     void sentChanged();
 
 private:
-    void askCapabilities();
     void failed();
 
     Mode m_mode;
     QDBusConnection m_connection;
     int m_count = 0;
     QVariantMap m_last;
-    int m_capabilityAttempts = 0;
-    bool m_capabilitiesPending = false;
-    bool m_capabilitiesKnown = false;
-    bool m_bodyMarkup = false;
     bool m_failed = false;
 };

@@ -6,6 +6,7 @@ import Hearthwire.Compat.Kirigami as Kirigami
 import Hearthwire.Compat.Plasmoid
 import Hearthwire.App
 import "qrc:/qt/qml/Hearthwire/Plasmoid/SettingsLogic.js" as SettingsLogic
+import "TrayLogic.js" as TrayLogic
 
 // The app window: the plasmoid's main.qml (unchanged, from the synced
 // Hearthwire.Plasmoid module) lives here without a panel, and its
@@ -28,6 +29,15 @@ import "qrc:/qt/qml/Hearthwire/Plasmoid/SettingsLogic.js" as SettingsLogic
 //   does: the app keeps running and a launch, --toggle or --tab brings it
 //   back. Settings stays as it is. --background (the login start) starts
 //   hidden when this copy owns the name (App.startHidden).
+// - Task 016: SIGTERM and SIGINT (App.quitRequested) take the same quit
+//   path as closing the window does when it quits (quitApp()).
+// - Task 016: the tray icon (App.tray, opt-in, only with the background on).
+//   Its Show/Hide goes by visibility alone: a shown window hides (the
+//   Minimize path), a hidden one comes up (bringUp(), presented once with
+//   the token Qt's tray got from the host). Refresh = main.qml's refresh(),
+//   Settings opens the dialog, Quit is App.quitRequested -> quitApp().
+//   Its level dot and tooltip come from main.qml's tooltipSections
+//   (TrayLogic.js); the menu label follows the window.
 // - A compositor's own minimize needs nothing here.
 // - Focus loss never hides the window (main.qml's hideOnWindowDeactivate
 //   is a panel popup's and is ignored).
@@ -68,6 +78,7 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        window.pushTray()
         var component = Qt.createComponent("qrc:/qt/qml/Hearthwire/Plasmoid/main.qml")
         if (component.status !== Component.Ready) {
             console.warn("main.qml:", component.errorString())
@@ -86,11 +97,78 @@ ApplicationWindow {
             window.width = preferredWidth
         if (preferredHeight > 0)
             window.height = preferredHeight
+        if (App.tray)
+            App.tray.setWindowShown(window.visible)
+        window.pushTray()
+        window.pushTrayColors()
     }
 
     onVisibleChanged: {
         if (window.plasmoidItem)
             window.plasmoidItem.expanded = window.visible
+        if (App.tray)
+            App.tray.setWindowShown(window.visible)
+    }
+
+    // ---- the tray icon (task 016) ----------------------------------------
+    // main.qml's state the icon reads (untyped: main.qml is made at run time).
+    readonly property var traySections: window.plasmoidItem ? window.plasmoidItem.tooltipSections : []
+    readonly property bool trayHasData: window.plasmoidItem ? window.plasmoidItem.hasData === true : false
+    readonly property bool trayHasError: window.plasmoidItem ? window.plasmoidItem.lastError !== "" : false
+    readonly property bool trayUsageOn: window.plasmoidItem
+        ? window.plasmoidItem.usageShown === true && window.plasmoidItem.tooltipShowsUsage === true : false
+    readonly property string trayLevel: TrayLogic.trayLevel(window.traySections, window.trayHasData,
+                                                            window.trayHasError, window.trayUsageOn)
+    readonly property string trayText: TrayLogic.trayText(window.traySections, window.trayHasData,
+                                                          window.trayHasError, window.trayUsageOn)
+    readonly property color trayWarningColor: window.plasmoidItem ? window.plasmoidItem.warnUsageColor : "transparent"
+    readonly property color trayCriticalColor: window.plasmoidItem ? window.plasmoidItem.criticalUsageColor : "transparent"
+    onTrayLevelChanged: window.pushTray()
+    onTrayTextChanged: window.pushTray()
+    onTrayWarningColorChanged: window.pushTrayColors()
+    onTrayCriticalColorChanged: window.pushTrayColors()
+    // The symbol's colour: the theme's text colour (the Omarchy theme's
+    // foreground through ThemeWatcher), followed live, so it reads on the bar.
+    readonly property color trayForegroundColor: Kirigami.Theme.textColor
+    onTrayForegroundColorChanged: window.pushTrayColors()
+
+    function pushTray() {
+        if (App.tray)
+            App.tray.setUsage(window.trayLevel, window.trayText)
+    }
+
+    function pushTrayColors() {
+        if (App.tray && window.plasmoidItem)
+            App.tray.setColors(window.trayWarningColor, window.trayCriticalColor, window.trayForegroundColor)
+    }
+
+    // Tray Show/Hide: by visibility alone.
+    function trayShowHide() {
+        var root = window.plasmoidItem
+        if (window.visible) {
+            // Hidden, not presented: the call's token is not kept for later.
+            App.dropToken()
+            if (root)
+                root.expanded = false
+            else if (window.hideOnCollapse)
+                window.hide()
+            return
+        }
+        window.bringUp()
+    }
+
+    Connections {
+        target: App.tray
+        function onShowHideRequested() {
+            window.trayShowHide()
+        }
+        function onRefreshRequested() {
+            if (window.plasmoidItem && typeof window.plasmoidItem.refresh === "function")
+                window.plasmoidItem.refresh()
+        }
+        function onSettingsRequested() {
+            settingsWindow.openDialog()
+        }
     }
 
     Connections {
@@ -181,8 +259,22 @@ ApplicationWindow {
                 window.hide()
             return
         }
+        window.quitApp()
+    }
+
+    // The one way the app quits: closing the window (when it does not hide),
+    // SIGTERM/SIGINT and the tray's Quit (task 016, App.quitRequested). An open Settings
+    // dialog closes and its unapplied changes are dropped without asking.
+    function quitApp() {
         settingsWindow.dropAndClose()
         App.quit()
+    }
+
+    Connections {
+        target: App
+        function onQuitRequested() {
+            window.quitApp()
+        }
     }
 
     Connections {

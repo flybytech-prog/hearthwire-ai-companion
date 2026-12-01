@@ -9,6 +9,8 @@
 // agentsPanel, tray, omarchyBar only), the Agents-panel providers, the
 // keybind; each write is checked, saved at once and emits appFlagsChanged.
 // startHidden (--background) and hidesOnClose() for AppWindow.qml.
+// Task 016: `tray` (Tray.h, the tray icon; null without one); its Quit
+// goes through requestQuit(), the same path as SIGTERM.
 #pragma once
 
 #include <QList>
@@ -20,6 +22,7 @@
 
 #include "PlasmoidHost.h"
 #include "SingleInstance.h"
+#include "Tray.h"
 class ConfigStore;
 class QQmlEngine;
 class QJSEngine;
@@ -36,16 +39,23 @@ class AppTools : public QObject
     Q_PROPERTY(QVariantMap about READ about CONSTANT)
     // Task 015: started with --background as the one reachable copy (main.cpp).
     Q_PROPERTY(bool startHidden READ startHidden CONSTANT)
+    // Task 016: the tray icon (set by main.cpp before the QML loads).
+    Q_PROPERTY(Tray *tray READ tray CONSTANT)
 
 public:
     AppTools(PlasmoidHost *host, SingleInstance *instance, QObject *parent = nullptr);
 
     static AppTools *create(QQmlEngine *, QJSEngine *);
     static void setInstance(AppTools *tools);
+    // The one set with setInstance(), or null.
+    static AppTools *current();
 
     static bool fixtures();
     PlasmoidHost *host() const { return m_host; }
     SingleInstance *instance() const { return m_instance; }
+    Tray *tray() const { return m_tray; }
+    // Its quitRequested() goes to requestQuit().
+    void setTray(Tray *tray);
 
     // Shows, raises and activates the window, with exactly one activation
     // request (task 012 R4 P2b, F4), in the order presentSteps() gives:
@@ -102,8 +112,13 @@ public:
     static bool platformIsWayland();
     // The window was hidden instead: the last call's token is dropped.
     Q_INVOKABLE void dropToken();
-    // The window was closed: the app quits (fixture checks may hold it).
+    // The app quits: QCoreApplication::exit(0), which no window's close
+    // handler can refuse (fixture checks may hold it).
     Q_INVOKABLE void quit();
+    // SIGTERM/SIGINT (SignalQuit.h, task 016): quitRequested() when the
+    // window listens to it (AppWindow.qml's quitApp(), the Quit path);
+    // else (no window: the QML failed to load) the event loop ends with 0.
+    void requestQuit();
 
     // {name, appId, version, comment, license, authors (the names joined
     // with ", "), authorCount, website, bugReportUrl, icon}:
@@ -168,18 +183,28 @@ public:
     Q_INVOKABLE int quitRequests() const;
     // The clipboard's text ("" in a release build).
     Q_INVOKABLE QString clipboardText() const;
+    // Task 016: a tray host as if one were on the bus, the tray's state
+    // {shown, hostPresent, level, text, menu: [labels]} ({} in a release
+    // build) and one of its menu actions (trayShowHide, trayRefresh,
+    // traySettings, trayQuit) or "activate" (a left click), triggered.
+    Q_INVOKABLE void simulateTrayHost(bool present);
+    Q_INVOKABLE QVariantMap trayState() const;
+    Q_INVOKABLE bool simulateTrayAction(const QString &name);
 
     static int s_warnings;
     static int s_qmlWarnings;
 
 Q_SIGNALS:
     void appFlagsChanged();
+    // Quit as the Quit action does (requestQuit()); AppWindow.qml listens.
+    void quitRequested();
 
 private:
     ConfigStore *store() const;
 
     PlasmoidHost *m_host = nullptr;
     SingleInstance *m_instance = nullptr;
+    Tray *m_tray = nullptr;
     bool m_holdQuit = false;
     int m_quitRequests = 0;
     int m_presents = 0;

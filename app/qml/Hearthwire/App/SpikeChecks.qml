@@ -19,6 +19,10 @@ import "qrc:/qt/qml/Hearthwire/Plasmoid/ChatStorage.js" as ChatStorage
 // Settings-close hook, ledger row 62) only in encrypted mode; the app
 // settings API reaches settings.json; Close hides the window with "Keep
 // running in the background" on and the name owned, else quits.
+// Task 016: App.quitRequested (SIGTERM/SIGINT) takes the window's quit path.
+// The tray (no bus here: the host is simulated): the flag rule, the menu,
+// level and tooltip, Show/Hide and left click, Settings, and its Quit on
+// the same quit path.
 Item {
     id: checks
 
@@ -793,6 +797,91 @@ Item {
                   App.quitRequests() === checks.quitsBefore + 2 && settings.visible === false && settings.promptOpen === false
                   && config.refreshInterval === 120 && App.storedValue("refreshInterval") === 120
                   && App.appFlag("background") === true && App.instance.available === false,
+                  "quit " + (App.quitRequests() - checks.quitsBefore) + ", refreshInterval " + config.refreshInterval)
+            Plasmoid.internalAction("configure").trigger()
+            return 800
+        },
+        // Task 016 (ledger row 30): SIGTERM/SIGINT reach the window as
+        // App.quitRequested (SignalQuit -> AppTools::requestQuit()) and take
+        // the same quit path: one quit, open Settings closed, its change dropped.
+        function () {
+            check("016: Settings open again before the signal quit", settings.visible === true)
+            page.cfg_refreshInterval = 444
+            App.holdQuit(true)
+            App.quitRequested()
+            return 300
+        },
+        function () {
+            check("016: a signal's quit request quits once; open Settings closes without asking, its change dropped",
+                  App.quitRequests() === checks.quitsBefore + 3 && settings.visible === false && settings.promptOpen === false
+                  && config.refreshInterval === 120 && App.storedValue("refreshInterval") === 120,
+                  "quit " + (App.quitRequests() - checks.quitsBefore) + ", refreshInterval " + config.refreshInterval)
+            return 100
+        },
+        // Task 016 C+D: the tray icon.
+        function () {
+            App.simulateInstance(true)
+            App.setAppFlag("tray", false)
+            App.simulateTrayHost(true)
+            var state = App.trayState()
+            check("016: tray off: no icon, even with a host", state.shown === false && state.hostPresent === true)
+            App.setAppFlag("tray", true)
+            state = App.trayState()
+            check("016: tray on with the background, a host and the name: shown with its menu",
+                  state.shown === true && state.menu.length === 4
+                  && state.menu[0] === (appWindow.visible ? "Hide Hearthwire" : "Show Hearthwire")
+                  && state.menu[1] === "Refresh" && state.menu[2] === "Settings…" && state.menu[3] === "Quit Hearthwire",
+                  JSON.stringify(state.menu))
+            check("016: the tray's level and tooltip are the usage tooltip's",
+                  state.level === appWindow.trayLevel && state.text === appWindow.trayText
+                  && state.text.indexOf("Hearthwire\n") === 0 && !/[<>&]/.test(state.text)
+                  && ["none", "normal", "warning", "critical"].indexOf(state.level) >= 0,
+                  state.level + ", " + state.text.split("\n").length + " line(s)")
+            App.setAppFlag("background", false)
+            check("016: background off hides the tray icon and turns the tray off",
+                  App.trayState().shown === false && App.appFlag("tray") === false
+                  && App.storedAppValue("tray") === false)
+            App.setAppFlag("background", true)
+            check("016: background on again keeps the tray off; the tray can't be on without it",
+                  App.trayState().shown === false && App.appFlag("tray") === false)
+            App.setAppFlag("tray", true)
+            check("016: tray on again shows it", App.trayState().shown === true)
+            if (appWindow.visible)
+                App.simulateTrayAction("trayShowHide")
+            return 300
+        },
+        function () {
+            check("016: tray Show/Hide hides a shown window", appWindow.visible === false
+                  && App.trayState().menu[0] === "Show Hearthwire")
+            checks.presentsBefore = App.presents()
+            App.simulateTrayAction("activate")
+            return 300
+        },
+        function () {
+            check("016: a left click on the tray icon shows the window, presented once",
+                  appWindow.visible === true && App.presents() === checks.presentsBefore + 1
+                  && App.trayState().menu[0] === "Hide Hearthwire",
+                  "presents " + (App.presents() - checks.presentsBefore))
+            App.simulateTrayAction("trayShowHide")
+            return 300
+        },
+        function () {
+            check("016: tray Show/Hide hides it again", appWindow.visible === false)
+            App.simulateTrayAction("traySettings")
+            return 800
+        },
+        function () {
+            check("016: tray Settings… opens Settings", settings.visible === true)
+            if (page && page.cfg_refreshInterval !== undefined)
+                page.cfg_refreshInterval = 555
+            App.holdQuit(true)
+            App.simulateTrayAction("trayQuit")
+            return 300
+        },
+        function () {
+            check("016: tray Quit quits once on the same path; open Settings closes, its change dropped",
+                  App.quitRequests() === checks.quitsBefore + 4 && settings.visible === false && settings.promptOpen === false
+                  && config.refreshInterval === 120,
                   "quit " + (App.quitRequests() - checks.quitsBefore) + ", refreshInterval " + config.refreshInterval)
             return -1
         }

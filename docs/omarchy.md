@@ -12,9 +12,22 @@ helper's commands.
 
 - **Keep running in the background.** Closing the window hides it instead of
   quitting. The app keeps refreshing usage. Open it again with the key or the
-  launcher. To quit, turn this switch off and close the window.
+  launcher. To quit, turn this switch off and close the window, or choose
+  Quit in the tray icon's menu (see below). Logging out, or `kill` (SIGTERM or
+  SIGINT), ends the app cleanly with exit status 0.
 - **Start at login.** The app starts hidden when you log in. It needs "Keep
   running in the background". Turning the background off turns this off too.
+- **Tray icon.** Shows the Hearthwire icon in the system tray. It needs "Keep
+  running in the background" and a running tray, and it is off by default.
+  Turning the background off turns this off too. If no tray is running, the
+  switch says so and can't be turned on (it can still be turned off). Left click shows or hides the window. The
+  right-click menu has Show or Hide, Refresh, Settings and Quit. A small dot on
+  the icon shows your warning or critical usage colour when a provider is at
+  warning or critical. The icon itself is drawn in the theme's text colour. The
+  tooltip says "Hearthwire", then one line per provider with its percentages
+  (no amounts or credits). In Omarchy, hover the tray drawer to open it. The
+  tray item's title shows as "hearthwire-hyprland", while Omarchy's tooltip
+  shows "Hearthwire".
 - **Shortcut.** One key shows and hides the window. While the shortcut
   is set, the app and its passphrase window open floating and centered.
 - **Show in Omarchy's Agents panel.** Hearthwire adds its own entries, named

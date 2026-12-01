@@ -1242,7 +1242,7 @@ helper's dialogs are not started by app code.
   not in Plasma's config. It holds the same settings as the widget (tracked
   providers, chat sites with your custom and added addresses, alerts, and so
   on) plus the app's own switches (keep running in the background, Agents
-  panel, tray). No sign-ins, passphrases, keys or chat text are in it. The
+  panel, tray icon). No sign-ins, passphrases, keys or chat text are in it. The
   helper only reads it, for a settings backup, and refuses it when it is a
   link, someone else's, over 1 MiB, or when other users could read or change
   it: the folder must be `0700` or stricter and the file `0600` or stricter.
@@ -1431,6 +1431,15 @@ helper's dialogs are not started by app code.
   sending alerts) until you launch it again or use `--toggle`/`--tab`;
   without a session bus Minimize leaves the window where it is, since
   nothing could bring it back.
+- **Tray icon.** Opt-in (Settings → Omarchy, off by default, and only with
+  Keep running in the background). While it is on, the app publishes an icon,
+  a title and a tooltip on your session bus (the StatusNotifierItem and a
+  menu), so any program of yours on that bus can read them. The tooltip holds
+  provider names and percentages, no amounts, sign-ins or chat. Nothing is
+  published while it is off, and nothing is written to disk. Only under
+  Ubuntu's indicator-application watcher does Qt write a temporary icon PNG;
+  Omarchy's tray does not. A tray menu action never passes the activation token
+  on to the helper.
 
 ## Omarchy extras (hearthwire-hyprland)
 

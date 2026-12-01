@@ -4,7 +4,6 @@
 #include <QDBusMessage>
 #include <QDBusPendingCall>
 #include <QDBusPendingCallWatcher>
-#include <QDBusPendingReply>
 #include <QPointer>
 #include <QQmlEngine>
 #include <QStringList>
@@ -73,7 +72,7 @@ void Notifier::send(const QString &eventId, const QString &title, const QString 
         return;
     }
     const uchar level = busUrgency(urgency);
-    // The same for every daemon, before and after GetCapabilities' answer.
+    // The same for every daemon.
     const QString body = plainBody(text);
     if (m_mode == Mode::Record) {
         m_last = QVariantMap{{QStringLiteral("eventId"), eventId},
@@ -88,9 +87,6 @@ void Notifier::send(const QString &eventId, const QString &title, const QString 
         failed();
         return;
     }
-    if (!m_capabilitiesKnown && !m_capabilitiesPending && m_capabilityAttempts < MaxCapabilityAttempts)
-        askCapabilities();
-
     QDBusMessage call = QDBusMessage::createMethodCall(QLatin1String(Service), QLatin1String(Path),
                                                        QLatin1String(Interface), QStringLiteral("Notify"));
     const QVariantMap hints{{QStringLiteral("transient"), true},
@@ -102,27 +98,6 @@ void Notifier::send(const QString &eventId, const QString &title, const QString 
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *done) {
         if (done->isError())
             failed();
-        done->deleteLater();
-    });
-}
-
-void Notifier::askCapabilities()
-{
-    ++m_capabilityAttempts;
-    m_capabilitiesPending = true;
-    const QDBusMessage call = QDBusMessage::createMethodCall(QLatin1String(Service), QLatin1String(Path),
-                                                             QLatin1String(Interface), QStringLiteral("GetCapabilities"));
-    auto *watcher = new QDBusPendingCallWatcher(m_connection.asyncCall(call, CallTimeoutMs), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *done) {
-        const QDBusPendingReply<QStringList> reply = *done;
-        m_capabilitiesPending = false;
-        if (reply.isError()) {
-            // Asked again on the next send (while attempts are left).
-            failed();
-        } else {
-            m_bodyMarkup = reply.value().contains(QStringLiteral("body-markup"));
-            m_capabilitiesKnown = true;
-        }
         done->deleteLater();
     });
 }
