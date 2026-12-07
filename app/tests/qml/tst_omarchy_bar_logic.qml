@@ -148,17 +148,25 @@ TestCase {
 
     function test_stale() {
         var min = 60 * 1000
-        var edge = BarLogic.evaluate(file({ updatedAt: "2026-11-30T11:30:00Z" }), now)
+        var edge = BarLogic.evaluate(file({ updatedAt: "2026-11-30T09:55:00Z" }), now)
         compare(edge.state, "ok")
-        var old = BarLogic.evaluate(file({ updatedAt: "2026-11-30T11:29:59Z" }), now)
+        // a file one 1 h refresh old (and one missed) is still shown
+        compare(BarLogic.evaluate(file({ updatedAt: "2026-11-30T10:00:00Z" }), now).state, "ok")
+        var old = BarLogic.evaluate(file({ updatedAt: "2026-11-30T09:54:59Z" }), now)
         compare(old.state, "stale")
         compare(old.text, "–")
         compare(old.role, "dim")
-        var d = new Date(Date.parse("2026-11-30T11:29:59Z"))
+        var d = new Date(Date.parse("2026-11-30T09:54:59Z"))
         var hh = (d.getHours() < 10 ? "0" : "") + d.getHours()
         var mm = (d.getMinutes() < 10 ? "0" : "") + d.getMinutes()
         compare(old.tooltip, "Hearthwire: not updated since " + hh + ":" + mm)
         compare(BarLogic.evaluate(file({ updatedAt: "2025-01-01T00:00:00Z" }), now).state, "stale")
+    }
+
+    function test_stale_limit_exceeds_longest_refresh() {
+        // The longest selectable refresh is 60 min; the limit must hold two of them.
+        compare(BarLogic.STALE_AFTER_MS, 125 * 60 * 1000)
+        verify(BarLogic.STALE_AFTER_MS >= 2 * 60 * 60 * 1000)
     }
 
     function test_future() {

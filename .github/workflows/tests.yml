@@ -18,6 +18,8 @@ jobs:
   test:
     # A fixed image: ubuntu-latest moves to a new release without notice.
     runs-on: ubuntu-24.04
+    # A hung test stops here instead of after GitHub's 6-hour default.
+    timeout-minutes: 30
     strategy:
       matrix:
         python-version:
@@ -40,4 +42,5 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: -r .github/requirements-test.txt
 
       - name: Run tests
-        run: QT_QPA_PLATFORM=offscreen python -m pytest
+        # In parallel: pytest-xdist is pinned in requirements-test.txt.
+        run: QT_QPA_PLATFORM=offscreen python -m pytest -n auto

@@ -13,6 +13,7 @@
 #include <QTimer>
 #include <QXmlStreamReader>
 
+#include <algorithm>
 #include <cerrno>
 #include <climits>
 #include <fcntl.h>
@@ -53,14 +54,16 @@ struct Fd {
     Fd &operator=(const Fd &) = delete;
 };
 
-enum class Open { Ok, Missing, Unsafe, Error };
+// Unsafe: a link, not ours, not a folder. TooOpen: ours, but with a group
+// or other permission bit (the one the user fixes with chmod 700).
+enum class Open { Ok, Missing, Unsafe, TooOpen, Error };
 
 // The settings folder. As the helper's open_base/open_child_dir: its parent
 // (the config base, $XDG_CONFIG_HOME or ~/.config) is the user's choice and
 // may be a link, but must be a directory of ours; the folder itself is
 // opened below it without following a link and must be a directory of ours
-// with no permission bit beyond 0700 (else Unsafe, as the helper refuses
-// it). `create` makes it (0700) when missing and then sets it to exactly
+// with no permission bit beyond 0700 (else Unsafe or TooOpen, as the helper
+// refuses it). `create` makes it (0700) when missing and then sets it to exactly
 // 0700 (the umask may have taken owner bits away); an existing folder is
 // only changed once it has passed that check.
 int openFolder(const QString &path, bool create, Open *result)
@@ -90,10 +93,14 @@ int openFolder(const QString &path, bool create, Open *result)
         return -1;
     }
     struct stat info {};
-    if (::fstat(fd, &info) != 0 || !S_ISDIR(info.st_mode) || info.st_uid != ::geteuid()
-        || tooOpen(info.st_mode, FolderMode)) {
+    if (::fstat(fd, &info) != 0 || !S_ISDIR(info.st_mode) || info.st_uid != ::geteuid()) {
         ::close(fd);
         *result = Open::Unsafe;
+        return -1;
+    }
+    if (tooOpen(info.st_mode, FolderMode)) {
+        ::close(fd);
+        *result = Open::TooOpen;
         return -1;
     }
     if (create && (info.st_mode & 07777) != FolderMode && ::fchmod(fd, FolderMode) != 0) {
@@ -103,6 +110,35 @@ int openFolder(const QString &path, bool create, Open *result)
     }
     *result = Open::Ok;
     return fd;
+}
+
+// The problem a folder that did not open is.
+ConfigStore::Problem folderProblem(Open opened)
+{
+    switch (opened) {
+    case Open::TooOpen:
+        return ConfigStore::Problem::FolderOpen;
+    case Open::Unsafe:
+        return ConfigStore::Problem::NotPrivate;
+    default:
+        return ConfigStore::Problem::Failed;
+    }
+}
+
+// `path` as sh reads it: as it is when every character is plain, else in
+// single quotes (a quote inside as '\'').
+QString shellWord(const QString &path)
+{
+    const bool plain = !path.isEmpty() && std::all_of(path.cbegin(), path.cend(), [](QChar c) {
+        const ushort u = c.unicode();
+        return (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9') || u == '_' || u == '.'
+            || u == '/' || u == '+' || u == ',' || u == ':' || u == '@' || u == '%' || u == '=' || u == '-';
+    });
+    if (plain)
+        return path;
+    QString quoted = path;
+    quoted.replace(QLatin1Char('\''), QLatin1String("'\\''"));
+    return QLatin1Char('\'') + quoted + QLatin1Char('\'');
 }
 
 bool writeAll(int fd, const QByteArray &data)
@@ -207,27 +243,38 @@ bool ConfigStore::open(const QString &path)
     m_writable = true;
     m_moveDamaged = false;
     m_dropped = 0;
+    setProblem(Problem::None);
+    const QString folderPath = QFileInfo(m_file).absolutePath();
     Open opened = Open::Ok;
-    Fd folder(openFolder(QFileInfo(m_file).absolutePath(), false, &opened));
+    Fd folder(openFolder(folderPath, false, &opened));
     if (opened == Open::Missing)
         return true;
     if (folder.fd < 0) {
         m_status = Status::Unreadable;
         m_writable = false;
+        setProblem(folderProblem(opened), folderPath);
         return false;
     }
     const QByteArray name = QFile::encodeName(QFileInfo(m_file).fileName());
     Fd file(::openat(folder.fd, name.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
     if (file.fd < 0 && errno == ENOENT)
         return true;
+    const int openError = file.fd < 0 ? errno : 0;
     struct stat info {};
     // A second name (hard link) is fine, as for the helper: the file is ours
     // in our 0700 folder, and a save renames a new file over this name, so
     // the other name never sees later writes (hard-link backups keep working).
-    if (file.fd < 0 || ::fstat(file.fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != ::geteuid()
-        || tooOpen(info.st_mode, FileMode) || info.st_size > MaxFileBytes) {
+    const bool statted = file.fd >= 0 && ::fstat(file.fd, &info) == 0;
+    if (!statted || !S_ISREG(info.st_mode) || info.st_uid != ::geteuid() || tooOpen(info.st_mode, FileMode)
+        || info.st_size > MaxFileBytes) {
         m_status = Status::Unreadable;
         m_writable = false;
+        if (statted && S_ISREG(info.st_mode) && info.st_uid == ::geteuid() && info.st_size <= MaxFileBytes)
+            setProblem(Problem::FileOpen, m_file);
+        else if (statted || openError == ELOOP)
+            setProblem(Problem::NotPrivate, m_file);
+        else
+            setProblem(Problem::Failed, folderPath);
         return false;
     }
     QByteArray data;
@@ -239,6 +286,7 @@ bool ConfigStore::open(const QString &path)
         if (n < 0) {
             m_status = Status::Unreadable;
             m_writable = false;
+            setProblem(Problem::Failed, folderPath);
             return false;
         }
         if (n == 0)
@@ -247,6 +295,7 @@ bool ConfigStore::open(const QString &path)
         if (data.size() > MaxFileBytes) {
             m_status = Status::Unreadable;
             m_writable = false;
+            setProblem(Problem::NotPrivate, m_file);
             return false;
         }
     }
@@ -536,37 +585,83 @@ QByteArray ConfigStore::document() const
 
 bool ConfigStore::save()
 {
+    // Unreadable at open: open() has set the problem, and it stays.
     if (m_file.isEmpty() || !m_writable)
         return false;
-    const QByteArray data = document();
-    if (data.size() > MaxFileBytes)
-        return false;
     const QFileInfo target(m_file);
-    Open opened = Open::Ok;
-    Fd folder(openFolder(target.absolutePath(), true, &opened));
-    if (folder.fd < 0)
+    const QString folderPath = target.absolutePath();
+    const QByteArray data = document();
+    if (data.size() > MaxFileBytes) {
+        setProblem(Problem::Failed, folderPath);
         return false;
+    }
+    Open opened = Open::Ok;
+    Fd folder(openFolder(folderPath, true, &opened));
+    if (folder.fd < 0) {
+        setProblem(folderProblem(opened), folderPath);
+        return false;
+    }
     const QByteArray name = QFile::encodeName(target.fileName());
     if (m_moveDamaged) {
         // Kept once, for the user to look at; then the new file replaces it.
         const QByteArray kept = name + ".damaged";
-        if (::renameat(folder.fd, name.constData(), folder.fd, kept.constData()) != 0 && errno != ENOENT)
+        if (::renameat(folder.fd, name.constData(), folder.fd, kept.constData()) != 0 && errno != ENOENT) {
+            setProblem(Problem::Failed, folderPath);
             return false;
+        }
         m_moveDamaged = false;
     }
     const QByteArray temp = "." + name + "." + QByteArray::number(QRandomGenerator::system()->generate64(), 16);
     Fd file(::openat(folder.fd, temp.constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, FileMode));
-    if (file.fd < 0)
+    if (file.fd < 0) {
+        setProblem(Problem::Failed, folderPath);
         return false;
+    }
     // The umask may have taken bits away; the helper wants 0600 or less, and
     // the app sets exactly 0600.
     const bool written = ::fchmod(file.fd, FileMode) == 0 && writeAll(file.fd, data) && ::fsync(file.fd) == 0;
     if (!written || ::renameat(folder.fd, temp.constData(), folder.fd, name.constData()) != 0) {
         ::unlinkat(folder.fd, temp.constData(), 0);
+        setProblem(Problem::Failed, folderPath);
         return false;
     }
     ::fsync(folder.fd);
+    setProblem(Problem::None);
     return true;
+}
+
+void ConfigStore::setProblem(Problem problem, const QString &path)
+{
+    const QString kept = problem == Problem::None ? QString() : path;
+    if (problem == m_problem && kept == m_problemPath)
+        return;
+    m_problem = problem;
+    m_problemPath = kept;
+    Q_EMIT problemChanged();
+}
+
+QString ConfigStore::problemText() const
+{
+    switch (m_problem) {
+    case Problem::None:
+        return QString();
+    case Problem::FolderOpen:
+        return QStringLiteral("Settings can't be saved: the folder %1 is open to other users. Fix it with \"chmod 700 %2\", "
+                              "then restart Hearthwire.")
+            .arg(m_problemPath, shellWord(m_problemPath));
+    case Problem::FileOpen:
+        return QStringLiteral("Settings can't be saved: the file %1 is open to other users. Fix it with \"chmod 600 %2\", "
+                              "then restart Hearthwire.")
+            .arg(m_problemPath, shellWord(m_problemPath));
+    case Problem::NotPrivate:
+        return QStringLiteral("Settings can't be saved: %1 is a link, isn't yours, isn't a normal file or folder, or is too "
+                              "large. Hearthwire uses its default settings until that is fixed.")
+            .arg(m_problemPath);
+    case Problem::Failed:
+        return QStringLiteral("Settings can't be saved in %1. Check that the folder is yours and that the disk isn't full.")
+            .arg(m_problemPath);
+    }
+    return QString();
 }
 
 void ConfigStore::reemitAll()

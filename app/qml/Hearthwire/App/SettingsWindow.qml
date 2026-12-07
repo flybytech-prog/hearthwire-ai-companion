@@ -54,6 +54,9 @@ ApplicationWindow {
     readonly property Item currentPage: stack.currentItem
     readonly property bool applyEnabled: applyButton.enabled
     readonly property bool promptOpen: prompt.visible
+    // The "can't be saved" notice (task 017 H2a), for the fixture checks.
+    readonly property bool notSavedShown: notSaved.visible
+    readonly property string notSavedText: notSaved.visible ? App.settingsProblem : ""
     // The category a prompt was opened for; null = the dialog is closing.
     property QtObject pendingItem: null
 
@@ -369,6 +372,42 @@ ApplicationWindow {
                     Layout.margins: Kirigami.Units.largeSpacing
                     text: stack.currentItem ? stack.currentItem.title : ""
                     font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.35
+                }
+                // Task 017 H2a (review-h1 L3): settings.json can't be saved
+                // (App.settingsProblem: the folder or file and the fix, never
+                // a value). Shown on every page while it lasts. Plain text:
+                // the path is the user's, never markup.
+                Pane {
+                    id: notSaved
+                    objectName: "settingsNotSaved"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Kirigami.Units.largeSpacing
+                    Layout.rightMargin: Kirigami.Units.largeSpacing
+                    Layout.bottomMargin: Kirigami.Units.smallSpacing
+                    visible: App.settingsProblem !== ""
+                    padding: Kirigami.Units.largeSpacing
+                    background: Rectangle {
+                        radius: Kirigami.Units.cornerRadius
+                        color: Qt.alpha(Kirigami.Theme.negativeTextColor, 0.15)
+                        border.color: Qt.alpha(Kirigami.Theme.negativeTextColor, 0.6)
+                        border.width: 1
+                    }
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.smallSpacing
+                        Kirigami.Icon {
+                            Layout.alignment: Qt.AlignTop
+                            Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+                            Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
+                            source: "dialog-error"
+                        }
+                        Label {
+                            objectName: "settingsNotSavedText"
+                            Layout.fillWidth: true
+                            text: App.settingsProblem
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                        }
+                    }
                 }
                 StackView {
                     id: stack

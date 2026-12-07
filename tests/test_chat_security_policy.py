@@ -1414,8 +1414,10 @@ HELPER_FLAGS = ("--vault", "--web-data", "--store", "--applet", "--generation", 
 
 
 # --applet also names the widget in history and backup commands: there it
-# may appear only inside the one builder of UsageHistory.js or SettingsBackup.js.
-APPLET_FLAG_BUILDERS = {"UsageHistory.js": "historyCommand", "SettingsBackup.js": "backupCommand"}
+# may appear only inside the one builder of UsageHistory.js, SettingsBackup.js or
+# ChatSites.js (the confirmed http sites' import).
+APPLET_FLAG_BUILDERS = {"UsageHistory.js": "historyCommand", "SettingsBackup.js": "backupCommand",
+                        "ChatSites.js": "warnedCommand"}
 
 
 def _helper_flag_offenders(sources):

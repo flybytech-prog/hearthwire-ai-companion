@@ -1091,6 +1091,33 @@ def test_the_release_tests_run_in_parallel_within_their_time_limit():
     assert re.search(r"(?m)^    timeout-minutes: 30$", body)
 
 
+def ci_test_problems(text):
+    """tests.yml's test job: exactly one `pytest -n auto` run and a 30-minute limit (task 017 H2)."""
+    jobs = {job: "\n".join(lines) for job, lines in _jobs(text).items()}
+    body = jobs.get("test", "")
+    problems = []
+    runs = [line.strip() for line in body.splitlines() if "-m pytest" in line]
+    if runs != ["run: QT_QPA_PLATFORM=offscreen python -m pytest -n auto"]:
+        problems.append("the test job does not run pytest -n auto exactly once")
+    if not re.search(r"(?m)^    timeout-minutes: 30$", body):
+        problems.append("the test job has no 30-minute time limit")
+    return problems
+
+
+def test_the_ci_tests_run_in_parallel_within_their_time_limit():
+    assert ci_test_problems((ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")) == []
+
+
+def test_proof_a_serial_or_unlimited_ci_test_job_is_caught():
+    text = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    serial = text.replace("python -m pytest -n auto", "python -m pytest")
+    assert ci_test_problems(serial) == ["the test job does not run pytest -n auto exactly once"]
+    unlimited = text.replace("    timeout-minutes: 30\n", "")
+    assert ci_test_problems(unlimited) == ["the test job has no 30-minute time limit"]
+    longer = text.replace("    timeout-minutes: 30\n", "    timeout-minutes: 360\n")
+    assert ci_test_problems(longer) == ["the test job has no 30-minute time limit"]
+
+
 def test_proof_unpinned_test_dependencies_are_caught():
     assert pip_problems('        run: python -m pip install ".[test]"\n') == ['unpinned: pip install ".[test]"']
     assert pip_problems("pip install --require-hashes -r .github/requirements-test.txt .\n") != []

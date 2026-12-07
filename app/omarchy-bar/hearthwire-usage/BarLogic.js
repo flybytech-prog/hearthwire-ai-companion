@@ -11,7 +11,9 @@
 var MAX_BYTES = 4096
 var FORMAT = "hearthwire-bar"
 var VERSION = 1
-var STALE_AFTER_MS = 30 * 60 * 1000
+// The app refreshes every 1, 5, 15, 30 or 60 min. 125 min = two 60 min refreshes
+// (one may be missed) plus 5 min slack; check_omarchy_bar.py ties it to that list.
+var STALE_AFTER_MS = 125 * 60 * 1000
 var FUTURE_SLACK_MS = 5 * 60 * 1000
 var DASH = "\u2013"
 var NO_USAGE_TOOLTIP = "Hearthwire: no usage yet"

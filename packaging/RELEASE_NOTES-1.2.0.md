@@ -29,9 +29,16 @@ its own package, `hearthwire-helper`, which the widget and the app both use.
 - **Tray icon**, opt in: left click shows or hides the window, the menu has
   Refresh, Settings and Quit, and the tooltip shows each provider's percent.
   The app also quits cleanly on a logout or `kill`, and ships its own icons.
-- **Helper options for the app:** `--omarchy-setup` and `--agents-panel`
-  (documented in the provider contracts). No usage option or JSON field
-  changed, and the widget behaves as in 1.1.0.
+- **In the Plasma widget:** Settings no longer opens by itself when you
+  first add the widget. A page's `http://` link now shows a "not secure"
+  warning before it opens in your browser, once per site. The sites you
+  confirmed are kept by the helper in a private file that only you can read
+  (`~/.local/share/hearthwire/chat-http-warned/`), never in Plasma's config
+  or a settings backup.
+- **New helper options:** `--omarchy-setup` and `--agents-panel` for the
+  app, and `--chat-http-warned` for the widget's confirmed http sites (all
+  documented in the provider contracts). No usage option or JSON field
+  changed.
 - **Packaging.** The Arch recipe is split into `hearthwire-helper` and
   `hearthwire`; the app has its own recipe, `PKGBUILD-hearthwire-hyprland`,
   with a hardened Release build (PIE, full RELRO, immediate binding,

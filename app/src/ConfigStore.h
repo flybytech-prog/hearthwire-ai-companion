@@ -45,6 +45,11 @@
 // settings.json.damaged before the next save. Unknown keys are dropped,
 // values of the wrong JSON type (a Bool must be true/false, an Int a 32-bit
 // integer, a String a string) keep the default and are counted.
+// Task 017 H2a (review-h1 L3): why settings can't be saved, for the app's
+// window (App.settingsProblem): problem() after open() and after every
+// save(), problemText() one English sentence naming the folder or file and
+// the fix (a chmod command with the path quoted as sh reads it), never a
+// value; "" when saving works. problemChanged() on every change.
 #pragma once
 
 #include <QHash>
@@ -62,6 +67,11 @@ class ConfigStore : public QQmlPropertyMap
 public:
     enum class Status { Missing, Ok, Damaged, Unreadable };
     Q_ENUM(Status)
+    // Why saving doesn't work: the settings folder or file is open to other
+    // users (a group or other permission bit), a path is a link, not ours,
+    // not a folder or normal file, or too large; or the OS refused a write.
+    enum class Problem { None, FolderOpen, FileOpen, NotPrivate, Failed };
+    Q_ENUM(Problem)
 
     static constexpr qint64 MaxFileBytes = 1024 * 1024;
     // A StringList key (chatHttpWarnedSites): at most this many entries of
@@ -81,6 +91,8 @@ public:
     // unless it was unreadable. True unless unreadable or damaged.
     bool open(const QString &file);
     Status status() const { return m_status; }
+    Problem problem() const { return m_problem; }
+    QString problemText() const;
     // Values of the wrong type found by open().
     int dropped() const { return m_dropped; }
     // The "app" object's flags (not main.xml keys; never in a backup):
@@ -114,6 +126,7 @@ Q_SIGNALS:
     void reemitted();
     // An "app" value changed (setAppFlag, setAgentsPanelProvider, setKeybind).
     void appFlagsChanged();
+    void problemChanged();
 
 protected:
     QVariant updateValue(const QString &key, const QVariant &input) override;
@@ -124,6 +137,8 @@ private:
     QByteArray document() const;
     void scheduleSave();
     void reemitAll();
+    // Sets the problem and the path it names; problemChanged() if it changed.
+    void setProblem(Problem problem, const QString &path = QString());
 
     QStringList m_order;
     QHash<QString, QString> m_types;
@@ -133,6 +148,8 @@ private:
     QString m_keybind;
     QString m_file;
     Status m_status = Status::Missing;
+    Problem m_problem = Problem::None;
+    QString m_problemPath;
     bool m_writable = false;
     bool m_moveDamaged = false;
     bool m_pending = false;

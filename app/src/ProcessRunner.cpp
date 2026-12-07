@@ -188,13 +188,28 @@ QString ProcessRunner::agentsPanelList(const QStringList &providers)
 QList<QPair<QString, QString>> ProcessRunner::omarchyEnvironment(const HelperCommand &command)
 {
     QList<QPair<QString, QString>> variables;
-    if (!isUsageCommand(command))
+    // Only the main refresh run (review-h1 L4): a Settings check of some
+    // providers would rewrite the bar file with those alone.
+    const bool refreshRun = command.environment.size() == 1
+        && command.environment.constFirst().first == QLatin1String("HEARTHWIRE_RUN");
+    if (!refreshRun || !isUsageCommand(command))
         return variables;
     if (s_agentsPanel) // The full panel list: the helper keeps the records of providers a subset run doesn't ask for.
         variables.append({QStringLiteral("HEARTHWIRE_AGENTS_PANEL"), agentsPanelList(s_agentsPanelIds)});
     if (s_omarchyBar)
         variables.append({QStringLiteral("HEARTHWIRE_OMARCHY_BAR"), QStringLiteral("1")});
     return variables;
+}
+
+QStringList ProcessRunner::helperArguments(const HelperCommand &command)
+{
+    // HelperCommand's grammar: -P [-s] -m hearthwire <options>.
+    if (!command.ok || command.arguments.value(0) != QLatin1String("-P"))
+        return QStringList();
+    QStringList arguments = command.arguments;
+    if (arguments.value(1) != QLatin1String("-s"))
+        arguments.insert(1, QStringLiteral("-s"));
+    return arguments;
 }
 
 int ProcessRunner::answered()
@@ -311,7 +326,7 @@ void ProcessRunner::start(const QString &source)
     job->serial = ++s_serial;
     job->process = new QProcess;
     job->process->setProgram(program.absoluteFilePath());
-    job->process->setArguments(command.arguments);
+    job->process->setArguments(helperArguments(command));
     job->process->setProcessEnvironment(environment);
     job->process->setWorkingDirectory(QDir::homePath());
     job->process->setStandardInputFile(QProcess::nullDevice());

@@ -358,6 +358,75 @@ function addWarnedSite(list, url) {
     return result.slice(-MAX_WARNED_SITES)
 }
 
+// --- The helper's private list of confirmed http sites (Plasma widget) ---
+// The widget keeps the list in the helper's 0600 store, not in Plasma's
+// config file (docs/provider-contracts.md, "Confirmed http sites helper").
+
+var WARNED_OPERATIONS = ["list", "add", "import"]
+// The error codes the helper may answer with; any other word is "bad-reply".
+var WARNED_ERRORS = ["bad-origin", "symlink", "not-directory", "not-owned", "busy", "legacy-data",
+                     "applet-not-found", "settings-unreadable", "os-error", "bad-frontend"]
+var WARNED_BAD_REPLY = "bad-reply"
+var WARNED_ORIGIN = /^http:\/\/(\[::1\]|[a-z0-9.-]+):[1-9][0-9]{0,4}$/
+var WARNED_MAX_APPLET = 2147483648
+
+function isWarnedWhole(value) {
+    return typeof value === "number" && isFinite(value) && Math.floor(value) === value && value >= 0
+}
+
+// The helper command, or "" for anything odd. add carries one origin,
+// single-quoted ("[::1]" holds glob characters); import carries the widget's
+// id (the helper reads the old list from Plasma's file itself, so the list
+// never goes on a command line).
+function warnedCommand(op, run, applet, origin) {
+    if (WARNED_OPERATIONS.indexOf(op) < 0 || !isWarnedWhole(run))
+        return ""
+    var command = "env HEARTHWIRE_RUN=" + run + " python3 -P -m hearthwire --chat-http-warned " + op
+    if (op === "list")
+        return command
+    if (op === "import")
+        return isWarnedWhole(applet) && applet >= 1 && applet <= WARNED_MAX_APPLET
+            ? command + " --applet " + applet : ""
+    if (typeof origin !== "string" || origin.length > 300 || !WARNED_ORIGIN.test(origin)
+            || httpWarnOrigin(origin) !== origin)
+        return ""
+    return command + " --origin '" + origin + "'"
+}
+
+// A helper reply: {ok: true, origins} (checked, canonical, at most
+// MAX_WARNED_SITES) or {ok: false, error}. Nothing else is kept.
+function parseWarnedReply(exitCode, stdout) {
+    var bad = { ok: false, error: WARNED_BAD_REPLY }
+    if (exitCode !== 0 || typeof stdout !== "string" || stdout === "" || stdout.length > 100000)
+        return bad
+    var reply = null
+    try {
+        reply = JSON.parse(stdout)
+    } catch (error) {
+        return bad
+    }
+    if (reply === null || typeof reply !== "object" || Array.isArray(reply))
+        return bad
+    var keys = Object.keys(reply)
+    if (reply.ok === false) {
+        if (keys.length === 2 && typeof reply.error === "string" && WARNED_ERRORS.indexOf(reply.error) >= 0)
+            return { ok: false, error: reply.error }
+        return bad
+    }
+    if (reply.ok !== true || keys.length !== 2 || !Array.isArray(reply.origins)
+            || reply.origins.length > MAX_WARNED_SITES)
+        return bad
+    var origins = []
+    for (var index = 0; index < reply.origins.length; index++) {
+        var origin = reply.origins[index]
+        if (typeof origin !== "string" || origin.length > 300 || httpWarnOrigin(origin) !== origin
+                || origins.indexOf(origin) >= 0)
+            return bad
+        origins.push(origin)
+    }
+    return { ok: true, origins: origins }
+}
+
 // "host:port" of a parsed http URL, port 80 when absent.
 function httpOrigin(parsed) {
     return normalizeHost(parsed.host) + ":" + (parsed.port !== "" ? parsed.port : "80")

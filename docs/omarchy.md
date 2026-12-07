@@ -81,8 +81,9 @@ does not show in Omarchy's Agents panel until it has readings.
 
 "Add bar module" installs a plugin into Omarchy's shell and switches it on.
 The bar shows the highest percent used over all your tracked providers. It
-is coloured by how full it is. The tooltip lists each provider. After 30
-minutes without an update it shows `–`.
+is coloured by how full it is. The tooltip lists each provider. After 125
+minutes without an update (two of the longest, 1 hour, refresh
+intervals plus a margin) it shows `–`.
 
 The bar is updated only while the app runs. For a useful bar, turn on "Keep
 running in the background".

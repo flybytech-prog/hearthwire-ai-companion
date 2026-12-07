@@ -7,6 +7,7 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QDBusConnection>
+#include <QDir>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -319,8 +320,36 @@ private Q_SLOTS:
         QCOMPARE(app.value(QLatin1String("omarchyBar")).toBool(), true);
     }
 
+    // Task 017 H2a (review-h1 L3): App.settingsProblem is the store's text,
+    // and follows it.
+    void settingsProblemFollowsTheStore()
+    {
+        QTemporaryDir dir;
+        const QString folder = dir.filePath(QStringLiteral("hearthwire-hyprland"));
+        ConfigStore store;
+        QVERIFY(store.loadSchema(QStringLiteral(HW_MAIN_XML)));
+        QVERIFY(store.open(folder + QStringLiteral("/settings.json")));
+        PlasmoidHost host;
+        host.setConfiguration(&store);
+        AppTools tools(&host, nullptr);
+        QSignalSpy changed(&tools, &AppTools::settingsProblemChanged);
+        QCOMPARE(tools.property("settingsProblem").toString(), QString());
+        QVERIFY(QDir().mkpath(folder));
+        QVERIFY(QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
+                                                  | QFileDevice::ReadOther | QFileDevice::ExeOther));
+        QVERIFY(!tools.setAppFlag(QStringLiteral("background"), true));
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(tools.property("settingsProblem").toString(), store.problemText());
+        QVERIFY(tools.property("settingsProblem").toString().startsWith(QStringLiteral("Settings can't be saved: the folder ")));
+        QVERIFY(QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(tools.setAppFlag(QStringLiteral("background"), true));
+        QCOMPARE(changed.count(), 2);
+        QCOMPARE(tools.property("settingsProblem").toString(), QString());
+    }
+
     void appSettingsApiWithoutAStore()
     {
+        QCOMPARE(AppTools(nullptr, nullptr).property("settingsProblem").toString(), QString());
         AppTools tools(nullptr, nullptr);
         QVERIFY(!tools.setAppFlag(QStringLiteral("background"), true));
         QVERIFY(!tools.appFlag(QStringLiteral("background")));
@@ -330,6 +359,13 @@ private Q_SLOTS:
         QCOMPARE(tools.keybind(), QStringLiteral("SUPER+CTRL+ALT+U"));
         // Not a fixture build: the stored "app" object isn't read back for QML.
         QCOMPARE(tools.storedAppValue(QStringLiteral("background")), QVariant());
+        // Nor can QML change the settings folder's mode.
+        QTemporaryDir dir;
+        QVERIFY(QFile::setPermissions(dir.path(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        tools.file = dir.filePath(QStringLiteral("settings.json"));
+        QVERIFY(!tools.setSettingsFolderMode(0755));
+        QCOMPARE(QFile::permissions(dir.path()), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
+                                                     | QFileDevice::ReadUser | QFileDevice::WriteUser | QFileDevice::ExeUser);
     }
 
     // --background starts hidden only as the one copy others can reach.

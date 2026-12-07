@@ -5,8 +5,9 @@
 //
 // Unlike Plasma it never starts a shell and never runs anything but the
 // helper: the source must parse as a HelperCommand, which then runs as
-// <helperProgram()> -P [-s] -m hearthwire ... (an argv list, a fixed absolute
-// python3, no PATH lookup). The child gets only the allow-listed variables
+// <helperProgram()> -P -s -m hearthwire ... (an argv list, a fixed absolute
+// python3, no PATH lookup; -s added when the source lacks it, task 017 H2a:
+// the user site-packages never shadow the packaged helper). The child gets only the allow-listed variables
 // of the app's environment (passedToHelper(): no HEARTHWIRE_*, PYTHON*,
 // LD_*, GTK/GIO module or Qt plugin folders), plus the command's env words
 // and HEARTHWIRE_FRONTEND=app (task 011), its stdin is /dev/null, it gets no
@@ -16,8 +17,10 @@
 // Task 015 (Omarchy): two more variables, set by the app alone, never
 // inherited (every HEARTHWIRE_* is dropped first) and never from the command
 // (HelperCommand takes only HEARTHWIRE_RUN/HEARTHWIRE_APPLET words), and only
-// for the exact usage command shape (isUsageCommand(): -P [-s] -m hearthwire
-// --json --providers=<ids>, RefreshGate.js usageCommand()):
+// for the main refresh run: the exact usage command shape (isUsageCommand():
+// -P [-s] -m hearthwire --json --providers=<ids>) with exactly one env word,
+// HEARTHWIRE_RUN (RefreshGate.js usageCommand()). The Settings check of
+// configUsage.qml (no env word) gets neither (task 017 H2a, review-h1 L4):
 // - HEARTHWIRE_AGENTS_PANEL=<list> while the app flag agentsPanel is on:
 //   the catalog ids switched on, in catalog order, no duplicates, or the
 //   literal "none" (agentsPanelList()); always the full list, also on a run
@@ -107,8 +110,15 @@ public:
     static bool isUsageCommand(const HelperCommand &command);
     // "none", or the catalog ids among `providers`, in catalog order, once each.
     static QString agentsPanelList(const QStringList &providers);
-    // What the flags add to `command`'s environment (empty unless isUsageCommand()).
+    // What the flags add to `command`'s environment: nothing unless
+    // isUsageCommand() and its env words are exactly one HEARTHWIRE_RUN
+    // (the main refresh run, RefreshGate.js usageCommand(); not the
+    // Settings "check providers" run of configUsage.qml, which has none).
     static QList<QPair<QString, QString>> omarchyEnvironment(const HelperCommand &command);
+    // The python3 arguments a parsed command runs with: its own, with -s
+    // right after -P when it lacks one (security-h1 I1: never the user
+    // site-packages). Empty for a refused command.
+    static QStringList helperArguments(const HelperCommand &command);
 
     // Replies sent so far in this process, and helpers running now.
     static int answered();

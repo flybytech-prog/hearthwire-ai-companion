@@ -641,6 +641,30 @@ MUTATIONS = [
 ]
 
 
+PLASMOID_CONFIG = Path(__file__).resolve().parents[2] / "plasmoid" / "contents" / "ui" / "configGeneral.qml"
+STALE_MARGIN_S = 5 * 60
+
+
+def stale_tie(logic_text, config_path=PLASMOID_CONFIG):
+    """Problems if STALE_AFTER_MS does not exceed the longest selectable refresh interval
+    by two intervals plus a margin (one missed refresh must not blank the bar; task 017 H1 M1)."""
+    try:
+        config = Path(config_path).read_text(encoding="utf-8")
+    except OSError:
+        return [f"cannot read {config_path} to tie the stale limit to the refresh list"]
+    block = re.search(r"refreshChoices:\s*\[(.*?)\]", config, re.S)
+    values = [int(v) for v in re.findall(r"value:\s*(\d+)", block.group(1))] if block else []
+    if not values:
+        return ["refreshChoices not found in configGeneral.qml"]
+    m = re.search(r"STALE_AFTER_MS\s*=\s*(\d+)\s*\*\s*60\s*\*\s*1000", logic_text)
+    if not m:
+        return ["STALE_AFTER_MS is not written as N * 60 * 1000"]
+    need = 2 * max(values) + STALE_MARGIN_S
+    if int(m.group(1)) * 60 < need:
+        return [f"STALE_AFTER_MS ({m.group(1)} min) is below 2 x the longest refresh ({max(values)} s) + 5 min"]
+    return []
+
+
 def self_test(source):
     source = Path(source)
     base = check(source)
@@ -648,6 +672,14 @@ def self_test(source):
     if base:
         failures.append("the real plugin source does not pass:")
         report(base)
+    logic = (source / "BarLogic.js").read_text(encoding="utf-8")
+    if stale_tie(logic):
+        failures.append("the real stale limit is not tied to the refresh list: " + "; ".join(stale_tie(logic)))
+    low = logic.replace("125 * 60 * 1000", "30 * 60 * 1000")
+    if low == logic or not stale_tie(low):
+        failures.append("mutation 'stale limit back to 30 min' was not caught by the tie")
+    else:
+        print("  [ok] stale limit back to 30 min: caught by the refresh tie")
     covered = {rule for rule, _, _ in MUTATIONS}
     for rule in RULES:
         if rule not in covered:
@@ -701,6 +733,10 @@ def main(argv):
         return self_test(args[1])
     problems = check(args[1])
     report(problems)
+    tie = stale_tie((Path(args[1]) / "BarLogic.js").read_text(encoding="utf-8"))
+    for t in tie:
+        print("stale-tie:", t)
+    problems = problems + tie
     print(f"check_omarchy_bar: {len(problems)} problem(s)")
     return 1 if problems else 0
 

@@ -41,6 +41,10 @@ class AppTools : public QObject
     Q_PROPERTY(bool startHidden READ startHidden CONSTANT)
     // Task 016: the tray icon (set by main.cpp before the QML loads).
     Q_PROPERTY(Tray *tray READ tray CONSTANT)
+    // Task 017 H2a (review-h1 L3): why settings can't be saved
+    // (ConfigStore::problemText(): the path and the fix, never a value), or
+    // "" while saving works. SettingsWindow.qml shows it.
+    Q_PROPERTY(QString settingsProblem READ settingsProblem NOTIFY settingsProblemChanged)
 
 public:
     AppTools(PlasmoidHost *host, SingleInstance *instance, QObject *parent = nullptr);
@@ -137,6 +141,7 @@ public:
     Q_INVOKABLE bool setAgentsPanelProvider(const QString &id, bool on);
     Q_INVOKABLE QString keybind() const;
     Q_INVOKABLE bool setKeybind(const QString &key);
+    QString settingsProblem() const;
 
     // --background: hidden at start only when this copy claimed the
     // single-instance name (a later launch can show it); else shown.
@@ -161,6 +166,9 @@ public:
     Q_INVOKABLE QString settingsFile() const;
     // The file's permission bits (0600 expected) and a value as stored.
     Q_INVOKABLE int fileMode() const;
+    // Task 017 H2a: chmod of the settings folder (0..0777), so a check can
+    // open it up and close it again; false in a release build.
+    Q_INVOKABLE bool setSettingsFolderMode(int mode) const;
     Q_INVOKABLE QVariant storedValue(const QString &key) const;
     // A value of the stored "app" object (task 015).
     Q_INVOKABLE QVariant storedAppValue(const QString &key) const;
@@ -196,6 +204,7 @@ public:
 
 Q_SIGNALS:
     void appFlagsChanged();
+    void settingsProblemChanged();
     // Quit as the Quit action does (requestQuit()); AppWindow.qml listens.
     void quitRequested();
 

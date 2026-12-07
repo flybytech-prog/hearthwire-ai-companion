@@ -140,7 +140,10 @@ EXCLUDED_KEYS = (
     "chatVaultUnlock", "chatSiteZoom", "configSchemaVersion",
     "initialSetupComplete", "usageHistoryEnabled", "usageHistoryClearOwed",
     "chatProfileLayout", "chatPendingSiteClears",
-    "chatHttpWarnedSites",  # task 013: per-origin "http is not secure" confirmations stay on this machine
+    # Task 013: per-origin "http is not secure" confirmations stay on this machine. Task 017 H2c: the
+    # widget keeps them in the helper's private store (core/httpwarned.py), and this rc key only holds
+    # what an earlier build left until the one-time import; never saved, never restored, so it can't come back.
+    "chatHttpWarnedSites",
     "backupAutoExport", "backupRestoreAt",  # task 007: a restore never changes backup behavior
 )
 

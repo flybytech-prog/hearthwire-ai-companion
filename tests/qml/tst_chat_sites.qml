@@ -2057,6 +2057,44 @@ TestCase {
         compare(ChatSites.cleanWarnedSites(many).length, 200)
     }
 
+    function test_warnedCommand() {
+        var base = "env HEARTHWIRE_RUN=5 python3 -P -m hearthwire --chat-http-warned "
+        compare(ChatSites.warnedCommand("list", 5, 7, ""), base + "list")
+        compare(ChatSites.warnedCommand("import", 5, 7, ""), base + "import --applet 7")
+        compare(ChatSites.warnedCommand("add", 5, 7, "http://[::1]:3000"), base + "add --origin 'http://[::1]:3000'")
+        compare(ChatSites.warnedCommand("add", 5, 7, "http://a.example:80"), base + "add --origin 'http://a.example:80'")
+        ;[["clear", 5, 7, ""], ["list", -1, 7, ""], ["list", 1.5, 7, ""], ["list", "5", 7, ""],
+          ["import", 5, 0, ""], ["import", 5, 2147483649, ""], ["import", 5, "7", ""],
+          ["add", 5, 7, ""], ["add", 5, 7, null], ["add", 5, 7, "http://a.example"],
+          ["add", 5, 7, "http://A.example:80"], ["add", 5, 7, "https://a.example:443"],
+          ["add", 5, 7, "http://a.example:80'; id"], ["add", 5, 7, "http://a.example:80 "],
+          ["add", 5, 7, "http://a.example:0"], ["add", 5, 7, "http://a.example:80/x"]
+        ].forEach(function (args) {
+            compare(ChatSites.warnedCommand(args[0], args[1], args[2], args[3]), "", JSON.stringify(args))
+        })
+    }
+
+    function test_parseWarnedReply() {
+        var good = JSON.stringify({ok: true, origins: ["http://a.example:80", "http://[::1]:3000"]})
+        compare(ChatSites.parseWarnedReply(0, good), {ok: true, origins: ["http://a.example:80", "http://[::1]:3000"]})
+        compare(ChatSites.parseWarnedReply(0, '{"ok":true,"origins":[]}'), {ok: true, origins: []})
+        compare(ChatSites.parseWarnedReply(0, '{"ok":false,"error":"busy"}'), {ok: false, error: "busy"})
+        var bad = {ok: false, error: "bad-reply"}
+        ;[[1, good], [0, ""], [0, "{"], [0, "[]"], [0, "null"], [0, 5], [0, undefined],
+          [0, '{"ok":true}'], [0, '{"ok":true,"origins":"x"}'], [0, '{"ok":true,"origins":[],"x":1}'],
+          [0, '{"ok":true,"origins":["https://a.example:443"]}'],
+          [0, '{"ok":true,"origins":["http://a.example:80","http://a.example:80"]}'],
+          [0, '{"ok":true,"origins":[5]}'], [0, '{"ok":false,"error":"unknown thing"}'],
+          [0, '{"ok":false}'], [0, '{"ok":false,"error":"busy","x":1}'], [0, '{"ok":"yes","origins":[]}']
+        ].forEach(function (args) {
+            compare(ChatSites.parseWarnedReply(args[0], args[1]), bad, JSON.stringify(args))
+        })
+        var many = []
+        for (var index = 0; index < 201; index++)
+            many.push("http://h" + index + ".example:80")
+        compare(ChatSites.parseWarnedReply(0, JSON.stringify({ok: true, origins: many})), bad)
+    }
+
     function test_isHttpsUrl() {
         verify(ChatSites.isHttpsUrl("https://claude.ai/new"))
         verify(!ChatSites.isHttpsUrl("http://claude.ai/"))

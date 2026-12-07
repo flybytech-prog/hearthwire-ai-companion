@@ -3,13 +3,14 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import resource
 import signal
 from collections.abc import Sequence
 
 from . import __version__
 from .core import (
-    agentspanel, droppedfile, frontend, installinfo, legacy, omarchysetup, portowner, promptstore, settingsbackup,
-    termination, usagehistory, vault, webdata, worker,
+    agentspanel, droppedfile, frontend, httpwarned, installinfo, legacy, omarchysetup, portowner, promptstore,
+    settingsbackup, termination, usagehistory, vault, webdata, worker,
 )
 from .core.catalog import PROVIDER_IDS
 from .core.snapshot import catalog_snapshot, collect_snapshot, detect_snapshot
@@ -81,6 +82,13 @@ def _provider_list(value: str) -> tuple[str, ...]:
     if ids is None:
         raise argparse.ArgumentTypeError("must be none or catalog provider ids, comma-separated, each once")
     return ids
+
+
+def _origin(value: str) -> str:
+    """--origin: exactly a canonical http://host:port (ChatSites.js httpWarnOrigin); never echoed."""
+    if not httpwarned.valid_origin(value):
+        raise argparse.ArgumentTypeError("expected an origin http://host:port as the widget writes it")
+    return value
 
 
 def _site_id(value: str) -> str:
@@ -290,6 +298,17 @@ def parser() -> argparse.ArgumentParser:
         "--keep-providers", type=_provider_list, metavar="IDS",
         help="Records --agents-panel clear keeps: catalog ids, comma-separated, or none.",
     )
+    result.add_argument(
+        "--chat-http-warned",
+        choices=httpwarned.OPERATIONS,
+        help="The http sites whose 'not secure' warning you confirmed, kept in a private file: list, "
+        "add one (--origin), import widget --applet N's list from Plasma's config once, or clear "
+        "(no network, no credentials).",
+    )
+    result.add_argument(
+        "--origin", type=_origin, metavar="ORIGIN",
+        help="The site for --chat-http-warned add, exactly http://host:port.",
+    )
     result.add_argument("--version", action="version", version=__version__)
     return result
 
@@ -343,6 +362,21 @@ def _check_prompt_arguments(args: argparse.Namespace, argument_parser: argparse.
         argument_parser.error("--prompts set-persona needs exactly one of --id and --none")
 
 
+def _check_http_warned_arguments(args: argparse.Namespace, argument_parser: argparse.ArgumentParser) -> None:
+    """--origin only and always with --chat-http-warned add; --applet N (N >= 1) only and always with import."""
+    operation = args.chat_http_warned
+    if (args.origin is not None) != (operation == "add"):
+        argument_parser.error("--chat-http-warned add needs --origin" if operation == "add"
+                              else "--origin is only for --chat-http-warned add")
+    if operation is None:
+        return
+    if (args.applet is not None) != (operation == "import"):
+        argument_parser.error("--chat-http-warned import needs --applet" if operation == "import"
+                              else f"--applet cannot be combined with --chat-http-warned {operation}")
+    if args.applet is not None and args.applet < 1:
+        argument_parser.error(f"--applet must be from 1 to {MAX_INT_ARGUMENT}")
+
+
 def _check_history_and_backup_arguments(args: argparse.Namespace, argument_parser: argparse.ArgumentParser) -> None:
     """--sample only and always with --usage-history record. --usage-history needs --applet N (N >= 1),
     except clear --all, which takes none. --settings-backup export needs --applet N; status and import
@@ -367,7 +401,8 @@ def _check_history_and_backup_arguments(args: argparse.Namespace, argument_parse
 
 def _check_helper_arguments(args: argparse.Namespace, argument_parser: argparse.ArgumentParser) -> None:
     """--web-data, --vault, --prompts, --read-dropped, --port-owner, --install-info,
-    --usage-history, --settings-backup, --migrate, --omarchy-setup and --agents-panel stand alone."""
+    --usage-history, --settings-backup, --migrate, --omarchy-setup, --agents-panel and
+    --chat-http-warned stand alone."""
     if args.method is not None and args.vault is None:
         argument_parser.error("--method needs --vault")
     if args.address is not None and args.port_owner is None:
@@ -380,6 +415,7 @@ def _check_helper_arguments(args: argparse.Namespace, argument_parser: argparse.
     _check_prompt_arguments(args, argument_parser)
     _check_history_and_backup_arguments(args, argument_parser)
     _check_setup_arguments(args, argument_parser)
+    _check_http_warned_arguments(args, argument_parser)
     if args.keep_providers is not None and args.agents_panel is None:
         argument_parser.error("--keep-providers needs --agents-panel")
     modes = [
@@ -395,6 +431,7 @@ def _check_helper_arguments(args: argparse.Namespace, argument_parser: argparse.
             ("--migrate", args.migrate is not None),
             ("--omarchy-setup", args.omarchy_setup is not None),
             ("--agents-panel", args.agents_panel is not None),
+            ("--chat-http-warned", args.chat_http_warned is not None),
         ) if used
     ]
     if len(modes) > 1:
@@ -418,7 +455,7 @@ def _check_helper_arguments(args: argparse.Namespace, argument_parser: argparse.
             ("--site", args.site is not None),
         ) if used
     ]
-    if args.usage_history is not None or args.settings_backup is not None:
+    if args.usage_history is not None or args.settings_backup is not None or args.chat_http_warned is not None:
         # --applet is theirs too (checked above).
         others = snapshot_options + [name for name in web_options if name != "--applet"]
         if others:
@@ -501,6 +538,23 @@ def _default_sigchld() -> None:
         pass  # Not the main thread (an in-process caller): left as it is.
 
 
+def _no_core_dumps() -> None:
+    """RLIMIT_CORE 0/0 for every command (task 017 H2 round 2).
+
+    A run the widget starts inherits plasmashell's limit, and a core file
+    would hold what the helper had in memory (a token, a prompt, a key). Soft
+    and hard are both 0, so no child can raise it again. Lowering a limit
+    cannot normally fail, and a helper that stops over it would be worse than
+    one that runs, so an error is left quiet (the same stance as the worker's
+    PR_SET_DUMPABLE, which "may fail"); nothing is printed (the helper keeps
+    stderr empty).
+    """
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    except (OSError, ValueError):
+        pass
+
+
 def main(argv: Sequence[str] | None = None, *, split: bool | None = None) -> int:
     """Run one command; its exit status.
 
@@ -508,6 +562,7 @@ def main(argv: Sequence[str] | None = None, *, split: bool | None = None) -> int
     (core/worker.py). The default is to split only for the real command line
     (``argv`` None: ``python3 -m hearthwire`` and the console script).
     """
+    _no_core_dumps()
     _default_sigchld()
     argument_parser = parser()
     args = argument_parser.parse_args(argv)
@@ -562,6 +617,8 @@ def main(argv: Sequence[str] | None = None, *, split: bool | None = None) -> int
         payload, stopped = _stoppable_reply(lambda: omarchysetup.run(args.omarchy_setup, item=item, key=args.key))
     elif args.agents_panel is not None:
         payload = _helper_reply(lambda: agentspanel.clear(args.keep_providers or ()))
+    elif args.chat_http_warned is not None:
+        payload = _helper_reply(lambda: httpwarned.run(args.chat_http_warned, origin=args.origin, applet=args.applet))
     elif args.catalog:
         payload = catalog_snapshot()
     elif args.detect:

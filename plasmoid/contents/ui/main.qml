@@ -20,6 +20,7 @@ import "UsageLogic.js" as UsageLogic
 import "UsageHistory.js" as UsageHistory
 import "InstallInfo.js" as InstallInfo
 import "SettingsBackup.js" as SettingsBackup
+import "Host.js" as Host
 
 PlasmoidItem {
     id: root
@@ -1711,15 +1712,84 @@ PlasmoidItem {
         zoomWriteTimer.restart()
     }
 
+    // In the Plasma widget the confirmed list lives in the helper's private
+    // store (--chat-http-warned); the app keeps it in its settings file.
+    property bool chatWarnedViaHelper: !Host.isApp
+    // What the helper last reported; empty until the first list/import reply
+    // (until then no site counts as confirmed, so the warning shows).
+    property var chatWarnedList: []
+    // Helper jobs, one at a time: {op: "import"|"list"|"add", origin}.
+    property var chatWarnedQueue: []
+    property string chatWarnedOp: ""
+    property string chatWarnedSourceName: ""
+    property double chatWarnedRun: 0
+
     // The http sites whose insecure warning the user confirmed (origins).
-    readonly property var chatHttpWarnedSites: ChatSites.cleanWarnedSites(Plasmoid.configuration.chatHttpWarnedSites)
+    readonly property var chatHttpWarnedSites: root.chatWarnedViaHelper
+        ? root.chatWarnedList : ChatSites.cleanWarnedSites(Plasmoid.configuration.chatHttpWarnedSites)
 
     // Open on the insecure-http warning (ChatWebView): remember the site so
     // it is not asked again. Only a valid http origin is stored, at most 200.
     function chatHttpSiteAcknowledged(origin) {
         if (typeof origin !== "string" || ChatSites.httpWarnOrigin(origin) !== origin)
             return
+        if (root.chatWarnedViaHelper) {
+            // Queued behind a load that is still running, so it is not lost.
+            root.chatWarnedEnqueue({op: "add", origin: origin})
+            return
+        }
         Plasmoid.configuration.chatHttpWarnedSites = ChatSites.addWarnedSite(root.chatHttpWarnedSites, origin)
+    }
+
+    // Widget start: an old list in Plasma's config file moves into the
+    // helper's store first (the helper reads it itself); then the list loads.
+    function chatWarnedStart() {
+        if (!root.chatWarnedViaHelper)
+            return
+        var old = Plasmoid.configuration.chatHttpWarnedSites
+        if (old !== undefined && old !== null && old.length > 0)
+            root.chatWarnedEnqueue({op: "import", origin: ""})
+        root.chatWarnedEnqueue({op: "list", origin: ""})
+    }
+
+    function chatWarnedEnqueue(job) {
+        root.chatWarnedQueue = root.chatWarnedQueue.concat([job])
+        if (root.chatWarnedOp === "")
+            Qt.callLater(root.chatWarnedNext)
+    }
+
+    function chatWarnedNext() {
+        if (root.chatWarnedOp !== "" || root.chatWarnedQueue.length === 0)
+            return
+        var job = root.chatWarnedQueue[0]
+        root.chatWarnedQueue = root.chatWarnedQueue.slice(1)
+        root.chatWarnedRun = ChatStorage.nextRun(root.chatWarnedRun)
+        var command = ChatSites.warnedCommand(job.op, root.chatWarnedRun, Plasmoid.id, job.origin)
+        if (command === "") {
+            Qt.callLater(root.chatWarnedNext)
+            return
+        }
+        root.chatWarnedOp = job.op
+        root.chatWarnedSourceName = command
+        warnedSource.connectSource(command)
+    }
+
+    // Replies are checked (ChatSites.parseWarnedReply); a failure is dropped
+    // without a word (never a value), and an import that failed leaves the old
+    // key alone to be tried at the next start.
+    function chatWarnedFinish(op, exitCode, stdout) {
+        root.chatWarnedOp = ""
+        root.chatWarnedSourceName = ""
+        var reply = ChatSites.parseWarnedReply(exitCode, stdout)
+        if (reply.ok) {
+            root.chatWarnedList = reply.origins
+            if (op === "import") {
+                Plasmoid.configuration.chatHttpWarnedSites = []
+                // The import's answer is the full list: no separate load.
+                root.chatWarnedQueue = root.chatWarnedQueue.filter(function (job) { return job.op !== "list" })
+            }
+        }
+        Qt.callLater(root.chatWarnedNext)
     }
 
     // direction: +1 bigger, -1 smaller, 0 back to 100%.
@@ -2010,6 +2080,19 @@ PlasmoidItem {
         }
     }
 
+    // The confirmed http sites; only stdout's checked fields are used.
+    Plasma5Support.DataSource {
+        id: warnedSource
+        engine: "executable"
+        connectedSources: []
+        onNewData: (source, data) => {
+            warnedSource.disconnectSource(source)
+            if (source !== root.chatWarnedSourceName)
+                return
+            root.chatWarnedFinish(root.chatWarnedOp, data["exit code"], data["stdout"])
+        }
+    }
+
     // Exports only; only stdout's checked fields are used.
     Plasma5Support.DataSource {
         id: backupSource
@@ -2190,6 +2273,8 @@ PlasmoidItem {
         root.libraryRun = ChatStorage.firstRun(Date.now(), Math.random())
         root.droppedRun = ChatStorage.firstRun(Date.now(), Math.random())
         root.historyRun = ChatStorage.firstRun(Date.now(), Math.random())
+        root.chatWarnedRun = ChatStorage.firstRun(Date.now(), Math.random())
+        root.chatWarnedStart()
         root.historyStart()
         root.historyPayOwed()
         root.checkInstall()
