@@ -2456,3 +2456,50 @@ def test_proof_a_missing_or_extra_environment_is_caught():
     assert environment_problems(mapping) == ["publish does not run in the protected release environment"]
     verify = dict(jobs, verify=jobs["verify"].replace("    runs-on:", "    environment: release\n    runs-on:", 1))
     assert environment_problems(verify) == ["verify: has an environment"]
+
+
+DOCS_STEP = "Let pacman unpack the docs, as on a normal Arch system"
+SAMPLE_PACMAN_CONF = """\
+[options]
+HoldPkg     = pacman glibc
+NoExtract   = usr/share/help/* usr/share/doc/* usr/share/man/* usr/share/info/*
+Architecture = auto
+NoUpgrade = etc/passwd
+
+[core]
+Include = /etc/pacman.d/mirrorlist
+"""
+
+
+def _run_docs_step(tmp_path, text):
+    conf = tmp_path / "pacman.conf"
+    conf.write_text(text, encoding="utf-8")
+    completed = _run_script(_run_block(_step("hyprland-test", DOCS_STEP)), {}, replace=[("/etc/pacman.conf", str(conf))])
+    return completed, conf.read_text(encoding="utf-8")
+
+
+def test_the_hyprland_test_unpacks_docs_before_it_installs():
+    names = [step.split("\n", 1)[0] for step in _steps(_workflow_jobs()["hyprland-test"])]
+    assert names.index(f"name: {DOCS_STEP}") < names.index("name: Install the helper and the app in one transaction")
+
+
+def test_the_docs_step_drops_only_the_doc_rule(tmp_path):
+    completed, after = _run_docs_step(tmp_path, SAMPLE_PACMAN_CONF)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "NoExtract   = usr/share/help/* usr/share/man/* usr/share/info/*\n" in after
+    assert "usr/share/doc" not in after
+    assert after == SAMPLE_PACMAN_CONF.replace("usr/share/doc/* ", "")
+
+
+def test_the_docs_step_leaves_a_conf_without_a_doc_rule_alone(tmp_path):
+    text = SAMPLE_PACMAN_CONF.replace("usr/share/doc/* ", "")
+    completed, after = _run_docs_step(tmp_path, text)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert after == text
+
+
+def test_the_docs_step_removes_a_line_that_held_only_the_doc_rule(tmp_path):
+    text = SAMPLE_PACMAN_CONF.replace("usr/share/help/* usr/share/doc/* usr/share/man/* usr/share/info/*", "usr/share/doc/*")
+    completed, after = _run_docs_step(tmp_path, text)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "NoExtract" not in after and "NoUpgrade = etc/passwd" in after
