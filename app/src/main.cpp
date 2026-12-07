@@ -48,6 +48,9 @@
 // -plugin and -platform on the command line, and a QT_QPA_PLATFORM outside
 // QpaPolicy.h's list (vnc would serve the window over the network), end
 // with exit 2 before QGuiApplication.
+//
+// Core dumps are off (RLIMIT_CORE 0/0, CoreDumps.h, task 017 H2a) from the
+// first line of main(): a crash leaves no core of the app's memory.
 #include <QCommandLineParser>
 #include <QDBusConnection>
 #include <QApplication>
@@ -66,6 +69,7 @@
 
 #include "AppTools.h"
 #include "ConfigStore.h"
+#include "CoreDumps.h"
 #include "IconProvider.h"
 #include "IconSupport.h"
 #include "ImportPaths.h"
@@ -111,6 +115,14 @@ void countMessages(QtMsgType type, const QMessageLogContext &context, const QStr
 
 int main(int argc, char *argv[])
 {
+    // First of all, before Qt WebEngine (its processes inherit the limit):
+    // no core dumps (CoreDumps.h, task 017 H2a). Fail closed: if the limit
+    // can't be set, one fixed line and exit 1 (check_core_dumps_first.py
+    // pins this as main()'s first statement).
+    if (!hwDisableCoreDumps()) {
+        std::fprintf(stderr, "hearthwire-hyprland: core dumps could not be turned off\n");
+        return 1;
+    }
     qInstallMessageHandler(countMessages);
     if (hwRefusedArgument(argc, argv)) {
         std::fprintf(stderr, "hearthwire-hyprland: -platformpluginpath is not accepted; Qt's plugins come only from Qt's own folder\n");

@@ -100,7 +100,7 @@ TestCase {
             else if (typeof object.createObject === "function")
                 notifications.push(object)
         }
-        compare(sources.length, 7, "usage, history, library, dropped, install info, backup and storage sources")
+        compare(sources.length, 8, "usage, history, library, dropped, install info, confirmed sites, backup and storage sources")
         sources.forEach(function (source) { compare(source.isStub, true, "a stub DataSource") })
         compare(notifications.length, 2, "the alert and backup notifications' Components")
         notifications.forEach(function (component) {
@@ -4113,19 +4113,155 @@ TestCase {
         compare(main.chatWantedSites, [])
     }
 
-    // Task 013: Open on the insecure-http warning stores the site's origin.
-    function test_httpSiteAcknowledgedStoresOnlyValidOrigins() {
-        var main = unlockedMain()
+    // --- Task 017 H2d: the confirmed http sites live in the helper's store ---
+
+    readonly property string warnedRun: "^env HEARTHWIRE_RUN=[0-9]+ python3 -P -m hearthwire --chat-http-warned "
+
+    function warnedCommands(owner) {
+        wait(0)
+        var all = []
+        topSources(owner).forEach(function (source) { all = all.concat(source.commands) })
+        return all.filter(function (command) { return command.indexOf("--chat-http-warned") >= 0 })
+            .map(function (command) {
+                verify(new RegExp(testCase.warnedRun).test(command), command)
+                return command.replace(new RegExp(testCase.warnedRun), "")
+            })
+    }
+
+    function answerWarned(owner, reply, exitCode) {
+        wait(0)
+        var running = null
+        topSources(owner).forEach(function (source) {
+            source.connectedSources.forEach(function (command) {
+                if (command.indexOf("--chat-http-warned") >= 0)
+                    running = {source: source, command: command}
+            })
+        })
+        verify(running, "a confirmed-sites step is running")
+        running.source.newData(running.command,
+            {"exit code": exitCode === undefined ? 0 : exitCode, "stdout": JSON.stringify(reply)})
+        wait(0)
+    }
+
+    function expectWarned(owner, expected) {
+        tryVerify(function () {
+            var all = warnedCommands(owner)
+            return all.length > 0 && all[all.length - 1] === expected
+        }, 3000, "expected `" + expected + "`, got " + JSON.stringify(warnedCommands(owner)))
+    }
+
+    // The list loads at start, through the helper; nothing is confirmed before.
+    function test_warnedSitesLoadFromTheHelper() {
+        var main = loadMain({})
+        expectWarned(main, "list")
+        compare(warnedCommands(main).length, 1)
         compare(main.chatHttpWarnedSites, [])
+        answerWarned(main, {ok: true, origins: ["http://a.example:80", "http://[::1]:8080"]})
+        compare(main.chatHttpWarnedSites, ["http://a.example:80", "http://[::1]:8080"])
+        compare(Plasmoid.configuration.chatHttpWarnedSites, [])
+    }
+
+    // A bad or failed reply leaves the sites unconfirmed (the warning shows).
+    function test_warnedSitesBadReplyConfirmsNothing() {
+        var replies = [{ok: false, error: "busy"}, {ok: true, origins: ["https://a.example:443"]},
+                       {ok: true, origins: ["http://a.example:80", "http://a.example:80"]},
+                       {ok: true, origins: [], extra: 1}, {ok: true}, {ok: false, error: "secret text"}]
+        replies.forEach(function (reply) {
+            var main = loadMain({})
+            expectWarned(main, "list")
+            answerWarned(main, reply)
+            compare(main.chatHttpWarnedSites, [], JSON.stringify(reply))
+        })
+        var failed = loadMain({})
+        expectWarned(failed, "list")
+        answerWarned(failed, {ok: true, origins: ["http://a.example:80"]}, 1)
+        compare(failed.chatHttpWarnedSites, [])
+    }
+
+    // Open on the insecure-http warning: only a valid origin goes to the
+    // helper, single-quoted, and the reply is the new list.
+    function test_httpSiteAcknowledgedAddsThroughTheHelper() {
+        var main = loadMain({})
+        expectWarned(main, "list")
+        answerWarned(main, {ok: true, origins: ["http://a.example:80"]})
         ;["", "https://a.example:443", "http://A.example:80", "http://a.example", "javascript:1",
-          "http://a.example:80/x", null, 5].forEach(function (origin) { main.chatHttpSiteAcknowledged(origin) })
-        compare(main.chatHttpWarnedSites, [])
-        main.chatHttpSiteAcknowledged("http://a.example:80")
-        main.chatHttpSiteAcknowledged("http://a.example:80")
+          "http://a.example:80/x", "http://a.example:80'; id", null, 5].forEach(function (origin) {
+            main.chatHttpSiteAcknowledged(origin)
+        })
+        wait(50)
+        compare(warnedCommands(main), ["list"])
+        main.chatHttpSiteAcknowledged("http://[::1]:8080")
+        expectWarned(main, "add --origin 'http://[::1]:8080'")
+        answerWarned(main, {ok: true, origins: ["http://a.example:80", "http://[::1]:8080"]})
+        compare(main.chatHttpWarnedSites, ["http://a.example:80", "http://[::1]:8080"])
+        // Nothing reaches Plasma's config file.
+        compare(Plasmoid.configuration.chatHttpWarnedSites, [])
+    }
+
+    // An add made while the list is still loading is kept, and runs after it.
+    function test_httpSiteAcknowledgedBeforeTheListLoadedIsKept() {
+        var main = loadMain({})
+        expectWarned(main, "list")
         main.chatHttpSiteAcknowledged("http://b.example:8080")
-        compare(main.chatHttpWarnedSites, ["http://a.example:80", "http://b.example:8080"])
-        compare(Plasmoid.configuration.chatHttpWarnedSites, ["http://a.example:80", "http://b.example:8080"])
-        // Junk already stored is read as nothing.
+        main.chatHttpSiteAcknowledged("http://c.example:80")
+        wait(50)
+        compare(warnedCommands(main), ["list"])
+        compare(main.chatHttpWarnedSites, [])
+        answerWarned(main, {ok: true, origins: ["http://a.example:80"]})
+        compare(main.chatHttpWarnedSites, ["http://a.example:80"])
+        expectWarned(main, "add --origin 'http://b.example:8080'")
+        answerWarned(main, {ok: true, origins: ["http://a.example:80", "http://b.example:8080"]})
+        expectWarned(main, "add --origin 'http://c.example:80'")
+        answerWarned(main, {ok: true, origins: ["http://a.example:80", "http://b.example:8080", "http://c.example:80"]})
+        compare(main.chatHttpWarnedSites, ["http://a.example:80", "http://b.example:8080", "http://c.example:80"])
+        compare(warnedCommands(main).length, 3)
+        compare(Plasmoid.configuration.chatHttpWarnedSites, [])
+    }
+
+    // An old list in Plasma's file moves over once: import, then the key is
+    // emptied and the reply is the list (no separate load).
+    function test_warnedSitesMigrationMovesTheOldKey() {
+        var main = loadMain({chatHttpWarnedSites: ["http://old.example:80"]})
+        expectWarned(main, "import --applet " + Plasmoid.id)
+        compare(main.chatHttpWarnedSites, [])
+        compare(Plasmoid.configuration.chatHttpWarnedSites, ["http://old.example:80"])
+        answerWarned(main, {ok: true, origins: ["http://old.example:80", "http://new.example:80"]})
+        compare(Plasmoid.configuration.chatHttpWarnedSites, [])
+        compare(main.chatHttpWarnedSites, ["http://old.example:80", "http://new.example:80"])
+        wait(50)
+        compare(warnedCommands(main), ["import --applet " + Plasmoid.id])
+    }
+
+    // A failed import keeps the old key (next start tries again), and the
+    // list still loads; no value is logged or shown.
+    function test_warnedSitesMigrationErrorKeepsTheOldKey() {
+        var main = loadMain({chatHttpWarnedSites: ["http://old.example:80"]})
+        expectWarned(main, "import --applet " + Plasmoid.id)
+        answerWarned(main, {ok: false, error: "settings-unreadable"})
+        compare(Plasmoid.configuration.chatHttpWarnedSites, ["http://old.example:80"])
+        expectWarned(main, "list")
+        answerWarned(main, {ok: true, origins: ["http://kept.example:80"]})
+        compare(main.chatHttpWarnedSites, ["http://kept.example:80"])
+        compare(Plasmoid.configuration.chatHttpWarnedSites, ["http://old.example:80"])
+        var garbled = loadMain({chatHttpWarnedSites: ["http://old.example:80"]})
+        expectWarned(garbled, "import --applet " + Plasmoid.id)
+        answerWarned(garbled, {ok: true, origins: ["https://x.example:443"]})
+        compare(Plasmoid.configuration.chatHttpWarnedSites, ["http://old.example:80"])
+    }
+
+    // The app (Host.isApp) keeps its settings file: no helper call at all.
+    function test_warnedSitesInAppModeStayInTheConfiguration() {
+        var main = loadMain({chatHttpWarnedSites: ["http://old.example:80", "x"]})
+        wait(50)
+        var before = warnedCommands(main).length
+        main.chatWarnedQueue = []
+        main.chatWarnedViaHelper = false
+        main.chatWarnedStart()
+        main.chatHttpSiteAcknowledged("http://b.example:8080")
+        wait(50)
+        compare(warnedCommands(main).length, before)
+        compare(main.chatHttpWarnedSites, ["http://old.example:80", "http://b.example:8080"])
+        compare(Plasmoid.configuration.chatHttpWarnedSites, ["http://old.example:80", "http://b.example:8080"])
         Plasmoid.configuration.chatHttpWarnedSites = ["x", "http://a.example:80", "https://c.example:443"]
         compare(main.chatHttpWarnedSites, ["http://a.example:80"])
     }

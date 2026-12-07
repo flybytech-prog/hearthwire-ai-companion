@@ -24,11 +24,12 @@
 
 namespace {
 // The fake helper: prints its argv and environment, or misbehaves on purpose
-// for the helper option given after -m hearthwire.
+// for the helper option given after -m hearthwire (it always gets -P -s -m
+// hearthwire first, argvIsTheFixedPythonWithPSAndModule).
 const char FakePython[] = R"SH(#!/bin/sh
 dir="$HOME"
 : > "$dir/started"
-shift 3
+shift 4
 case "$1" in
 --sleep) echo $$ > "$dir/pid"; exec sleep 60 ;;
 --sleep-undo|--omarchy-setup)
@@ -221,16 +222,47 @@ private Q_SLOTS:
         QCOMPARE(ProcessRunner::running(), 0);
     }
 
-    void argvIsTheFixedPythonWithPAndModule()
+    // Task 017 H2a (security-h1 I1): the app's helper always runs with -s
+    // (no user site-packages: an old script install in ~/.local can't shadow
+    // the packaged helper), whether the command has it or not; never twice.
+    // The fake drops -P -s -m hearthwire with `shift 4`; check them here.
+    void argvIsTheFixedPythonWithPSAndModule_data()
     {
-        // The fake drops -P -m hearthwire with `shift 3`; check them here.
+        QTest::addColumn<QString>("source");
+        QTest::addColumn<QString>("argv");
+        QTest::newRow("with -s") << "python3 -P -s -m hearthwire --install-info" << "-P -s -m hearthwire --install-info\n";
+        QTest::newRow("without -s") << "python3 -P -m hearthwire --install-info" << "-P -s -m hearthwire --install-info\n";
+        QTest::newRow("usage run") << "env HEARTHWIRE_RUN=3 python3 -P -m hearthwire --json --providers=claude"
+                                   << "-P -s -m hearthwire --json --providers=claude\n";
+        QTest::newRow("-s as a helper value") << "python3 -P -m hearthwire --address -s"
+                                              << "-P -s -m hearthwire --address -s\n";
+    }
+
+    void argvIsTheFixedPythonWithPSAndModule()
+    {
+        QFETCH(QString, source);
+        QFETCH(QString, argv);
         QObject owner;
         ProcessRunner *r = runner(&owner);
         QSignalSpy spy(r, &ProcessRunner::newData);
         ProcessRunner::setHelperProgram(QStringLiteral("/bin/echo"));
-        r->connectSource(QStringLiteral("python3 -P -s -m hearthwire --install-info"));
+        r->connectSource(source);
         QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 10000);
-        QCOMPARE(spy.at(0).at(1).toMap().value("stdout").toString(), QStringLiteral("-P -s -m hearthwire --install-info\n"));
+        QCOMPARE(spy.at(0).at(1).toMap().value("stdout").toString(), argv);
+    }
+
+    // The same at the interface: what a parsed command runs with.
+    void helperArgumentsAlwaysHaveS()
+    {
+        QCOMPARE(ProcessRunner::helperArguments(HelperCommand::parse(QStringLiteral("python3 -P -m hearthwire --detect"))),
+                 (QStringList{"-P", "-s", "-m", "hearthwire", "--detect"}));
+        QCOMPARE(ProcessRunner::helperArguments(HelperCommand::parse(QStringLiteral("python3 -P -s -m hearthwire --detect"))),
+                 (QStringList{"-P", "-s", "-m", "hearthwire", "--detect"}));
+        // A refused command gives nothing to run.
+        QCOMPARE(ProcessRunner::helperArguments(HelperCommand::parse(QStringLiteral("python3 -m hearthwire --detect"))),
+                 QStringList());
+        QCOMPARE(ProcessRunner::helperArguments(HelperCommand::parse(QStringLiteral("python3 -s -P -m hearthwire --detect"))),
+                 QStringList());
     }
 
     void refusedCommandsStartNothing_data()
@@ -488,50 +520,70 @@ private Q_SLOTS:
     {
         QTest::addColumn<QString>("source");
         QTest::addColumn<bool>("usage");
-        // RefreshGate.js usageCommand(), with and without the env word and -s.
-        QTest::newRow("RefreshGate shape") << "env HEARTHWIRE_RUN=12 python3 -P -m hearthwire --json --providers=claude,codex" << true;
-        QTest::newRow("-s") << "env HEARTHWIRE_RUN=1 python3 -P -s -m hearthwire --json --providers=claude" << true;
-        QTest::newRow("no env word") << "python3 -P -m hearthwire --json --providers=grok" << true;
-        QTest::newRow("no providers yet") << "env HEARTHWIRE_RUN=0 python3 -P -m hearthwire --json --providers=" << true;
+        // Task 017 H2a (review-h1 L4): the variables go only to the main
+        // refresh run, RefreshGate.js usageCommand(): exactly one env word,
+        // HEARTHWIRE_RUN. The Settings "check providers" run
+        // (configUsage.qml, no env word) is a usage command but gets neither:
+        // it would rewrite the bar file with only the providers it checks.
+        QTest::addColumn<bool>("refresh");
+        QTest::newRow("RefreshGate shape") << "env HEARTHWIRE_RUN=12 python3 -P -m hearthwire --json --providers=claude,codex" << true
+                                           << true;
+        QTest::newRow("-s") << "env HEARTHWIRE_RUN=1 python3 -P -s -m hearthwire --json --providers=claude" << true << true;
+        QTest::newRow("no providers yet") << "env HEARTHWIRE_RUN=0 python3 -P -m hearthwire --json --providers=" << true << true;
+        QTest::newRow("Settings check (configUsage.qml)") << "python3 -P -m hearthwire --json --providers=claude,codex" << true
+                                                          << false;
+        QTest::newRow("no env word") << "python3 -P -m hearthwire --json --providers=grok" << true << false;
         QTest::newRow("applet word") << "env HEARTHWIRE_RUN=1 HEARTHWIRE_APPLET=2147483648 python3 -P -m hearthwire --json --providers=claude"
-                                     << true;
+                                     << true << false;
+        QTest::newRow("applet word first") << "env HEARTHWIRE_APPLET=2147483648 HEARTHWIRE_RUN=1 python3 -P -m hearthwire --json --providers=claude"
+                                           << true << false;
+        QTest::newRow("applet word only") << "env HEARTHWIRE_APPLET=1 python3 -P -m hearthwire --json --providers=claude" << true
+                                          << false;
+        QTest::newRow("a quoted value") << "python3 -P -m hearthwire --json '--providers=claude'" << true << false;
+        QTest::newRow("a quoted value, refresh") << "env HEARTHWIRE_RUN=2 python3 -P -m hearthwire --json '--providers=claude'"
+                                                 << true << true;
 
-        QTest::newRow("no --providers") << "env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --json" << false;
-        QTest::newRow("no --json") << "env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --providers=claude" << false;
-        QTest::newRow("swapped") << "env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --providers=claude --json" << false;
-        QTest::newRow("an extra option") << "env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --json --providers=claude --verbose" << false;
-        QTest::newRow("an option before") << "env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --debug --json --providers=claude" << false;
-        QTest::newRow("--providers as two words") << "python3 -P -m hearthwire --json --providers claude" << false;
-        QTest::newRow("--json twice") << "python3 -P -m hearthwire --json --json --providers=claude" << false;
-        QTest::newRow("--providers twice") << "python3 -P -m hearthwire --json --providers=claude --providers=codex" << false;
-        QTest::newRow("upper-case id") << "python3 -P -m hearthwire --json --providers=Claude" << false;
-        QTest::newRow("a stray comma") << "python3 -P -m hearthwire --json --providers=claude," << false;
-        QTest::newRow("a quoted value") << "python3 -P -m hearthwire --json '--providers=claude'" << true;
-        QTest::newRow("setup") << "python3 -P -m hearthwire --omarchy-setup status" << false;
-        QTest::newRow("agents-panel clear") << "python3 -P -m hearthwire --agents-panel clear" << false;
-        QTest::newRow("vault") << "env HEARTHWIRE_RUN=3 HEARTHWIRE_APPLET=2147483648 python3 -P -m hearthwire --vault status" << false;
-        QTest::newRow("install info") << "python3 -P -s -m hearthwire --install-info" << false;
-        QTest::newRow("refused command") << "python3 -P -m hearthwire --json --providers=claude; id" << false;
+        QTest::newRow("no --providers") << "env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --json" << false << false;
+        QTest::newRow("no --json") << "env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --providers=claude" << false << false;
+        QTest::newRow("swapped") << "env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --providers=claude --json" << false << false;
+        QTest::newRow("an extra option") << "env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --json --providers=claude --verbose" << false
+                                         << false;
+        QTest::newRow("an option before") << "env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --debug --json --providers=claude" << false
+                                          << false;
+        QTest::newRow("--providers as two words") << "python3 -P -m hearthwire --json --providers claude" << false << false;
+        QTest::newRow("--json twice") << "python3 -P -m hearthwire --json --json --providers=claude" << false << false;
+        QTest::newRow("--providers twice") << "python3 -P -m hearthwire --json --providers=claude --providers=codex" << false << false;
+        QTest::newRow("upper-case id") << "python3 -P -m hearthwire --json --providers=Claude" << false << false;
+        QTest::newRow("a stray comma") << "python3 -P -m hearthwire --json --providers=claude," << false << false;
+        QTest::newRow("setup") << "python3 -P -m hearthwire --omarchy-setup status" << false << false;
+        QTest::newRow("setup, run word") << "env HEARTHWIRE_RUN=4 python3 -P -m hearthwire --omarchy-setup status" << false << false;
+        QTest::newRow("agents-panel clear") << "python3 -P -m hearthwire --agents-panel clear" << false << false;
+        QTest::newRow("vault") << "env HEARTHWIRE_RUN=3 HEARTHWIRE_APPLET=2147483648 python3 -P -m hearthwire --vault status" << false
+                               << false;
+        QTest::newRow("install info") << "python3 -P -s -m hearthwire --install-info" << false << false;
+        QTest::newRow("refused command") << "env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --json --providers=claude; id" << false
+                                         << false;
     }
 
     void omarchyVariablesOnlyForTheUsageShape()
     {
         QFETCH(QString, source);
         QFETCH(bool, usage);
+        QFETCH(bool, refresh);
         const HelperCommand command = HelperCommand::parse(source);
         QCOMPARE(ProcessRunner::isUsageCommand(command), usage);
         using Env = QList<QPair<QString, QString>>;
         const Env both{{QStringLiteral("HEARTHWIRE_AGENTS_PANEL"), QStringLiteral("claude,grok")},
                        {QStringLiteral("HEARTHWIRE_OMARCHY_BAR"), QStringLiteral("1")}};
         ProcessRunner::setOmarchyFlags(true, {"grok", "claude"}, true);
-        QCOMPARE(ProcessRunner::omarchyEnvironment(command), usage ? both : Env());
+        QCOMPARE(ProcessRunner::omarchyEnvironment(command), refresh ? both : Env());
         // Each flag alone adds only its own variable.
         ProcessRunner::setOmarchyFlags(true, {}, false);
         const Env panel{{QStringLiteral("HEARTHWIRE_AGENTS_PANEL"), QStringLiteral("none")}};
-        QCOMPARE(ProcessRunner::omarchyEnvironment(command), usage ? panel : Env());
+        QCOMPARE(ProcessRunner::omarchyEnvironment(command), refresh ? panel : Env());
         ProcessRunner::setOmarchyFlags(false, {"claude"}, true);
         const Env bar{{QStringLiteral("HEARTHWIRE_OMARCHY_BAR"), QStringLiteral("1")}};
-        QCOMPARE(ProcessRunner::omarchyEnvironment(command), usage ? bar : Env());
+        QCOMPARE(ProcessRunner::omarchyEnvironment(command), refresh ? bar : Env());
         // Both flags off: nothing, whatever the provider list says.
         ProcessRunner::setOmarchyFlags(false, {"claude", "codex"}, false);
         QCOMPARE(ProcessRunner::omarchyEnvironment(command), Env());
@@ -547,11 +599,15 @@ private Q_SLOTS:
             const Env env = ProcessRunner::omarchyEnvironment(HelperCommand::parse(QString::fromLatin1(source)));
             return env.isEmpty() ? QStringLiteral("<no variable>") : env.first().second;
         };
-        QCOMPARE(listed("python3 -P -m hearthwire --json --providers=codex"), QStringLiteral("claude,codex,grok"));
-        QCOMPARE(listed("python3 -P -m hearthwire --json --providers=devin"), QStringLiteral("claude,codex,grok"));
-        QCOMPARE(listed("python3 -P -m hearthwire --json --providers="), QStringLiteral("claude,codex,grok"));
-        QCOMPARE(listed("python3 -P -m hearthwire --json --providers=claude,codex,grok"), QStringLiteral("claude,codex,grok"));
-        QCOMPARE(listed("python3 -P -m hearthwire --json --providers=codex --verbose"), QStringLiteral("<no variable>"));
+        QCOMPARE(listed("env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --json --providers=codex"), QStringLiteral("claude,codex,grok"));
+        QCOMPARE(listed("env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --json --providers=devin"), QStringLiteral("claude,codex,grok"));
+        QCOMPARE(listed("env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --json --providers="), QStringLiteral("claude,codex,grok"));
+        QCOMPARE(listed("env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --json --providers=claude,codex,grok"),
+                 QStringLiteral("claude,codex,grok"));
+        QCOMPARE(listed("env HEARTHWIRE_RUN=1 python3 -P -m hearthwire --json --providers=codex --verbose"),
+                 QStringLiteral("<no variable>"));
+        // The Settings check of a subset: no variable at all.
+        QCOMPARE(listed("python3 -P -m hearthwire --json --providers=codex"), QStringLiteral("<no variable>"));
         ProcessRunner::setOmarchyFlags(false, {}, false);
     }
 
@@ -574,6 +630,9 @@ private Q_SLOTS:
         QTest::newRow("setup, both on") << setup << true << QStringList{"claude"} << true << "unset" << "unset";
         QTest::newRow("extra option, both on") << usage + QStringLiteral(" --verbose") << true << QStringList{"claude"} << true
                                                << "unset" << "unset";
+        // Task 017 H2a (review-h1 L4): configUsage.qml's check, flags on.
+        QTest::newRow("Settings check, both on") << QStringLiteral("python3 -P -m hearthwire --json --providers=claude,codex") << true
+                                                 << QStringList{"claude"} << true << "unset" << "unset";
     }
 
     void omarchyVariablesReachOnlyTheUsageRun()

@@ -111,6 +111,34 @@ target_sources(tst_tray PRIVATE ${hw_src}/Tray.h ${hw_src}/Tray.cpp)
 # none, a theme icon wins, and only lacking names use the bundle.
 hw_test(tst_iconsupport hwcompat_Kirigamiplugin Qt6::Quick Qt6::QuickControls2)
 
+# Task 017 H2a (security-h1 M1): core dumps off (CoreDumps.h) in a child of
+# the test, and in the real binary through a preloaded reporter (test-only,
+# never installed) that prints its RLIMIT_CORE as it ends.
+add_library(hw_core_limit_reporter MODULE core_limit_reporter.cpp)
+add_library(hw_core_limit_failer MODULE core_limit_failer.cpp)
+hw_test(tst_coredumps Qt6::Core)
+target_sources(tst_coredumps PRIVATE ${hw_src}/CoreDumps.h)
+add_dependencies(tst_coredumps hearthwire-hyprland hw_core_limit_reporter)
+target_compile_definitions(tst_coredumps PRIVATE HW_APP_BINARY="$<TARGET_FILE:hearthwire-hyprland>"
+    HW_CORE_REPORTER="$<TARGET_FILE:hw_core_limit_reporter>")
+hw_test(tst_coredumpfail Qt6::Core)
+add_dependencies(tst_coredumpfail hearthwire-hyprland hw_core_limit_failer)
+target_compile_definitions(tst_coredumpfail PRIVATE HW_APP_BINARY="$<TARGET_FILE:hearthwire-hyprland>"
+    HW_CORE_FAILER="$<TARGET_FILE:hw_core_limit_failer>")
+# Where the core hard limit is already 0 the binary rows can prove nothing
+# and skip: ctest then lists the test as skipped, never as a quiet pass.
+set_tests_properties(tst_coredumps PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP   : TestCoreDumps::")
+
+# Review F2: the rows above skip where the core hard limit is already 0 (the
+# gate's container), so a static check pins main()'s first statement:
+# `if (!hwDisableCoreDumps()) { ... return 1; }`, and its own mutation rows.
+add_test(NAME app_core_dumps_first COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_core_dumps_first.py
+    ${hw_src}/main.cpp)
+set_tests_properties(app_core_dumps_first PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
+add_test(NAME app_core_dumps_first_selftest COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_core_dumps_first.py
+    --self-test)
+set_tests_properties(app_core_dumps_first_selftest PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
+
 # AppTools (R4 P2b/P2c): present()'s steps and token order, About's values
 # against plasmoid/metadata.json and the .desktop file. No bus.
 hw_test(tst_apptools hwcompat_Plasmoidplugin hwcompat_Plasma5Support Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Widgets)

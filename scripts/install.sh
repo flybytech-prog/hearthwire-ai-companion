@@ -222,6 +222,15 @@ if [ "$uninstall_web_data" = true ]; then
             exit 1
         fi
     }
+    # The list of http sites whose "not secure" warning was confirmed (browsing
+    # history) goes the same way; the helper replies ok also when there is none.
+    clear_http_warned() {
+        if ! warned_reply=$(PYTHONPATH="$project_directory/src" PYTHONDONTWRITEBYTECODE=1 python3 -P -m hearthwire --chat-http-warned clear </dev/null) \
+            || [ "$warned_reply" != '{"ok":true,"origins":[]}' ]; then
+            echo "Deleted the Hearthwire chat sign-in data, but could not delete the list of confirmed http sites (the folder hearthwire/chat-http-warned in ${XDG_DATA_HOME:-$HOME/.local/share}). Delete it by hand." >&2
+            exit 1
+        fi
+    }
     # The usage alert events file and the app and settings icons go too, but
     # only once the data is gone. rm unlinks a symlink, never its target.
     remove_installed_files() {
@@ -241,6 +250,7 @@ if [ "$uninstall_web_data" = true ]; then
     case "$reply" in
         '{"ok":true,"removed":[]}')
             clear_usage_history
+            clear_http_warned
             remove_installed_files
             echo "No Hearthwire chat sign-in data found."
             report_kept_backup
@@ -248,6 +258,7 @@ if [ "$uninstall_web_data" = true ]; then
         '{"ok":true,"removed":["'*'"]}')
             # Categories, in this order: vault, vault-keys, wallet-entry.
             clear_usage_history
+            clear_http_warned
             remove_installed_files
             case "$reply" in *'"vault"'*) echo "Deleted: encrypted chat folder (saved chat sign-ins)." ;; esac
             case "$reply" in *'"vault-keys"'*) echo "Deleted: KDE Wallet unlock slot of the encrypted chat folder." ;; esac

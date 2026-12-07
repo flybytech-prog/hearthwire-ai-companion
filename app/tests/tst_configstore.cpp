@@ -356,6 +356,117 @@ private Q_SLOTS:
         QCOMPARE(readAll(m_file), document({}));
     }
 
+    // --- Task 017 H2a (review-h1 L3): a store that can't save says so, with
+    // the path and the fix, never a value.
+    void saveProblemAtOpen_data()
+    {
+        QTest::addColumn<int>("folderMode");
+        QTest::addColumn<int>("fileMode");
+        QTest::addColumn<int>("problem");
+        QTest::newRow("private") << 0700 << 0600 << int(ConfigStore::Problem::None);
+        QTest::newRow("folder 0755") << 0755 << 0600 << int(ConfigStore::Problem::FolderOpen);
+        QTest::newRow("folder 0750") << 0750 << 0600 << int(ConfigStore::Problem::FolderOpen);
+        QTest::newRow("file 0644") << 0700 << 0644 << int(ConfigStore::Problem::FileOpen);
+        QTest::newRow("file 0604") << 0700 << 0604 << int(ConfigStore::Problem::FileOpen);
+        // The folder is checked first: its fix comes first.
+        QTest::newRow("both open") << 0755 << 0644 << int(ConfigStore::Problem::FolderOpen);
+    }
+
+    void saveProblemAtOpen()
+    {
+        QFETCH(int, folderMode);
+        QFETCH(int, fileMode);
+        QFETCH(int, problem);
+        caseFolder(QString::number(folderMode, 8) + "-" + QString::number(fileMode, 8));
+        writeFile(m_file, document({{"refreshInterval", 98765}, {"chatUserSites", "planted-value-xyz"}}), fileMode);
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), mode_t(folderMode)), 0);
+        ConfigStore store;
+        load(store);
+        store.open(m_file);
+        ::chmod(QFile::encodeName(m_folder).constData(), 0700);
+        QCOMPARE(int(store.problem()), problem);
+        QString expected;
+        if (problem == int(ConfigStore::Problem::FolderOpen))
+            expected = "Settings can't be saved: the folder " + m_folder + " is open to other users. Fix it with \"chmod 700 "
+                + m_folder + "\", then restart Hearthwire.";
+        else if (problem == int(ConfigStore::Problem::FileOpen))
+            expected = "Settings can't be saved: the file " + m_file + " is open to other users. Fix it with \"chmod 600 "
+                + m_file + "\", then restart Hearthwire.";
+        QCOMPARE(store.problemText(), expected);
+        QVERIFY(!store.problemText().contains("planted-value-xyz"));
+        QVERIFY(!store.problemText().contains("98765"));
+    }
+
+    void saveProblemForALinkOrAnotherOwner()
+    {
+        const QString real = QDir(m_dir.path()).filePath("linked-target.json");
+        writeFile(real, document({}));
+        QVERIFY(QDir().mkpath(m_folder));
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0700), 0);
+        QVERIFY(QFile::link(real, m_file));
+        ConfigStore store;
+        load(store);
+        QVERIFY(!store.open(m_file));
+        QCOMPARE(store.problem(), ConfigStore::Problem::NotPrivate);
+        QCOMPARE(store.problemText(),
+                 "Settings can't be saved: " + m_file
+                     + " is a link, isn't yours, isn't a normal file or folder, or is too large. "
+                       "Hearthwire uses its default settings until that is fixed.");
+    }
+
+    // A missing file is no problem; a fresh store has none either.
+    void noProblemForAMissingFile()
+    {
+        ConfigStore store;
+        load(store);
+        QCOMPARE(store.problem(), ConfigStore::Problem::None);
+        QVERIFY(store.problemText().isEmpty());
+        QVERIFY(store.open(m_file));
+        QCOMPARE(store.problem(), ConfigStore::Problem::None);
+        QVERIFY(store.save());
+        QCOMPARE(store.problem(), ConfigStore::Problem::None);
+    }
+
+    // Opened up while the app runs: the failed save reports it, and the
+    // first save after the fix clears it again (with a signal each time).
+    void saveProblemFollowsTheSaves()
+    {
+        writeFile(m_file, document({}));
+        ConfigStore store;
+        load(store);
+        QVERIFY(store.open(m_file));
+        QSignalSpy changed(&store, &ConfigStore::problemChanged);
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0755), 0);
+        QVERIFY(!store.save());
+        QCOMPARE(store.problem(), ConfigStore::Problem::FolderOpen);
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(!store.save());
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0700), 0);
+        QVERIFY(store.save());
+        QCOMPARE(store.problem(), ConfigStore::Problem::None);
+        QVERIFY(store.problemText().isEmpty());
+        QCOMPARE(changed.count(), 2);
+    }
+
+    // A path a shell would split is quoted in the command, as sh reads it.
+    void theFixCommandQuotesThePath()
+    {
+        const QString base = QDir(m_dir.path()).filePath("it's a base");
+        const QString folder = base + "/hearthwire-hyprland";
+        const QString file = folder + "/settings.json";
+        writeFile(file, document({}));
+        QCOMPARE(::chmod(QFile::encodeName(folder).constData(), 0755), 0);
+        ConfigStore store;
+        load(store);
+        QVERIFY(!store.open(file));
+        ::chmod(QFile::encodeName(folder).constData(), 0700);
+        const QString quoted = "'" + QDir(m_dir.path()).filePath("it'\\''s a base") + "/hearthwire-hyprland'";
+        QCOMPARE(store.problemText(), "Settings can't be saved: the folder " + folder
+                                          + " is open to other users. Fix it with \"chmod 700 " + quoted
+                                          + "\", then restart Hearthwire.");
+    }
+
     void writesTheHelpersFormat()
     {
         ConfigStore store;

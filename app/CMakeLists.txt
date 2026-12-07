@@ -237,6 +237,7 @@ configure_file(src/AboutInfo.h.in ${HW_GENERATED}/AboutInfo.h @ONLY)
 # --- The app.
 qt_add_executable(hearthwire-hyprland
     src/main.cpp
+    src/CoreDumps.h
     src/LocalizedContext.h src/LocalizedContext.cpp
     src/IconProvider.h
     src/ImportPaths.h

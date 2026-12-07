@@ -1591,6 +1591,17 @@ def test_export_refuses_a_symlinked_rc_file_and_writes_nothing(config, tmp_path)
     assert not config.exists()
 
 
+def test_the_confirmed_http_sites_never_reach_a_backup_or_come_back_from_one(config):
+    # Task 017 H2c: the list moved to the helper's private store; the old rc key stays out both ways.
+    write_rc({"usageMode": "used"}, raw_lines=["chatHttpWarnedSites=http://secret-site.lan:80"])
+    assert run("export")["ok"] is True
+    text = (config / "settings-backup.json").read_text(encoding="utf-8")
+    assert "chatHttpWarnedSites" not in text and "secret-site" not in text
+    kept, dropped = backup.validate_settings(dict(GOOD, chatHttpWarnedSites=["http://secret-site.lan:80"]))
+    assert (kept, dropped) == (GOOD_KEPT, 1)
+    assert "chatHttpWarnedSites" not in run("import")["settings"]
+
+
 def test_export_never_changes_the_rc_file(config):
     path = write_rc(GOOD)
     before = (path.read_bytes(), os.stat(path).st_mtime_ns, os.stat(path).st_ino, stat.S_IMODE(os.stat(path).st_mode))

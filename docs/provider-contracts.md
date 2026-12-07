@@ -330,9 +330,15 @@ Navigation in a site view (main frame unless noted):
 - An `http:` address is not secure, so before the first open of a site the
   prompt says so ("not secure", Open / Cancel, Cancel is the default). It is
   asked once per site: the origin `http://host:port` (port 80 when absent)
-  is stored on Open in `chatHttpWarnedSites` (StringList, canonical origins
-  only, the newest 200; never in a settings backup), and later opens of that
-  site go straight through. The toolbar's **Open in browser** asks the same
+  is stored on Open (canonical origins only, the newest 200; never in a
+  settings backup), and later opens of that site go straight through. In
+  Plasma mode the helper keeps the list in a private file
+  (`--chat-http-warned`, see
+  [Confirmed http sites helper](#confirmed-http-sites-helper)); the main.xml
+  key `chatHttpWarnedSites` (StringList) only holds what an earlier build
+  stored there, until the one-time `import` moves it and the widget empties
+  the key. In app mode it
+  stays `chatHttpWarnedSites` in the app's `settings.json`. The toolbar's **Open in browser** asks the same
   way for an `http:` page. `https:` is unchanged.
 - A prompt a page asks for (a clicked link to another site, a clicked new
   window) appears only when the user gave real pointer or key input to that
@@ -762,8 +768,9 @@ never reads, and never appears in argv, the environment or a reply.
 Argument rules (argparse exits 2 with a usage message on stderr otherwise):
 
 - `--web-data`, `--vault`, `--prompts`, `--read-dropped`, `--port-owner`,
-  `--install-info`, `--usage-history`, `--settings-backup`, and `--migrate`
-  cannot be combined with each other or with `--json`, `--providers`,
+  `--install-info`, `--usage-history`, `--settings-backup`, `--migrate`, and
+  `--chat-http-warned` (see
+  [Confirmed http sites helper](#confirmed-http-sites-helper)) cannot be combined with each other or with `--json`, `--providers`,
   `--catalog`, or `--detect`.
 - `--method passphrase|wallet` needs `--vault unlock`, `add-key`, or
   `remove-key`; `add-key` and `remove-key` need `--method wallet`; `unlock`
@@ -1289,6 +1296,84 @@ Anything else is `invalid` and the shown series are dropped. Only
 `legacy-data` has its own notice; the helper's text is never shown. Each
 reading's sparkline (`usageSparkline`, standard layout only) is drawn from
 these points.
+
+## Confirmed http sites helper
+
+Task 017 H2c (`src/hearthwire/core/httpwarned.py`). The origins whose "http
+is not secure" warning the user confirmed (Chat tab above) are a piece of
+browsing history, so in Plasma mode the helper keeps them in a private file
+instead of Plasma's rc file (mode `0644` on most systems). No network, no
+credentials.
+
+- `$XDG_DATA_HOME` (when absolute, else `~/.local/share`)`/hearthwire/chat-http-warned/`
+  (`0700`) holds `sites.json` and `sites.lock` (both `0600`, the lock
+  empty). Every folder is opened through `webdata.open_base` /
+  `open_child_dir` (no symlinks, owner checked); a group or other bit on the
+  folder or a file is taken away. One list for every widget of the user.
+- `sites.json` is `{"format":"hearthwire-http-warned","version":1,"origins":[...]}`.
+  A corrupt, duplicate-key, oversized (over 64 KiB), too deep (over 3) or
+  wrong-format file counts as empty; odd and repeated entries are skipped.
+- An origin is exactly what ChatSites.js `httpWarnOrigin` writes and
+  `cleanWarnedSites` keeps: a fullmatch of
+  `http://(\[::1\]|[a-z0-9.-]+):([1-9][0-9]{0,4})`, the host not starting
+  with `.` and without `..`, the port at most 65535, at most 300 characters
+  in all. The list holds no repeats and at most 200, the newest; an origin
+  already there keeps its place.
+- Writes (`add`, `import`) hold an `flock` on `sites.lock` (2 s wait, else
+  `busy`), delete stray temporaries, write an `O_EXCL|O_NOFOLLOW` temporary
+  (`0600`), fsync it, `os.replace` it with directory descriptors and fsync
+  the folder, and write nothing when the bytes would not change. `clear`
+  deletes the folder under the lock.
+
+| Command | Does | Success reply |
+| --- | --- | --- |
+| `--chat-http-warned list` | The stored origins, oldest first; creates nothing | `{"ok":true,"origins":["http://host:port",...]}` |
+| `--chat-http-warned add --origin ORIGIN` | Adds ORIGIN last (newest) unless it is there, keeps the newest 200, replies as `list` | the same |
+| `--chat-http-warned import --applet N` | One-time move (Plasma mode only): reads widget N's `chatHttpWarnedSites` from Plasma's rc file itself (as `--settings-backup export`, core/appletconfig.py), skips odd entries, puts them before the stored ones, keeps the newest 200, replies as `list`. A key that is missing or empty imports nothing; a value that is not a readable list is `settings-unreadable` and stores nothing, so the widget keeps its key; running it again changes nothing | the same |
+| `--chat-http-warned clear` | Deletes `chat-http-warned/` (nothing there is success) | `{"ok":true,"origins":[]}` |
+
+`--origin` is required with `add` and refused otherwise; a value that is not
+an origin as above is a usage error (exit 2, the value never echoed), and the
+module refuses it as `bad-origin` too. `--applet N` (1 to 2147483648) is
+required with `import` and refused otherwise. `--chat-http-warned` stands
+alone; otherwise argparse exits 2.
+
+Errors (`{"ok":false,"error":"<code>"}`, exit 0): `bad-origin`, `symlink` (a
+folder or file of ours is a symlink), `not-directory`, `not-owned`, `busy`
+(`add`, `import`, `clear`), `legacy-data` (`add`, `import`: the previous
+version's data still waits for the installer), `applet-not-found` (`import`:
+no widget N of ours in the rc files, two of them, the app's id in Plasma
+mode, or any `import` in app mode), `settings-unreadable` (`import`: an rc
+file is a symlink, someone else's, not a regular file or too large, or the key's value is not a readable list),
+`os-error` (anything else). Errors never carry an origin or a path; the
+origins appear only in a success reply on stdout, never on stderr or in a
+log.
+
+`import` reads the rc file itself so the list never passes through argv,
+which every local user can read through `/proc`. `add` does carry one
+origin in argv for the moment the helper runs, as the whole address then is
+in the browser's own command line. The widget passes it in single quotes:
+`[::1]` holds the shell's glob characters.
+
+The Hyprland / Omarchy app always starts the helper with `python3 -P -s`
+(`-s` leaves the user site off `sys.path`), so a helper installed by
+`scripts/install.sh` into `~/.local` is not used by the app, only the packaged
+`hearthwire-helper`.
+
+### How the plasmoid uses it (H2d)
+
+Plasma mode only; the app keeps `chatHttpWarnedSites` in its `settings.json`
+(`0600`) and never runs this command.
+
+- At start: `env HEARTHWIRE_RUN=<run> python3 -P -m hearthwire --chat-http-warned list`
+  fills the in-memory list. When the rc key still holds entries, first
+  `... --chat-http-warned import --applet <Plasmoid.id>`, then, on `ok`, the
+  widget sets `chatHttpWarnedSites` to `[]` (the key never comes back).
+- On Open after the warning: `... --chat-http-warned add --origin '<httpWarnOrigin(url)>'`,
+  and the reply's `origins` replace the in-memory list.
+- A reply is used only with exit code 0, one JSON object with exactly the
+  keys above, every origin passing `httpWarnOrigin(item) === item`, at most
+  200, and a known error code; anything else leaves the list as it was.
 
 ## Settings backup helper
 

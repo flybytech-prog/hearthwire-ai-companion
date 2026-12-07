@@ -335,6 +335,29 @@ Item {
             check("Apply disables Apply", settings.applyEnabled === false)
             check("settings file is 0600", App.fileMode() === 384, "mode " + App.fileMode().toString(8))
             check("main.qml sees the applied value", appWindow.plasmoidItem.refreshInterval === 60)
+            // Task 017 H2a (review-h1 L3): a settings folder opened up while
+            // the app runs: the next save fails and Settings says so.
+            check("no \"can't be saved\" notice while saving works",
+                  settings.notSavedShown === false && App.settingsProblem === "")
+            check("the settings folder can be opened up for the check", App.setSettingsFolderMode(493))
+            config.writeConfig()
+            return 200
+        },
+        function () {
+            var folder = App.settingsFile().replace(/\/settings\.json$/, "")
+            check("a failed save shows the \"can't be saved\" notice with the folder and the fix",
+                  settings.notSavedShown === true
+                  && settings.notSavedText.indexOf("Settings can't be saved: the folder " + folder + " ") === 0
+                  && settings.notSavedText.indexOf("chmod 700 ") > 0,
+                  "'" + settings.notSavedText + "'")
+            check("the settings folder can be closed again", App.setSettingsFolderMode(448))
+            config.writeConfig()
+            return 200
+        },
+        function () {
+            check("the notice goes once a save works again",
+                  settings.notSavedShown === false && App.settingsProblem === "" && App.fileMode() === 384,
+                  "'" + settings.notSavedText + "'")
             page.cfg_usageMode = "used"
             settings.cancel()
             return 200

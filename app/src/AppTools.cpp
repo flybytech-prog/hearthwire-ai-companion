@@ -13,6 +13,7 @@
 #include <QGuiApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -37,8 +38,16 @@ AppTools::AppTools(PlasmoidHost *host, SingleInstance *instance, QObject *parent
     , m_host(host)
     , m_instance(instance)
 {
-    if (ConfigStore *config = store())
+    if (ConfigStore *config = store()) {
         connect(config, &ConfigStore::appFlagsChanged, this, &AppTools::appFlagsChanged);
+        connect(config, &ConfigStore::problemChanged, this, &AppTools::settingsProblemChanged);
+    }
+}
+
+QString AppTools::settingsProblem() const
+{
+    ConfigStore *config = store();
+    return config ? config->problemText() : QString();
 }
 
 void AppTools::setTray(Tray *tray)
@@ -287,6 +296,14 @@ int AppTools::fileMode() const
     if (!fixtures() || ::lstat(QFile::encodeName(file).constData(), &info) != 0)
         return -1;
     return int(info.st_mode & 07777);
+}
+
+bool AppTools::setSettingsFolderMode(int mode) const
+{
+    if (!fixtures() || file.isEmpty() || mode < 0 || mode > 0777)
+        return false;
+    const QByteArray folder = QFile::encodeName(QFileInfo(file).absolutePath());
+    return ::chmod(folder.constData(), mode_t(mode)) == 0;
 }
 
 QVariant AppTools::storedValue(const QString &key) const

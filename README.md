@@ -533,6 +533,10 @@ needs no Plasma, no KDE libraries and no bar. It is for Arch-based systems
 there is no prebuilt app package. Its optional [Omarchy extras](docs/omarchy.md)
 live in **Settings → Omarchy**.
 
+The app always starts the helper with `python3 -P -s`, so it uses only the
+installed `hearthwire-helper` package, never a copy that `scripts/install.sh`
+put in `~/.local`.
+
 **Requirements.** Hyprland, Qt 6.8 or newer (`qt6-base`, `qt6-declarative`,
 `qt6-wayland`, `qt6-svg`) and Qt WebEngine (`qt6-webengine`) for the Chat tab;
 `pacman` pulls these in. Optional, the same as for the widget: `gocryptfs` and
@@ -656,9 +660,12 @@ What stays in your home folder, for you to delete if you want:
 `~/.cache/hearthwire-hyprland/` (Qt's shader and pipeline caches, made at the
 app's first start; safe to delete),
 `~/.local/share/hearthwire/` (the encrypted folder if you didn't delete it, the
-usage history and the settings backup's signing key),
-`~/.config/hearthwire/settings-backup.json` if you made a backup, and
-`~/.local/state/hearthwire/` (the record of the extras and the bar file). See
+usage history, the settings backup's signing key and, if you also use the
+Plasma widget, its confirmed http sites),
+`~/.config/hearthwire/settings-backup.json` if you made a backup,
+`~/.local/state/hearthwire/` (the record of the extras and the bar file), and
+`~/.config/hypr/*.hearthwire-backup-*` (copies of your Hyprland config the app
+made before each change to the key; safe to delete). See
 [Privacy](docs/privacy.md) for what each file holds.
 
 ## Install from a package
@@ -763,9 +770,12 @@ What a package leaves to you:
   ```bash
   python3 -P -m hearthwire --web-data purge
   python3 -P -m hearthwire --usage-history clear --all
+  python3 -P -m hearthwire --chat-http-warned clear
   ```
 
-  Each prints `{"ok":true,…}` when it worked. A settings backup
+  Each prints `{"ok":true,…}` when it worked. The last one deletes the list
+  of http sites whose "not secure" warning you confirmed
+  (`~/.local/share/hearthwire/chat-http-warned/`). A settings backup
   (`~/.config/hearthwire/settings-backup.json`) and its signing key
   (`~/.local/share/hearthwire/backup-key`) stay; delete them by hand if you
   don't want them.
@@ -857,7 +867,8 @@ encrypted folder in the Chat tab (or turn Stay signed in off), then run:
 ```
 
 It deletes the encrypted folder (with its KDE Wallet key, if you set that
-up), the usage history of every widget if there is any, the notification
+up), the usage history of every widget and the list of http sites you
+confirmed in the Chat tab if there is any, the notification
 events file (`knotifications6/hearthwire.notifyrc`) and the icons
 (`icons/hicolor/scalable/apps/hearthwire*.svg`, the four listed above) and
 nothing else, and refuses while the folder is unlocked. A settings backup

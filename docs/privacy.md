@@ -157,8 +157,10 @@ How to delete it:
 - Either also deletes the shared `history.json` an earlier build may have
   left, and the `usage-history` folder once no widget's file is left in it.
 - `scripts/install.sh --uninstall-web-data` deletes the history of every
-  widget (the whole `usage-history` folder), after the chat sign-in data. If
-  it can't, it says so and asks you to delete the folder by hand. It doesn't
+  widget (the whole `usage-history` folder), after the chat sign-in data, and
+  the list of http sites whose "not secure" warning you confirmed (the
+  `chat-http-warned` folder). If it can't, it says so and asks you to delete
+  the folder by hand. It doesn't
   change the setting: a widget that still has history on starts recording
   again.
 - Removing the widget from the panel does not delete it.
@@ -741,7 +743,7 @@ What Encrypted mode does not protect against:
 | Downloads | Only files you approve, saved to your Downloads folder | Same |
 | Uploads | Read-only, from files you pick in the file dialog | Same |
 | Page console messages | Discarded; never written to the journal | Same |
-| Links opened in your browser | Only after you confirm: `https://`, or `http://` after a once-per-site "not secure" warning (the sites you confirmed are kept in `chatHttpWarnedSites`, plain text, as origins such as `http://host:port`, at most 200, never in a settings backup). Handed to your default browser, which may keep them in its history; the address briefly appears in that browser's process arguments | Same, through the desktop portal; `chatHttpWarnedSites` is in the app's `settings.json` |
+| Links opened in your browser | Only after you confirm: `https://`, or `http://` after a once-per-site "not secure" warning. The sites you confirmed are kept by the helper as origins such as `http://host:port` (at most 200, the newest) in `~/.local/share/hearthwire/chat-http-warned/sites.json` (folder `0700`, file `0600`: only you can read it), never in Plasma's configuration file or a settings backup; a widget that kept them in `chatHttpWarnedSites` before moves them there once and empties that key. When you confirm one, its origin is in the helper's command line for a moment, as the whole address then is in the browser's. Handed to your default browser, which may keep them in its history; the address briefly appears in that browser's process arguments | Same, through the desktop portal; the confirmed sites are `chatHttpWarnedSites` in the app's `settings.json` (`0600`) |
 
 The configuration file is readable by other users on many systems (mode
 `0644`), so the enabled sites and their zoom levels can be seen by anyone who
@@ -752,6 +754,8 @@ only in these places: the Antigravity token cache described above; only if
 you choose Encrypted, the encrypted folder (written by Qt WebEngine through
 gocryptfs) and, with Unlock with KDE Wallet, its key slot next to it; only if
 you turn on Usage history, the [usage history](#usage-history) folder; only
+after you confirm an http link's warning, the list of confirmed sites
+(`~/.local/share/hearthwire/chat-http-warned/`, see the table above); only
 when you export (button, menu or Automatic backup), the
 [settings backup](#settings-backup) file and, the first time, its
 [backup key](#backup-identity) (`~/.local/share/hearthwire/backup-key`); and, only
@@ -1175,7 +1179,8 @@ It does not protect against:
 - swap, hibernation, core dumps, or clipboard managers, unless configured as
   below;
 - other local users seeing, in the process list, the path of a file dropped
-  on the Ollama chat (and, with Usage history on, its percentages), unless
+  on the Ollama chat (and, with Usage history on, its percentages, and the
+  origin of an http site at the moment you confirm its warning), unless
   `/proc` is mounted with `hidepid` as below.
 
 The settings backup's [identity](#backup-identity) protects against:
@@ -1216,12 +1221,19 @@ It does not protect against:
   usage history and the settings backup (if you have them), and memory paged
   out to disk (or a hibernation image) is readable later.
   The encrypted folder for saved sign-ins stays protected either way.
-- Disable stored core dumps: for systemd-coredump, create
-  `/etc/systemd/coredump.conf.d/50-no-storage.conf` with `[Coredump]` and
-  `Storage=none`. A Plasma crash dump would contain chat pages, Off-mode
+- Disable stored core dumps for the Plasma widget: for systemd-coredump,
+  create `/etc/systemd/coredump.conf.d/50-no-storage.conf` with `[Coredump]`
+  and `Storage=none`. The widget runs inside plasmashell, which Hearthwire
+  doesn't control, so a Plasma crash dump would contain chat pages, Off-mode
   sessions and cookies, the Ollama conversation, provider tokens and, while
   the folder is unlocked, the saved sign-ins Plasma has read from it; an
-  Ollama crash dump would contain its context.
+  Ollama crash dump would contain its context. The Hyprland / Omarchy app
+  needs no setting for itself: it turns its own core dumps off at start
+  (core size limit 0, which its Qt WebEngine processes inherit), as
+  `hearthwire-askpass` and the helper's encrypted-folder worker do. The
+  helper itself, also when the widget starts it, sets its core size limit to
+  0 (soft and hard) first thing, so a helper run never dumps core. The
+  setting still covers Ollama and the rest of your system.
 - Text you copy is handled by your clipboard manager. If Klipper (or another
   clipboard manager) keeps its history across sessions, copied chat text
   (including Ollama replies and code blocks) may be written to disk. Pages

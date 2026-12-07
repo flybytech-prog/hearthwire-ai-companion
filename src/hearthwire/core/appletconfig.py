@@ -86,6 +86,7 @@ CONFIG_ENTRIES: dict[str, tuple[str, object]] = {
     "tooltipMetrics": ("String", ""),
     "shortcutOpens": ("String", "popup"),
     "chatSiteZoom": ("String", "{}"),
+    # Read only by --chat-http-warned import (task 017 H2c), never by a backup (settingsbackup.EXCLUDED_KEYS).
     "chatHttpWarnedSites": ("StringList", []),
     "alertLowEnabled": ("Bool", False),
     "alertLowPercent": ("Int", 20),
