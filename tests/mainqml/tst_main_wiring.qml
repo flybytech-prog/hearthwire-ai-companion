@@ -1159,7 +1159,7 @@ TestCase {
     function test_settingsDeleteNeverShowsHelperText() {
         var page = generalPage()
         pressDelete(page)
-        answer(page, "/home/soul/.local/share boom <b>secret</b>", 1)
+        answer(page, "/home/user/.local/share boom <b>secret</b>", 1)
         var text = generalPart(page, "usageHistoryStatus").text
         compare(text, "Couldn't delete the usage history. Try again in a moment.")
     }
@@ -1231,7 +1231,7 @@ TestCase {
 
     function test_clearMalformedReplyIsAFailure() {
         var main = mainClearing()
-        answer(main, "/home/soul secret", 1)
+        answer(main, "/home/user secret", 1)
         compare(main.historyNotice, clearNotice)
     }
 
@@ -1783,8 +1783,8 @@ TestCase {
     }
 
     function test_backupNeverShowsHelperText() {
-        checkBackupError("/home/soul/.config boom <b>secret</b>", 1, "Something went wrong with the backup. Nothing was changed.")
-        checkBackupError(JSON.stringify({ok: false, error: "/home/soul secret"}), 0, "Something went wrong with the backup. Nothing was changed.")
+        checkBackupError("/home/user/.config boom <b>secret</b>", 1, "Something went wrong with the backup. Nothing was changed.")
+        checkBackupError(JSON.stringify({ok: false, error: "/home/user secret"}), 0, "Something went wrong with the backup. Nothing was changed.")
     }
 
     // --- Task 007: Automatic backup, the panel menu, the origin line ---------
@@ -1883,8 +1883,8 @@ TestCase {
             {tag: "settings-unreadable", reply: {ok: false, error: "settings-unreadable"}, text: read},
             {tag: "os-error", reply: {ok: false, error: "os-error"}, text: other},
             {tag: "damaged", reply: {ok: false, error: "damaged"}, text: other},
-            {tag: "helper text", reply: {ok: false, error: "/home/soul/.config <b>x</b>"}, text: other},
-            {tag: "bad reply", reply: "not json /home/soul", text: other}
+            {tag: "helper text", reply: {ok: false, error: "/home/user/.config <b>x</b>"}, text: other},
+            {tag: "bad reply", reply: "not json /home/user", text: other}
         ]
     }
 

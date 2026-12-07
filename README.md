@@ -4,7 +4,7 @@
 
 # Hearthwire — your AI companion
 
-**Chat with AI, privately, right from your KDE Plasma panel — and keep an eye on your AI subscriptions.**
+**Chat with AI, privately, right from your KDE Plasma panel or your Hyprland/Omarchy desktop — and keep an eye on your AI subscriptions.**
 
 [![Tests](https://github.com/flybytech-prog/hearthwire-ai-companion/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/flybytech-prog/hearthwire-ai-companion/actions/workflows/tests.yml)
 [![KDE Plasma 6](https://img.shields.io/badge/KDE%20Plasma-6-1d99f3?logo=kde&logoColor=white)](https://kde.org/plasma-desktop/)
@@ -26,6 +26,12 @@ it and a popup opens with two tabs:
 Security comes first: sign-ins live in memory unless you choose an
 **encrypted, passphrase-protected** folder, and the Ollama chat never leaves
 plasmashell's memory.
+
+Not on Plasma? **`hearthwire-hyprland`** is the same Chat and Usage as a
+separate Qt app for Hyprland and Omarchy (Arch-based systems), with optional
+Omarchy extras: a key, the tray, entries in Omarchy's Agents panel and a bar
+module. It needs no Plasma, no KDE libraries and no bar. See
+[Hyprland / Omarchy app](#hyprland--omarchy-app).
 
 ## Screenshots
 
@@ -55,6 +61,22 @@ plasmashell's memory.
 </tr>
 <tr>
 <td align="center" colspan="2"><img src="docs/settings-chat.png" alt="Settings, Chat page: the list of chat sites, including the built-in Ollama chat, and the Open first choice" width="400"><br><sub>Settings → Chat</sub></td>
+</tr>
+</table>
+
+**Hyprland / Omarchy app** (`hearthwire-hyprland`)
+
+<table>
+<tr>
+<td align="center"><img src="docs/app-usage.png" alt="The Hearthwire app on Omarchy, Usage tab: Claude Code (Max), Codex (Plus) and Cursor (Pro) with colored meters for each window, the time to each reset, and Cursor's extra usage" width="400"><br><sub>Usage tab in the app</sub></td>
+<td align="center"><img src="docs/app-chat.png" alt="The Hearthwire app's Chat tab with the site picker (ChatGPT selected) and ChatGPT's signed-out start page open" width="400"><br><sub>Chat tab in the app</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/app-tray.png" alt="Hearthwire's heart in the Omarchy bar tray with its menu: Show Hearthwire, Refresh, Settings and Quit Hearthwire" width="400"><br><sub>Tray icon and its menu</sub></td>
+<td align="center"><img src="docs/app-settings-omarchy.png" alt="The app's Settings, Omarchy page: keep running in the background, start at login, tray icon, the shortcut with Change key and Remove, and the Agents panel with a switch per provider" width="400"><br><sub>Settings → Omarchy</sub></td>
+</tr>
+<tr>
+<td align="center" colspan="2"><img src="docs/app-omarchy-bar.png" alt="Omarchy's bar with the Hearthwire usage entry, and the Agents panel open with Claude Code, Codex and Cursor (Hearthwire) rows, each with its plan and meters" width="590"><br><sub>Bar entry and Omarchy's Agents panel</sub></td>
 </tr>
 </table>
 
@@ -502,6 +524,141 @@ module. All are off by default and each has a Remove. See
 [Omarchy extras](docs/omarchy.md), including how to remove them by hand, and
 [Privacy](docs/privacy.md#omarchy-extras-hearthwire-hyprland).
 
+## Hyprland / Omarchy app
+
+`hearthwire-hyprland` is Hearthwire as a Qt app for Hyprland and Omarchy:
+the same Usage and Chat tabs, with the same helper, in its own window. It
+needs no Plasma, no KDE libraries and no bar. It is for Arch-based systems
+(Omarchy is one) and is built on your computer from the release's PKGBUILD:
+there is no prebuilt app package. Its optional [Omarchy extras](docs/omarchy.md)
+live in **Settings → Omarchy**.
+
+**Requirements.** Hyprland, Qt 6.8 or newer (`qt6-base`, `qt6-declarative`,
+`qt6-wayland`, `qt6-svg`) and Qt WebEngine (`qt6-webengine`) for the Chat tab;
+`pacman` pulls these in. Optional, the same as for the widget: `gocryptfs` and
+`fuse3` for Stay signed in, `libsecret` (`secret-tool`) and `openssl` to
+unlock that folder with your keyring, and Ollama for the Ollama chat.
+
+### Install
+
+Download these files from the
+[latest release](https://github.com/flybytech-prog/hearthwire-ai-companion/releases/latest)
+into one empty folder: `SHA256SUMS`, `hearthwire-helper-1.2.0-1-any.pkg.tar.zst`
+(the helper), `hearthwire-1.2.0.tar.gz` (the source) and
+`PKGBUILD-hearthwire-hyprland`. Then check them, install the helper, and build
+and install the app:
+
+```bash
+# 1. Required: the release workflow signed SHA256SUMS (needs the GitHub CLI)
+gh attestation verify ./SHA256SUMS --repo flybytech-prog/hearthwire-ai-companion \
+  --signer-workflow flybytech-prog/hearthwire-ai-companion/.github/workflows/release.yml \
+  --source-ref refs/tags/v1.2.0 --deny-self-hosted-runners
+
+# 2. Required: every file you downloaded matches the checked SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+
+# 3. The helper, then the app
+sudo pacman -U ./hearthwire-helper-1.2.0-1-any.pkg.tar.zst
+mv PKGBUILD-hearthwire-hyprland PKGBUILD
+makepkg -si
+```
+
+Both checks are needed, in this order. Step 1 proves that `SHA256SUMS` was
+made by this repository's release workflow for the tag `v1.2.0` on GitHub's
+own runners; step 2 then ties every other file to it. `sha256sum` alone only
+catches a broken download: anyone who can swap the files can swap
+`SHA256SUMS` too. The release's PKGBUILD also carries the source file's
+sha256, so `makepkg` refuses any other `hearthwire-1.2.0.tar.gz`.
+
+If the 1.1.0 Plasma widget is installed on the same computer, install the
+helper together with the 1.2.0 widget in step 3, in one command (pacman
+refuses the helper alone, because it takes over files of the old widget
+package):
+
+```bash
+sudo pacman -U ./hearthwire-helper-1.2.0-1-any.pkg.tar.zst ./hearthwire-1.2.0-1-any.pkg.tar.zst
+```
+
+`makepkg -si` builds the app from the checked source file next to the
+PKGBUILD, installs the build tools and Qt libraries it needs through `pacman`,
+and installs `hearthwire-hyprland`. It never runs as root, and the package
+runs no install script. Start **Hearthwire** from the launcher, or run
+`hearthwire-hyprland`. The widget package is not needed. If you also want the
+Plasma widget on the same computer, install `hearthwire` from the release too
+(see below): both use the one helper.
+
+### Upgrading
+
+**Later app versions (1.2.0 and on).** The app and the widget each need the
+helper of exactly their own version, so pacman can only move all of them at
+once: build the new app first, then install the new helper, the new widget
+(only if you have the widget) and the new app in **one** `pacman -U`. In an
+empty folder with the new release's files, checked as in steps 1 and 2 above
+(`VERSION` is the new version, for example `1.2.1`):
+
+```bash
+mv PKGBUILD-hearthwire-hyprland PKGBUILD
+# the build tools and Qt libraries (what makepkg -s would install)
+sudo pacman -S --needed --asdeps cmake ninja python qt6-base qt6-declarative qt6-wayland qt6-svg qt6-webengine
+# build only: the new helper isn't installed yet, so skip makepkg's dependency check
+makepkg --nodeps
+# one transaction; leave out the widget file if you don't use the widget
+sudo pacman -U ./hearthwire-helper-VERSION-1-any.pkg.tar.zst ./hearthwire-VERSION-1-any.pkg.tar.zst \
+  ./hearthwire-hyprland-*.pkg.tar.zst
+```
+
+`makepkg -s` or `-si` don't work here: they would look for the new
+`hearthwire-helper` in the Arch repositories, where it isn't, and installing
+the new helper first fails because the installed app still needs the old one.
+pacman still checks every dependency in the final `pacman -U`. Your settings,
+sign-ins and Omarchy extras stay as they are.
+
+**From 1.1.0:**
+
+- **The Plasma widget (Arch).** 1.1.0 was one `hearthwire` package; 1.2.0
+  moves the helper into `hearthwire-helper`. Install both 1.2.0 files in one
+  `pacman -U` command (see below). The new helper package takes over files the
+  old widget package owned, and pacman only allows that when both are in the
+  same transaction. Restart Plasma afterwards.
+- **Adding the app** next to the 1.1.0 widget (1.1.0 had no app): upgrade the
+  widget as above, helper and widget in one `pacman -U`, then build and
+  install the app with `makepkg -si` as in [Install](#install).
+- **Fedora and Ubuntu** keep one `hearthwire` package; install the new file as
+  usual.
+- **Going back to 1.1.0** on Arch: remove the 1.2.0 packages first
+  (`sudo pacman -R hearthwire-hyprland hearthwire hearthwire-helper`, leaving
+  out the ones you don't have), then install the 1.1.0 package. Your data
+  stays.
+
+### Uninstall
+
+1. **Remove the Omarchy extras first**, in the app: **Settings → Omarchy**,
+   press Remove for the key and window rules, Start at login and the bar
+   module, and switch the Agents panel off. Uninstalling the package does not
+   touch your home folder, so these would stay behind otherwise. If one
+   refuses to go, use the [manual steps](docs/omarchy.md#removing-by-hand).
+2. **Optional, to delete your chat sign-ins:** if you use Stay signed in,
+   delete the encrypted folder in **Settings → General → Privacy** (this also
+   deletes its keyring key). To delete the app's usage history as well, run
+   `HEARTHWIRE_FRONTEND=app python3 -P -m hearthwire --usage-history clear
+   --applet 2147483648` before the next step.
+3. **Remove the packages:**
+
+   ```bash
+   sudo pacman -R hearthwire-hyprland hearthwire-helper
+   ```
+
+   Leave out `hearthwire-helper` if the Plasma widget is installed; pacman
+   refuses to remove it while the widget needs it.
+
+What stays in your home folder, for you to delete if you want:
+`~/.config/hearthwire-hyprland/` (the app's settings),
+`~/.local/share/hearthwire/` (the encrypted folder if you didn't delete it, the
+usage history and the settings backup's signing key),
+`~/.config/hearthwire/settings-backup.json` if you made a backup, and
+`~/.local/state/hearthwire/` (the record of the extras and the bar file). See
+[Privacy](docs/privacy.md) for what each file holds.
+
 ## Install from a package
 
 Download the package for your system from the
@@ -509,35 +666,41 @@ Download the package for your system from the
 together with `SHA256SUMS`, check it, and install it:
 
 ```bash
+# 1. Required: the release workflow signed SHA256SUMS (needs the GitHub CLI)
+gh attestation verify ./SHA256SUMS --repo flybytech-prog/hearthwire-ai-companion \
+  --signer-workflow flybytech-prog/hearthwire-ai-companion/.github/workflows/release.yml \
+  --source-ref refs/tags/v1.2.0 --deny-self-hosted-runners
+
+# 2. Required: your download matches the checked SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 
-# Arch Linux, CachyOS, Manjaro
-sudo pacman -U ./hearthwire-1.1.0-1-any.pkg.tar.zst
+# Arch Linux, CachyOS, Manjaro: the helper and the widget, together (one command)
+sudo pacman -U ./hearthwire-helper-1.2.0-1-any.pkg.tar.zst ./hearthwire-1.2.0-1-any.pkg.tar.zst
 
 # Fedora KDE (Fedora 43 and 44)
-sudo dnf install ./hearthwire-1.1.0-1.fc44.noarch.rpm
+sudo dnf install ./hearthwire-1.2.0-1.fc44.noarch.rpm
 
 # Kubuntu / Ubuntu 26.04 LTS (the first Ubuntu LTS with Plasma 6)
-sudo apt install ./hearthwire_1.1.0-1_all.deb
+sudo apt install ./hearthwire_1.2.0-1_all.deb
 ```
 
 Then right-click the panel, choose **Add Widgets…**, search for
 **Hearthwire**, and add it. If it isn't listed yet, log out and in again.
 
-Each package also has a signed build provenance record, which says which
-workflow run built it from which commit. With the
-[GitHub CLI](https://cli.github.com) you can check it:
+On Arch the helper (`python3 -P -m hearthwire`, shared with the
+[Hyprland / Omarchy app](#hyprland--omarchy-app)) is its own package,
+`hearthwire-helper`, and the widget package, `hearthwire`, depends on it:
+install both in the same `pacman -U`. Fedora and Ubuntu keep one package.
 
-```bash
-gh attestation verify ./hearthwire-1.1.0-1-any.pkg.tar.zst \
-  --repo flybytech-prog/hearthwire-ai-companion \
-  --signer-workflow flybytech-prog/hearthwire-ai-companion/.github/workflows/release.yml \
-  --source-ref refs/tags/v1.1.0
-```
-
-Use the file name of the package you downloaded. The command prints the
-workflow and commit it was built from, and fails if the file was changed,
-was not signed by the release workflow, or was built from another tag.
+Both checks are needed, in this order. Step 1 (with the
+[GitHub CLI](https://cli.github.com)) checks the signed build provenance of
+`SHA256SUMS`: it prints the workflow and commit it was built from, and fails
+if the file was changed, was not signed by this repository's release
+workflow on GitHub's own runners, or was built from another tag. Step 2 then
+ties your package to it. `sha256sum` alone only catches a broken download:
+anyone who can swap the package can swap `SHA256SUMS` too. Each package has
+its own provenance record as well; to check one directly, run the same
+command with the package's file name instead of `./SHA256SUMS`.
 
 A package installs the same files as the script below, but for all users:
 the widget in `/usr/share/plasma/plasmoids/io.github.flybytechprog.hearthwire`,
@@ -586,8 +749,9 @@ What a package leaves to you:
 - **Restarting Plasma** after an upgrade, so the running widget picks up the
   new files: log out and in, or run
   `systemctl --user restart plasma-plasmashell.service`.
-- **Your data**: removing the package (`sudo pacman -R hearthwire`,
-  `sudo dnf remove hearthwire`, `sudo apt remove hearthwire`) deletes only
+- **Your data**: removing the package (Arch: `sudo pacman -R hearthwire
+  hearthwire-helper`; `sudo dnf remove hearthwire`; `sudo apt remove
+  hearthwire`) deletes only
   the package's files. Your usage history, settings backup, encrypted folder
   with its saved sign-ins, the folder's KDE Wallet key, and your widget
   settings stay. To delete the chat sign-ins and usage history, lock the
@@ -822,6 +986,9 @@ The JSON v2 response includes the provider catalog, detected provider IDs,
 status/failure classification, available metrics, quota windows, billing
 usage, reset/retry times, and no credential data.
 
+The Omarchy extras of the app run `--omarchy-setup` and `--agents-panel`; see
+[Provider contracts](docs/provider-contracts.md#omarchy-extras-task-015).
+
 The widget also runs the helper for the usage history (`--usage-history`)
 and the settings backup (`--settings-backup`); see
 [Provider contracts](docs/provider-contracts.md#usage-history-helper). Once at
@@ -831,10 +998,12 @@ install hides the package
 
 ## Requirements
 
-- KDE Plasma 6 and Qt 6, with the Qt Quick Shapes QML module for the usage
+- For the widget: KDE Plasma 6 and Qt 6, with the Qt Quick Shapes QML module for the usage
   ring (Arch: `qt6-declarative`; Fedora: usually `qt6-qtdeclarative`;
   Debian/Ubuntu: `qml6-module-qtquick-shapes`; package names may vary)
 - Python 3.11 or newer; standard library only
+- For the Hyprland / Omarchy app instead of Plasma: Hyprland, Qt 6.8 or newer
+  and Qt WebEngine (see [Hyprland / Omarchy app](#hyprland--omarchy-app))
 - `secret-tool` when a provider stores its session in Linux Secret Service
 - For the Chat tab only: Qt WebEngine 6.8 or newer with its QML module
   (Arch: `qt6-webengine`; Fedora: `qt6-qtwebengine`; Debian/Ubuntu:

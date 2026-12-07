@@ -14,7 +14,13 @@ The sync stops (SyncError), so nothing of KDE's can slip into the app:
 - on a string import (import "...") other than one of the plasmoid's own
   .js files by its bare name, and on any .js ".import";
 - when ui/Host.js is missing, left out or not exactly PLASMA_HOST;
-- when ui/LinkOut.js is missing, left out or not exactly PLASMA_LINK_OUT.
+- when ui/LinkOut.js is missing, left out or not exactly PLASMA_LINK_OUT;
+- when a name it would write already is a symlink (or anything but a
+  regular file) in --dest, so it never writes through a planted link
+  (ledger 37). Files are written to a new temp file in --dest and renamed
+  over the old name, so a hard link is replaced, never written through;
+- when --dest itself is a symlink (never followed), and on a FIFO in --dest
+  (opened without blocking, then refused).
 The one file that changes beyond import lines is ui/Host.js: the app gets
 APP_HOST (`var isApp = true`), a fixed text, never anything derived from
 the source (task 012 R4 P2a).
@@ -26,8 +32,11 @@ Stdlib only; writes only into --dest.
 """
 
 import argparse
+import os
 import re
+import stat
 import sys
+import tempfile
 from pathlib import Path
 
 # KDE module -> app stand-in. Never an org.kde.* name on the app side.
@@ -183,8 +192,61 @@ def link_out_js(data):
 PINNED = {HOST_JS: host_js, LINK_OUT_JS: link_out_js}
 
 
+def _check_target(target):
+    """SyncError unless ``target`` is missing or a regular file (never a symlink)."""
+    try:
+        mode = os.lstat(target).st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(mode):
+        raise SyncError("not a regular file in --dest (a symlink?), refusing to write: " + target.name)
+
+
+def _current(target):
+    """The bytes of ``target`` in --dest, None when it is missing; never through a symlink."""
+    try:
+        # O_NONBLOCK: a FIFO that appeared after _check_target can't hang the
+        # build (open would wait for a writer); fstat below refuses it.
+        descriptor = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        # ELOOP: a symlink appeared after _check_target.
+        raise SyncError("can't read " + target.name + " in --dest: " + error.strerror) from None
+    with os.fdopen(descriptor, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise SyncError("not a regular file in --dest, refusing to write: " + target.name)
+        return handle.read()
+
+
+def _replace(target, data):
+    """Writes ``data`` to a new file next to ``target`` and renames it over ``target``."""
+    descriptor, temporary = tempfile.mkstemp(dir=target.parent, prefix="." + target.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            os.fchmod(handle.fileno(), 0o644)
+            handle.write(data)
+        # rename() replaces the name itself: a symlink or hard link that
+        # appeared there is dropped, its target is never written.
+        os.replace(temporary, target)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
 def sync(source, dest, exclude=()):
     source = Path(source).resolve()
+    # --dest itself must not be a symlink: resolve() would follow it and the
+    # files would land wherever it points (security-f I3). Checked first;
+    # Path() drops a trailing slash, which would make lstat follow the link.
+    try:
+        if stat.S_ISLNK(os.lstat(Path(dest)).st_mode):
+            raise SyncError("--dest is a symlink, refusing to follow it: " + str(dest))
+    except FileNotFoundError:
+        pass
     dest = Path(dest).resolve()
     if dest == source or source in dest.parents:
         raise SyncError("--dest must be outside the plasmoid folder")
@@ -197,6 +259,9 @@ def sync(source, dest, exclude=()):
         if pinned in exclude:
             raise SyncError(pinned + " can't be left out")
         check(found[0].read_bytes())
+    for path, name in pairs:
+        if name not in exclude:
+            _check_target(dest / name)
     dest.mkdir(parents=True, exist_ok=True)
     written = []
     js_names = {name for path, name in pairs if path.suffix == ".js" and path.parent.name == "ui"}
@@ -212,8 +277,8 @@ def sync(source, dest, exclude=()):
                 data = PINNED[name](data)
         target = dest / name
         # Rewrite only on a change, so the build doesn't redo unchanged files.
-        if not target.is_file() or target.read_bytes() != data:
-            target.write_bytes(data)
+        if _current(target) != data:
+            _replace(target, data)
         written.append(name)
     return written
 

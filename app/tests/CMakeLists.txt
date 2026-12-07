@@ -306,10 +306,17 @@ add_test(NAME app_runpath COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SO
     --readelf ${HW_READELF} --runpath $<TARGET_FILE:hearthwire-hyprland> $<TARGET_FILE:hearthwire-askpass>
     $<TARGET_FILE:hearthwire-qmltests>)
 set_tests_properties(app_runpath PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
-# askpass is linked with immediate binding and RELRO (check_install.py --bindnow).
-add_test(NAME app_askpass_bindnow COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_install.py
-    --readelf ${HW_READELF} --bindnow $<TARGET_FILE:hearthwire-askpass>)
-set_tests_properties(app_askpass_bindnow PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
+# Both binaries carry the task 017 B hardening (check_install.py --hardened):
+# PIE, -z now with RELRO, no executable stack, the stack protector, CET on
+# x86-64 and, where the optimizer ran, a fortified libc call.
+if(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
+    set(hw_fortify_arg)
+else()
+    set(hw_fortify_arg --no-fortify)
+endif()
+add_test(NAME app_hardened_elf COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_install.py
+    --readelf ${HW_READELF} --hardened ${hw_fortify_arg} $<TARGET_FILE:hearthwire-hyprland> $<TARGET_FILE:hearthwire-askpass>)
+set_tests_properties(app_hardened_elf PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
 
 # Install layout (R3.3): a staged `cmake --install --prefix /usr` holds
 # exactly the two binaries and the .desktop file. A fixture build can't install.
@@ -325,6 +332,11 @@ endif()
 add_test(NAME app_askpass_install_rule COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_install.py
     --cmakelists ${CMAKE_CURRENT_SOURCE_DIR}/../CMakeLists.txt)
 set_tests_properties(app_askpass_install_rule PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
+# The hardening pin's must-fail proof: each of its mutations of the real
+# CMakeLists.txt (one per flag) fails --cmakelists.
+add_test(NAME app_hardening_pin_selftest COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_install.py
+    --self-test-cmakelists ${CMAKE_CURRENT_SOURCE_DIR}/../CMakeLists.txt)
+set_tests_properties(app_hardening_pin_selftest PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
 set(hw_desktop ${CMAKE_CURRENT_SOURCE_DIR}/../data/hearthwire-hyprland.desktop)
 find_program(HW_DESKTOP_FILE_VALIDATE desktop-file-validate)
 if(HW_DESKTOP_FILE_VALIDATE)

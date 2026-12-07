@@ -12,8 +12,11 @@ only through WebEngineEnv.h and never sets a QTWEBENGINE variable.
 
 import hashlib
 import importlib.util
+import os
 import re
 import shutil
+import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -335,6 +338,123 @@ def test_dest_inside_the_plasmoid_is_refused(tmp_path):
     with pytest.raises(tool.SyncError):
         tool.sync(PLASMOID, PLASMOID / "contents" / "ui" / "out")
     assert not (UI / "out").exists()
+
+
+def test_a_symlink_already_in_dest_stops_the_sync_before_anything_is_written(tmp_path):
+    # Ledger 37: a link planted in the build tree must not let the sync write
+    # through it to a file outside --dest.
+    tool = _tool()
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"keep me\n")
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "main.qml").symlink_to(outside)
+    with pytest.raises(tool.SyncError):
+        tool.sync(PLASMOID, dest)
+    assert outside.read_bytes() == b"keep me\n"
+    # Checked before the first write: nothing else landed in --dest.
+    assert sorted(path.name for path in dest.iterdir()) == ["main.qml"]
+    assert tool.main(["--source", str(PLASMOID), "--dest", str(dest)]) == 1
+    assert outside.read_bytes() == b"keep me\n"
+
+
+def test_a_dangling_symlink_in_dest_stops_the_sync(tmp_path):
+    tool = _tool()
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "Host.js").symlink_to(tmp_path / "not-there.js")
+    with pytest.raises(tool.SyncError):
+        tool.sync(PLASMOID, dest)
+    assert not (tmp_path / "not-there.js").exists()
+
+
+@pytest.mark.parametrize("spelling", ["plain", "trailing slash"])
+def test_a_dest_that_is_itself_a_symlink_is_refused(tmp_path, spelling):
+    # Security-f I3: --dest is never followed to wherever its link points.
+    tool = _tool()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    link = tmp_path / "out"
+    link.symlink_to(elsewhere)
+    dest = str(link) + ("/" if spelling == "trailing slash" else "")
+    with pytest.raises(tool.SyncError):
+        tool.sync(PLASMOID, dest)
+    assert list(elsewhere.iterdir()) == []
+    assert tool.main(["--source", str(PLASMOID), "--dest", dest]) == 1
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_a_dest_below_a_symlinked_folder_still_syncs(tmp_path):
+    # Only --dest itself is refused; a build tree reached through a linked parent is fine.
+    tool = _tool()
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "linked").symlink_to(real)
+    names = tool.sync(PLASMOID, tmp_path / "linked" / "out")
+    assert sorted(path.name for path in (real / "out").iterdir()) == sorted(names)
+
+
+def test_a_fifo_in_dest_is_refused_without_hanging(tmp_path):
+    # Security-f I3: a FIFO in --dest must not block the build. It runs in a
+    # child process with a timeout, so a regression fails instead of hanging.
+    fifo = tmp_path / "out" / "main.qml"
+    fifo.parent.mkdir()
+    os.mkfifo(fifo)
+    code = ("import importlib.util, sys\n"
+            "spec = importlib.util.spec_from_file_location('sync_plasmoid', sys.argv[1])\n"
+            "tool = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(tool)\n"
+            "sys.exit(tool.main(['--source', sys.argv[2], '--dest', sys.argv[3]]))\n")
+    completed = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(TOOL), str(PLASMOID), str(fifo.parent)],
+                               capture_output=True, text=True, timeout=30, check=False)
+    assert completed.returncode == 1
+    assert "main.qml" in completed.stderr
+    assert stat.S_ISFIFO(os.lstat(fifo).st_mode)
+
+
+def test_the_reader_opens_a_fifo_without_blocking(tmp_path):
+    # The race behind the up-front check: a FIFO that appears after it. No
+    # public seam reaches that window, so this calls the reader itself, in a
+    # child process with a timeout (a blocking open would hang there, not here).
+    fifo = tmp_path / "late.qml"
+    os.mkfifo(fifo)
+    code = ("import importlib.util, sys\n"
+            "from pathlib import Path\n"
+            "spec = importlib.util.spec_from_file_location('sync_plasmoid', sys.argv[1])\n"
+            "tool = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(tool)\n"
+            "try:\n"
+            "    tool._current(Path(sys.argv[2]))\n"
+            "except tool.SyncError as error:\n"
+            "    print(error)\n"
+            "    sys.exit(7)\n")
+    completed = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(TOOL), str(fifo)],
+                               capture_output=True, text=True, timeout=30, check=False)
+    assert completed.returncode == 7, completed.stderr
+    assert "not a regular file" in completed.stdout
+
+
+def test_a_hard_link_in_dest_is_replaced_not_written_through(tmp_path):
+    tool = _tool()
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"keep me\n")
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "SnapshotLogic.js").hardlink_to(outside)
+    tool.sync(PLASMOID, dest)
+    assert outside.read_bytes() == b"keep me\n"
+    assert (dest / "SnapshotLogic.js").read_bytes() == (UI / "SnapshotLogic.js").read_bytes()
+    assert (dest / "SnapshotLogic.js").stat().st_nlink == 1
+
+
+def test_a_second_sync_keeps_unchanged_files_and_leaves_no_temp_files(tmp_path):
+    tool = _tool()
+    names = tool.sync(PLASMOID, tmp_path)
+    before = {name: (tmp_path / name).stat().st_mtime_ns for name in names}
+    assert tool.sync(PLASMOID, tmp_path) == names
+    assert {name: (tmp_path / name).stat().st_mtime_ns for name in names} == before
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(names)
+    assert all((tmp_path / name).stat().st_mode & 0o777 == 0o644 for name in names)
 
 
 def test_exclude_leaves_a_file_out(tmp_path):

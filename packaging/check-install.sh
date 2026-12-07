@@ -5,16 +5,33 @@
 # with an empty environment and a throwaway HOME, only with options that use
 # no network and read no credentials (--help, --version, --catalog).
 #
-# Usage: packaging/check-install.sh VERSION
+# Usage: packaging/check-install.sh [--helper-only] VERSION
+# --helper-only: only the helper and its icon (an Arch system with
+# hearthwire-helper but not the widget, e.g. next to hearthwire-hyprland).
 # Optional features (Chat tab, Stay signed in, KDE Wallet unlock) are reported
 # as warnings only, since a package only recommends or suggests them.
+#
+# On Arch (task 017) the helper and the widget are two packages from one
+# PKGBUILD: there each file must belong to its package (pacman -Qo), and both
+# packages must be this version.
 set -eu
 
+helper_only=0
+if [ "$#" -eq 2 ] && [ "$1" = --helper-only ]; then
+    helper_only=1
+    shift
+fi
 if [ "$#" -ne 1 ]; then
-    echo "Usage: $0 VERSION" >&2
+    echo "Usage: $0 [--helper-only] VERSION" >&2
     exit 2
 fi
 version=$1
+case "$version" in
+    "" | *[!0-9.]*)
+        echo "Usage: $0 [--helper-only] VERSION" >&2
+        exit 2
+        ;;
+esac
 plugin=io.github.flybytechprog.hearthwire
 plasmoid=/usr/share/plasma/plasmoids/$plugin
 failures=0
@@ -31,20 +48,58 @@ warn() {
     echo "::warning::$*"
 }
 
-for file in metadata.json contents/ui/main.qml contents/config/main.xml contents/images/hearthwire.svg; do
-    if [ -f "$plasmoid/$file" ]; then pass "$plasmoid/$file"; else fail "missing $plasmoid/$file"; fi
-done
-for icon in hearthwire hearthwire-settings-general hearthwire-settings-ai hearthwire-settings-chat; do
-    path=/usr/share/icons/hicolor/scalable/apps/$icon.svg
-    if [ -f "$path" ]; then pass "$path"; else fail "missing $path"; fi
-done
-if [ -f /usr/share/knotifications6/hearthwire.notifyrc ]; then
-    pass /usr/share/knotifications6/hearthwire.notifyrc
-else
-    fail "missing /usr/share/knotifications6/hearthwire.notifyrc"
+# Arch only: which package owns PATH (empty elsewhere, or when none does).
+arch_split=0
+if command -v pacman >/dev/null 2>&1; then
+    arch_split=1
 fi
-if [ -n "$(find "$plasmoid" ! -perm -0444 -print -quit 2>/dev/null)" ]; then
-    fail "a plasmoid file is not readable by everyone"
+owner_of() {
+    pacman -Qqo -- "$1" 2>/dev/null || true
+}
+# owned_by PATH PACKAGE: on Arch, PATH belongs to PACKAGE.
+owned_by() {
+    if [ "$arch_split" -eq 1 ]; then
+        owner=$(owner_of "$1")
+        if [ "$owner" = "$2" ]; then pass "$1 belongs to $2"; else fail "$1 belongs to '$owner', expected $2"; fi
+    fi
+}
+if [ "$arch_split" -eq 1 ]; then
+    packages="hearthwire-helper"
+    if [ "$helper_only" -eq 0 ]; then
+        packages="$packages hearthwire"
+    fi
+    for package in $packages; do
+        line=$(pacman -Q "$package" 2>/dev/null || true)
+        case "$line" in
+            "$package $version"-*) pass "$line" ;;
+            *) fail "$package $version is not installed ('$line')" ;;
+        esac
+    done
+fi
+
+icon=/usr/share/icons/hicolor/scalable/apps/hearthwire.svg
+if [ -f "$icon" ]; then pass "$icon"; else fail "missing $icon"; fi
+owned_by "$icon" hearthwire-helper
+
+if [ "$helper_only" -eq 0 ]; then
+    for file in metadata.json contents/ui/main.qml contents/config/main.xml contents/images/hearthwire.svg; do
+        if [ -f "$plasmoid/$file" ]; then pass "$plasmoid/$file"; else fail "missing $plasmoid/$file"; fi
+    done
+    owned_by "$plasmoid/metadata.json" hearthwire
+    for icon in hearthwire-settings-general hearthwire-settings-ai hearthwire-settings-chat; do
+        path=/usr/share/icons/hicolor/scalable/apps/$icon.svg
+        if [ -f "$path" ]; then pass "$path"; else fail "missing $path"; fi
+        owned_by "$path" hearthwire
+    done
+    if [ -f /usr/share/knotifications6/hearthwire.notifyrc ]; then
+        pass /usr/share/knotifications6/hearthwire.notifyrc
+    else
+        fail "missing /usr/share/knotifications6/hearthwire.notifyrc"
+    fi
+    owned_by /usr/share/knotifications6/hearthwire.notifyrc hearthwire
+    if [ -n "$(find "$plasmoid" ! -perm -0444 -print -quit 2>/dev/null)" ]; then
+        fail "a plasmoid file is not readable by everyone"
+    fi
 fi
 
 # The helper, the way the widget starts it (python3 -P -m hearthwire), from an
@@ -73,6 +128,9 @@ case "$location" in
     /usr/lib/*) pass "helper module at $location" ;;
     *) fail "helper module at '$location', expected under /usr/lib" ;;
 esac
+case "$location" in
+    /*) owned_by "$location" hearthwire-helper ;;
+esac
 catalog=$(run_helper -m hearthwire --catalog || true)
 if printf '%s' "$catalog" | run_python -c 'import json, sys
 reply = json.load(sys.stdin)
@@ -83,6 +141,16 @@ else
 fi
 entry_version=$(cd "$scratch" && env -i HOME="$scratch/home" PATH=/usr/bin:/bin hearthwire --version </dev/null || true)
 if [ "$entry_version" = "$version" ]; then pass "/usr/bin/hearthwire"; else fail "hearthwire command: '$entry_version'"; fi
+owned_by /usr/bin/hearthwire hearthwire-helper
+
+if [ "$helper_only" -eq 1 ]; then
+    if [ "$failures" -ne 0 ]; then
+        echo "$failures check(s) failed." >&2
+        exit 1
+    fi
+    echo "The Hearthwire $version helper is installed correctly."
+    exit 0
+fi
 
 metadata_version=$(run_helper -c 'import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))["KPlugin"]

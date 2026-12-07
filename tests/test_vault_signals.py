@@ -198,13 +198,33 @@ sys.exit(cli.main(spec["argv"], split=spec["split"]))
 '''
 
 
+# PF_EXITING from the kernel's include/linux/sched.h: the task is inside exit().
+_PF_EXITING = 0x4
+_DEATH_SIGNALS = (signal.SIGTERM, signal.SIGKILL)
+
+
 def _start_time(pid):
+    """The kernel start time of ``pid`` while it runs; None once it is gone or on its way out.
+
+    On its way out: a zombie, inside exit(), or with a SIGTERM or SIGKILL pending that it
+    neither blocks, catches nor ignores. Such a process runs no more code of its own, but a
+    loaded machine may let it wait for a CPU or its reaper (init, for an orphaned grandchild)
+    past the caller's next look (task 017: "secret-tool is still running" under load).
+    """
     try:
         with open(f"/proc/{pid}/stat") as handle:
             fields = handle.read().rsplit(")", 1)[1].split()
+        with open(f"/proc/{pid}/status") as handle:
+            status = dict(line.split(":", 1) for line in handle if ":" in line)
     except OSError:
         return None
-    return None if fields[0] == "Z" else fields[19]
+    if fields[0] in ("Z", "X") or int(fields[6]) & _PF_EXITING:
+        return None
+    masks = {name: int(status[name], 16) for name in ("SigPnd", "ShdPnd", "SigBlk", "SigCgt", "SigIgn")}
+    fatal = (masks["SigPnd"] | masks["ShdPnd"]) & ~(masks["SigBlk"] | masks["SigCgt"] | masks["SigIgn"])
+    if any(fatal >> (number - 1) & 1 for number in _DEATH_SIGNALS):
+        return None
+    return fields[19]
 
 
 class Case:
@@ -871,6 +891,33 @@ def _gone(pid, timeout=10.0):
             return True
         time.sleep(0.02)
     return False
+
+
+MASKED_SLEEPER = ("import signal, sys, time\n"
+           "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM} if sys.argv[1:] == ['block'] else set())\n"
+           "print('ready', flush=True)\n"
+           "time.sleep(60)\n")
+
+
+@pytest.mark.parametrize("signals", [[signal.SIGTERM], [signal.SIGKILL], [signal.SIGTERM, signal.SIGKILL]])
+def test_a_process_the_kernel_is_ending_counts_as_gone_at_once(signals):
+    """Task 017: looked at right after the signal, before it ever ran again or was reaped."""
+    child = subprocess.Popen([sys.executable, "-I", "-c", MASKED_SLEEPER, *(["block"] if len(signals) > 1 else [])],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    try:
+        assert child.stdout.readline() == b"ready\n"
+        start = _start_time(child.pid)
+        assert start is not None
+        if len(signals) > 1:
+            # Blocked, a pending SIGTERM ends nothing: still running.
+            os.kill(child.pid, signals[0])
+            assert _start_time(child.pid) == start
+        os.kill(child.pid, signals[-1])
+        assert _start_time(child.pid) is None
+    finally:
+        child.kill()
+        child.wait()
+        child.stdout.close()
 
 
 def _grandchild(argv, **kwargs):

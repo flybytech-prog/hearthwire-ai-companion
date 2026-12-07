@@ -3,10 +3,15 @@
 ChatStorage.js ``TOOL_PACKAGES`` maps each tool the Chat tab can report
 missing (``MISSING_TOOLS`` for Stay signed in, ``WALLET_TOOLS`` for Unlock
 with KDE Wallet) to a package per distro family. Those names must be exactly
-the optional packages of packaging/arch/PKGBUILD (optdepends),
+the optional packages of packaging/arch/PKGBUILD (optdepends of
+hearthwire-helper and hearthwire together, since the widget needs both),
 packaging/fedora/hearthwire.spec (Suggests) and packaging/debian/control
 (Suggests), apart from the ones for features the widget never reports as a
 missing tool. A difference in either direction fails.
+
+The app's packaging/arch-hyprland/PKGBUILD (with hearthwire-helper) may
+suggest only packages an Arch hint names (or a non-hint one), and its
+package name is the one the askpass hint gives for Arch.
 """
 
 import json
@@ -15,10 +20,13 @@ from pathlib import Path
 
 import pytest
 
+from pkgbuild_reader import package_field, read as read_pkgbuild
+
 
 ROOT = Path(__file__).resolve().parent.parent
 CHAT_STORAGE_JS = ROOT / "plasmoid" / "contents" / "ui" / "ChatStorage.js"
 PKGBUILD = ROOT / "packaging" / "arch" / "PKGBUILD"
+APP_PKGBUILD = ROOT / "packaging" / "arch-hyprland" / "PKGBUILD"
 SPEC = ROOT / "packaging" / "fedora" / "hearthwire.spec"
 CONTROL = ROOT / "packaging" / "debian" / "control"
 FAMILIES = ("arch", "fedora", "debian")
@@ -62,16 +70,36 @@ def widget_tables(text):
     return tools, _js_literal(text, "TOOL_PACKAGES", "{")
 
 
-def arch_optional(text):
-    block = re.search(r"(?ms)^optdepends=\((.*?)^\)", text)
-    assert block, "optdepends not found in PKGBUILD"
+def arch_optional(text, packages=None):
+    """The optdepends names of ``packages`` (every package of the PKGBUILD when None), together."""
+    parsed = read_pkgbuild(text)
     names = []
-    for line in block.group(1).splitlines():
-        if line.strip():
-            entry = re.fullmatch(r"\s*'([a-z0-9][a-z0-9.+_-]*): [^']+'\s*", line)
-            assert entry, f"unexpected optdepends line {line!r}"
-            names.append(entry.group(1))
+    for package in packages or parsed["packages"]:
+        for entry in package_field(parsed, package, "optdepends") or []:
+            match = re.fullmatch(r"([a-z0-9][a-z0-9.+_-]*): \S.*", entry)
+            assert match, f"unexpected optdepends entry {entry!r}"
+            names.append(match.group(1))
+    assert names, "optdepends not found in PKGBUILD"
     return names
+
+
+def app_problems(storage, app_pkgbuild, pkgbuild):
+    """The app suggests only what an Arch hint names (or a non-hint package) and is the askpass hint's package."""
+    tools, tables = widget_tables(storage)
+    parsed = read_pkgbuild(app_pkgbuild)
+    problems = []
+    if [parsed["variables"].get("pkgname")] != [APP_ONLY_HINTS["hearthwire-askpass"]["arch"]]:
+        problems.append(f"the app package is {parsed['variables'].get('pkgname')!r}, the askpass hint names "
+                        f"{APP_ONLY_HINTS['hearthwire-askpass']['arch']!r}")
+    hinted = {package for tool, package in tables.get("arch", {}).items() if tool in tools}
+    helper = set(arch_optional(pkgbuild, ["hearthwire-helper"]))
+    extra = set(arch_optional(app_pkgbuild)) - hinted - NOT_TOOL_HINTS["arch"]
+    if extra:
+        problems.append(f"arch-hyprland suggests {sorted(extra)}, which no widget hint names")
+    missing = helper - set(arch_optional(app_pkgbuild)) - {"ollama"}
+    if missing:
+        problems.append(f"arch-hyprland does not suggest the helper's {sorted(missing)}")
+    return problems
 
 
 def fedora_optional(text):
@@ -124,6 +152,23 @@ def test_tool_packages_match_the_packaging_files():
     assert sync_problems(*_texts()) == []
 
 
+def test_the_app_package_suggests_only_hinted_packages():
+    storage, pkgbuild = _texts()[:2]
+    assert app_problems(storage, APP_PKGBUILD.read_text(encoding="utf-8"), pkgbuild) == []
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("  'ollama: ", "  'zenity: prompts'\n  'ollama: "),
+    ("  'fuse3: Stay signed in (encrypted chat sign-ins)'\n", ""),
+    ("pkgname=hearthwire-hyprland", "pkgname=hearthwire-app"),
+])
+def test_proof_an_app_package_off_the_hints_fails(old, new):
+    storage, pkgbuild = _texts()[:2]
+    app = APP_PKGBUILD.read_text(encoding="utf-8")
+    assert app.count(old) == 1, f"proof fixture out of date: {old!r}"
+    assert app_problems(storage, app.replace(old, new), pkgbuild)
+
+
 def test_the_tables_cover_every_tool_the_widget_reports():
     tools, tables = widget_tables(CHAT_STORAGE_JS.read_text(encoding="utf-8"))
     assert tools == ["gocryptfs", "gocryptfs-v2", "kdialog", "hearthwire-askpass", "fusermount3", "kwallet-query", "qdbus6", "openssl", "secret-tool"]
@@ -155,11 +200,14 @@ MUTATIONS = [
      'var WALLET_TOOLS = ["kwallet-query", "qdbus6", "openssl"]'),
     (0, '    "debian": {', '    "ubuntu": {'),
     # The packaging suggests a tool package no hint names, or drops one a hint names.
-    (1, "  'openssl: setting up Unlock with KDE Wallet'\n", ""),
-    (1, "  'qt6-tools: Unlock with KDE Wallet (qdbus6)'", "  'qt6-qttools: Unlock with KDE Wallet (qdbus6)'"),
-    (1, "  'kdialog: Stay signed in (passphrase prompts)'\n",
-     "  'kdialog: Stay signed in (passphrase prompts)'\n  'zenity: Stay signed in (passphrase prompts)'\n"),
-    (1, "  'ollama: built-in Ollama chat (or ollama-cuda / ollama-rocm)'\n", ""),
+    (1, "    'openssl: setting up Unlock with KDE Wallet or the keyring'\n", ""),
+    (1, "    'qt6-tools: Unlock with KDE Wallet (qdbus6)'", "    'qt6-qttools: Unlock with KDE Wallet (qdbus6)'"),
+    (1, "    'kdialog: Stay signed in (passphrase prompts)'\n",
+     "    'kdialog: Stay signed in (passphrase prompts)'\n    'zenity: Stay signed in (passphrase prompts)'\n"),
+    (1, "    'ollama: built-in Ollama chat (or ollama-cuda / ollama-rocm)'\n", ""),
+    # Each package of the split counts: the helper's libsecret, the widget's kwallet.
+    (1, "    'libsecret: providers that keep their sign-in in Secret Service, and the keyring unlock (secret-tool)'\n", ""),
+    (1, "    'kwallet: Unlock with KDE Wallet (kwallet-query)'\n", ""),
     (2, "Suggests:       fuse3\n", ""),
     (2, "Suggests:       kf6-kwallet\n", "Suggests:       kf6-kwallet\nSuggests:       kwalletmanager\n"),
     (2, "Suggests:       libsecret\n", ""),
