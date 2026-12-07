@@ -766,6 +766,17 @@ key, the Antigravity token cache and the widget settings. To delete the
 chat sign-ins and the usage history, use the helper commands in the
 README's "Install from a package" section before you remove the package.
 
+On Arch the helper is its own package (`hearthwire-helper`), next to the
+widget (`hearthwire`) and the Hyprland/Omarchy app (`hearthwire-hyprland`).
+None of the three has an install script or a hook, none writes outside
+`/usr`, and none touches your home folder, when installed or removed. The
+app's passphrase window, `hearthwire-askpass`, is installed under
+`/usr/lib/hearthwire-hyprland/` with root as owner, which is what lets the
+helper trust it (see [the app](#the-hearthwire-hyprland-app)). Remove the app's
+[Omarchy extras](#omarchy-extras-hearthwire-hyprland) before you uninstall it;
+the README's "Hyprland / Omarchy app" section lists what stays in your home
+folder.
+
 The widget never runs scripts in, reads from, or injects anything into the
 pages, sets no `QTWEBENGINE_*` variables or Chromium flags, and does not pass
 chat data to the Python helper, process arguments, or the environment. For

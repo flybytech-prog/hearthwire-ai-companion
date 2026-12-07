@@ -1625,7 +1625,7 @@ TestCase {
     // L5: frames, pages and windows never reach these names of this computer.
     function test_newLocalNamesAreBlocked() {
         var names = ["localhost.localdomain", "app.localhost.localdomain", "ip6-localhost",
-                     "ip6-loopback", "prime"]
+                     "ip6-loopback", "example-host"]
         for (var index = 0; index < names.length; index++) {
             var url = "https://" + names[index] + ":3998/x"
             compare(nav(url, "claude", false, true), "block", url)
@@ -1643,7 +1643,7 @@ TestCase {
                      // L5: /etc/hosts names of this computer and every name
                      // without a dot (the machine's own name, LAN names).
                      "localhost.localdomain", "LOCALHOST.LOCALDOMAIN.", "app.localhost.localdomain",
-                     "ip6-localhost", "ip6-loopback", "prime", "myhost", "router", "a-b_c"]
+                     "ip6-localhost", "ip6-loopback", "example-host", "myhost", "router", "a-b_c"]
         for (var index = 0; index < local.length; index++)
             verify(ChatSites.isLocalAddress(local[index]), local[index])
         var remote = ["claude.ai", "192.168.1.5", "10.0.0.1", "8.8.8.8", "localhost.example.com",
@@ -2310,7 +2310,7 @@ TestCase {
         compare(port("https://app.localhost.localdomain/"), 443)
         compare(port("https://ip6-localhost:9004/"), 9004)
         compare(port("https://ip6-loopback/"), 443)
-        compare(port("https://prime:8080/"), 8080)
+        compare(port("https://example-host:8080/"), 8080)
         compare(port("https://myhost/"), 443)
         // Not this computer, not Local, or nothing to check.
         compare(port("https://example.com/"), 0)

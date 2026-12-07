@@ -1,3 +1,10 @@
+hearthwire (1.2.0-1) resolute; urgency=medium
+
+  * The helper also serves the new Hyprland/Omarchy app (hearthwire-hyprland, Arch).
+  * Helper options for the app's keyring unlock and Omarchy extras.
+
+ -- flybytech-prog <104578369+flybytech-prog@users.noreply.github.com>  Tue, 01 Dec 2026 12:00:00 +0000
+
 hearthwire (1.1.0-1) resolute; urgency=medium
 
   * Every chat site has its own profile; sign in once more after upgrading.

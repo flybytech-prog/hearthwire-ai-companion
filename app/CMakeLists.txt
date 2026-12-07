@@ -56,6 +56,35 @@ qt_standard_project_setup(REQUIRES 6.8)
 set(CMAKE_INSTALL_RPATH "")
 qt_policy(SET QTP0004 NEW)
 
+# --- Hardening (task 017 B; review-4-security Info 4/5), for everything
+# built here, so the static modules linked into both binaries (the helper
+# runner, the settings store, askpass's own code) get it too, not just the
+# executables' own files (check_install.py --cmakelists pins this block):
+# - _FORTIFY_SOURCE=3 where the optimizer runs (it warns at -O0); -U first,
+#   so a distribution's own -D_FORTIFY_SOURCE in CXXFLAGS (makepkg) is
+#   replaced, not redefined;
+# - stack protector and stack clash protection; CET (-fcf-protection) on x86
+#   only, other targets reject it;
+# - PIE, checked at configure time (a non-PIE link would fail the build, not
+#   fall back);
+# - all symbols bound at start (-z now) and RELRO, so the GOT is read-only.
+# The QML debugger is pinned OFF on both binaries further down.
+include(CheckPIESupported)
+check_pie_supported(OUTPUT_VARIABLE hw_pie_output LANGUAGES CXX)
+if(NOT CMAKE_CXX_LINK_PIE_SUPPORTED)
+    message(FATAL_ERROR "The C++ linker can't make a PIE: ${hw_pie_output}")
+endif()
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_compile_options(
+    $<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-U_FORTIFY_SOURCE>
+    $<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-D_FORTIFY_SOURCE=3>
+    -fstack-protector-strong
+    -fstack-clash-protection)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|i[3-6]86)$")
+    add_compile_options(-fcf-protection)
+endif()
+add_link_options(-Wl,-z,relro -Wl,-z,now)
+
 # Every QML module lands in build/qml/<URI path>, which tooling also reads.
 set(QT_QML_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml)
 
@@ -287,19 +316,10 @@ target_link_libraries(hearthwire-askpass PRIVATE hwaskpass hwaskpassplugin)
 # into the binary. Its one static module is linked above; Qt's own modules
 # load from Qt's folder.
 set_target_properties(hearthwire-askpass PROPERTIES QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
-# Hardening (review-4-security Info 4/5): all symbols bound at start (-z now,
-# with RELRO the GOT is then read-only), fortified libc calls where the
-# optimizer runs (_FORTIFY_SOURCE warns at -O0; -U first, so a distribution's
-# own -D_FORTIFY_SOURCE in CXXFLAGS is replaced, not redefined), and never the
-# QML debugger, whatever QT_ENABLE_QML_DEBUG says elsewhere
-# (check_install.py --cmakelists).
-foreach(hw_askpass_target hwaskpass hearthwire-askpass)
-    target_compile_options(${hw_askpass_target} PRIVATE
-        $<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-U_FORTIFY_SOURCE>
-        $<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-D_FORTIFY_SOURCE=3>)
-endforeach()
-target_link_options(hearthwire-askpass PRIVATE -Wl,-z,relro -Wl,-z,now)
-set_property(TARGET hearthwire-askpass PROPERTY QT_ENABLE_QML_DEBUG OFF)
+# Never the QML debugger in either binary, whatever QT_ENABLE_QML_DEBUG says
+# elsewhere (the property is initialized from that variable); the rest of the
+# hardening is the block near the top (check_install.py --cmakelists).
+set_property(TARGET hearthwire-hyprland hearthwire-askpass PROPERTY QT_ENABLE_QML_DEBUG OFF)
 
 # Folders the install makes are 0755 whatever the umask (the helper refuses
 # a group- or other-writable folder above hearthwire-askpass).

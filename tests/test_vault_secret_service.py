@@ -15,6 +15,7 @@ import ast
 import hashlib
 import json
 import os
+import signal
 import stat
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from test_frontend import mutant
 from test_secretkey import ENCRYPTED, ReadSpy, install_keyring_stubs, keyrings
 from test_vault import extpass_values, reply
 from test_vault_app_mode import AppStubs, _copy, mutants
-from test_vault_signals import Case, stop_problems
+from test_vault_signals import Case, _start_time, stop_problems
 
 VAULT_PY = Path(vault.__file__)
 ITEM, NEW = secretkey.ITEM, secretkey.ITEM_NEW
@@ -465,12 +466,13 @@ def blocked_auto_unlock_problems(module, stubs, capsys, tmp_path, monkeypatch):
         problems.append("it waited past the short bound")
     if stubs.mounted():
         problems.append("something is mounted")
-    for entry in pids.iterdir():
-        try:
-            os.kill(int(entry.name.rsplit("-", 1)[1]), 0)
-            problems.append("secret-tool is still running")
-        except ProcessLookupError:
-            pass
+    # Stopped means the kernel is ending it (task 017): an orphaned stub may wait for init to reap it.
+    left = [pid for pid, start in ((int(entry.name.rsplit("-", 1)[1]), entry.read_text()) for entry in pids.iterdir())
+            if _start_time(pid) == start]
+    for pid in left:
+        os.kill(pid, signal.SIGKILL)  # Never leave a sleeper behind, also when the check fails.
+    if left:
+        problems.append("secret-tool is still running")
     return problems
 
 
@@ -478,12 +480,19 @@ def test_a_blocked_lookup_at_app_start_is_wallet_closed_within_the_short_bound(s
     assert blocked_auto_unlock_problems(vault, stubs, capsys, tmp_path, monkeypatch) == []
 
 
-@pytest.mark.parametrize("name", ["the long bound", "wallet-failed"])
+SHORT_BOUND_MUTATIONS = {
+    "the long bound": ('timeout=secretkey.AUTO_LOOKUP_TIMEOUT if automatic else secretkey.PROMPT_TIMEOUT,',
+                       'timeout=secretkey.PROMPT_TIMEOUT if automatic else secretkey.PROMPT_TIMEOUT,'),
+    "wallet-failed": ('timeout_error="wallet-closed" if automatic else "wallet-failed"', 'timeout_error="wallet-failed"'),
+    # Task 017: only gocryptfs is stopped; the secret-tool it started keeps waiting.
+    "only the child stopped": ("    finally:\n        termination.stop(child)\n",
+                               "    finally:\n        child.kill()\n        child.wait()\n"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(SHORT_BOUND_MUTATIONS))
 def test_proof_the_short_bound_rule_catches(stubs, capsys, tmp_path, monkeypatch, name):
-    old = ('timeout=secretkey.AUTO_LOOKUP_TIMEOUT if automatic else secretkey.PROMPT_TIMEOUT,',
-           'timeout=secretkey.PROMPT_TIMEOUT if automatic else secretkey.PROMPT_TIMEOUT,') if name == "the long bound" \
-        else ('timeout_error="wallet-closed" if automatic else "wallet-failed"', 'timeout_error="wallet-failed"')
-    copy = _copy(mutant(vault, *old))
+    copy = _copy(mutant(vault, *SHORT_BOUND_MUTATIONS[name]))
     if name == "the long bound":
         # Without the bound the 120 s wait would end this test: end the wait after 5 s instead.
         monkeypatch.setattr(secretkey, "PROMPT_TIMEOUT", 5.0)

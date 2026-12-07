@@ -142,7 +142,7 @@ TestCase {
             [{user_helper: 1}, "a number flag"],
             [{system_plasmoid: "true"}, "a text flag"],
             [{user_plasmoid: null}, "a null flag"],
-            [{path: "/home/soul/.local"}, "an extra key"],
+            [{path: "/home/user/.local"}, "an extra key"],
             [{error: "boom"}, "an extra error"],
             [{distro: undefined}, "no distro"],
             [{user_helper: undefined}, "a missing flag"],
