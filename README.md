@@ -653,6 +653,8 @@ sign-ins and Omarchy extras stay as they are.
 
 What stays in your home folder, for you to delete if you want:
 `~/.config/hearthwire-hyprland/` (the app's settings),
+`~/.cache/hearthwire-hyprland/` (Qt's shader and pipeline caches, made at the
+app's first start; safe to delete),
 `~/.local/share/hearthwire/` (the encrypted folder if you didn't delete it, the
 usage history and the settings backup's signing key),
 `~/.config/hearthwire/settings-backup.json` if you made a backup, and

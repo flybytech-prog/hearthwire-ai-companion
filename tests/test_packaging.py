@@ -509,6 +509,33 @@ def _shared_problems(parsed, version):
     return problems
 
 
+def _bare(depend):
+    """A depends entry without its version ("hearthwire-helper=1.2.0-1" -> "hearthwire-helper")."""
+    return re.split(r"[<>=]", depend, maxsplit=1)[0]
+
+
+def split_makedepends_problems(parsed):
+    """namcap's splitpkgmakedeps rule, without the credit namcap gives from the build host.
+
+    namcap (an E, which fails the release's arch-build) wants every package's
+    depends in the global makedepends or depends of a split PKGBUILD, as
+    makepkg -s and a clean-chroot build install only those. namcap also
+    counts whatever the global names and makedepends pull in through the
+    *installed* packages, so a host with hearthwire 1.1.0 installed passed
+    where CI's clean container failed (task 017 G2). No such credit here: the
+    result is the same on every machine.
+    """
+    variables = parsed["variables"]
+    covered = set(parsed["packages"])
+    covered |= {_bare(entry) for entry in (variables.get("makedepends") or []) + (variables.get("depends") or [])}
+    problems = []
+    for name in parsed["packages"]:
+        for entry in package_field(parsed, name, "depends") or []:
+            if _bare(entry) not in covered:
+                problems.append(f"makedepends lack {name}'s depend {entry}")
+    return problems
+
+
 def split_problems(text, version):
     """packaging/arch/PKGBUILD: hearthwire-helper + hearthwire, as plan 017 section 2 says."""
     try:
@@ -534,6 +561,7 @@ def split_problems(text, version):
         problems.append(f"hearthwire depends {package_field(parsed, 'hearthwire', 'depends')}")
     if _names(package_field(parsed, "hearthwire", "optdepends")) != WIDGET_OPTIONAL:
         problems.append(f"hearthwire optdepends {sorted(_names(package_field(parsed, 'hearthwire', 'optdepends')))}")
+    problems += split_makedepends_problems(parsed)
     helper_body = "\n".join(parsed["functions"]["package_" + HELPER])
     widget_body = "\n".join(parsed["functions"]["package_hearthwire"])
     # The helper's files go with the helper, the widget's with the widget.
@@ -631,6 +659,10 @@ SPLIT_MUTATIONS = [
     ("package_hearthwire() {\n", "package_hearthwire() {\n  conflicts=('hearthwire-helper')\n"),
     ("package_hearthwire() {\n", "package_hearthwire() {\n  python -m installer --destdir=\"$pkgdir\" dist/*.whl\n"),
     ("pkgver=", "echo hi\npkgver="),
+    # namcap splitpkgmakedeps (task 017 G2): a package's depend missing from the global makedepends.
+    ("\n  'hicolor-icon-theme'\n", "\n"),
+    ("\n  'kirigami'\n", "\n"),
+    ("\n  'qt6-declarative'\n)", "\n)"),
 ]
 
 
