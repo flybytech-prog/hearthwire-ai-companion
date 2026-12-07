@@ -126,7 +126,7 @@ jobs:
   tests:
     name: Run the test suite
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     # No outputs and no upload: nothing here reaches the tarball or a package.
@@ -153,7 +153,7 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 14))'
           "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet --require-hashes --only-binary=:all: \
             -r .github/requirements-test.txt
-          QT_QPA_PLATFORM=offscreen "$RUNNER_TEMP/venv/bin/python" -m pytest
+          QT_QPA_PLATFORM=offscreen "$RUNNER_TEMP/venv/bin/python" -m pytest -n auto
 
   # --- Arch Linux, CachyOS, Manjaro -------------------------------------------------------------
 

@@ -1075,13 +1075,20 @@ def test_test_dependencies_are_pinned_with_hashes_in_every_workflow():
     assert requirements_problems(REQUIREMENTS.read_text(encoding="utf-8")) == []
     names = {entry.split("==")[0].lower() for entry in re.findall(r"(?m)^([A-Za-z][^\s\\]*)",
                                                                     REQUIREMENTS.read_text(encoding="utf-8"))}
-    assert "pytest" in names
+    assert {"pytest", "pytest-xdist", "execnet"} <= names
     installs = 0
     for path in WORKFLOWS:
         text = path.read_text(encoding="utf-8")
         installs += len(re.findall(r"pip install", text))
         assert pip_problems(text) == [], path.name
     assert installs >= 2  # release.yml's tests job and tests.yml
+
+
+def test_the_release_tests_run_in_parallel_within_their_time_limit():
+    body = _workflow_jobs()["tests"]
+    runs = [line.strip() for line in body.splitlines() if line.strip().endswith("-m pytest -n auto")]
+    assert len(runs) == 1 and runs[0].startswith("QT_QPA_PLATFORM=offscreen ")
+    assert re.search(r"(?m)^    timeout-minutes: 30$", body)
 
 
 def test_proof_unpinned_test_dependencies_are_caught():
