@@ -766,6 +766,22 @@ jobs:
           printf '%s  %s\n' "$HELPER_SHA256" "/tmp/helper/$HELPER_FILE" | sha256sum --check --strict -
           printf '%s  %s\n' "$APP_SHA256" "/tmp/app/$APP_FILE" | sha256sum --check --strict -
 
+      - name: Let pacman unpack the docs, as on a normal Arch system
+        run: |
+          # The container image can list usr/share/doc in NoExtract (it is built to be small). A package
+          # that ships a README there would then install without it, and the check below would fail for a
+          # reason no user has. Drop only the usr/share/doc rules; every other line stays as it is. With
+          # no such rule there is nothing to do.
+          sed -E -i \
+            -e '/^[[:space:]]*NoExtract/{' \
+            -e ':again' \
+            -e 's#(^|[[:space:]]+)/?usr/share/doc(/[^[:space:]]*)?([[:space:]]+|$)#\1#' \
+            -e 't again' \
+            -e '}' \
+            -e '/^[[:space:]]*NoExtract[[:space:]]*=[[:space:]]*$/d' \
+            /etc/pacman.conf
+          if grep -E '^[[:space:]]*NoExtract.*usr/share/doc' /etc/pacman.conf; then exit 1; fi
+
       - name: Install the helper and the app in one transaction
         run: |
           pacman -Syu --noconfirm
