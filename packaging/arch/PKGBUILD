@@ -31,6 +31,18 @@ makedepends=(
   'python-installer'
   'python-setuptools'
   'python-wheel'
+  # Both packages' depends as well, as a split PKGBUILD should list them
+  # (namcap's splitpkgmakedeps): makepkg -s and a clean-chroot build install
+  # only the global arrays. makepkg -si installs the widget, which depends on
+  # all of these anyway. Keep in step with the depends below.
+  'hicolor-icon-theme'
+  'plasma-workspace'
+  'libplasma'
+  'plasma5support'
+  'kirigami'
+  'kcmutils'
+  'knotifications'
+  'qt6-declarative'
 )
 source=("$pkgbase-$pkgver.tar.gz")
 # The tarball is made locally from the tag (see above); the release workflow
