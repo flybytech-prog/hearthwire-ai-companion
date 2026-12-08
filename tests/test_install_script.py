@@ -266,11 +266,12 @@ ICON_NAMES = ("hearthwire.svg", "hearthwire-settings-general.svg", "hearthwire-s
 
 
 HISTORY_CLEARED = '{"ok":true}'
+WARNED_CLEARED = '{"ok":true,"origins":[]}'
 
 
-def run_uninstall(tmp_path, reply_text, history_reply=HISTORY_CLEARED, *, extra_env=None):
+def run_uninstall(tmp_path, reply_text, history_reply=HISTORY_CLEARED, *, warned_reply=WARNED_CLEARED, extra_env=None):
     """--uninstall-web-data with a python3 stub: ``reply_text`` answers --web-data purge,
-    ``history_reply`` answers --usage-history clear --all; every call is logged to tmp_path/helper-calls."""
+    ``history_reply`` answers --usage-history clear --all, ``warned_reply`` --chat-http-warned clear; every call is logged to tmp_path/helper-calls."""
     project = _copied_project(tmp_path)
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
@@ -283,6 +284,7 @@ def run_uninstall(tmp_path, reply_text, history_reply=HISTORY_CLEARED, *, extra_
         'case "$*" in\n'
         f"    '-P -m hearthwire --web-data purge') printf '%s\\n' '{reply_text}' ;;\n"
         f"    '-P -m hearthwire --usage-history clear --all') printf '%s\\n' '{history_reply}' ;;\n"
+        f"    '-P -m hearthwire --chat-http-warned clear') printf '%s\\n' '{warned_reply}' ;;\n"
         "    *) exit 97 ;;\n"
         "esac\n"
     ))
@@ -350,7 +352,8 @@ def test_uninstall_web_data_clears_the_usage_history_after_the_purge(tmp_path, r
     completed = run_uninstall(tmp_path, reply_text)
     assert (completed.returncode, completed.stderr) == (0, "")
     assert helper_calls(tmp_path) == ["-P -m hearthwire --web-data purge",
-                                      "-P -m hearthwire --usage-history clear --all"]
+                                      "-P -m hearthwire --usage-history clear --all",
+                                      "-P -m hearthwire --chat-http-warned clear"]
 
 
 @pytest.mark.parametrize("reply_text", ['{"ok":false,"error":"not-locked"}', '{"ok":false,"error":"busy"}',
@@ -373,6 +376,18 @@ def test_uninstall_web_data_fails_and_keeps_the_icons_when_the_history_stays(tmp
     assert sorted(os.listdir(directory)) == sorted(ICON_NAMES)
 
 
+@pytest.mark.parametrize("warned_reply", ['{"ok":false,"error":"busy"}', '{"ok":false,"error":"symlink"}',
+                                           '{"ok":true,"origins":["http://a.lan:80"]}', ""])
+def test_uninstall_web_data_fails_and_keeps_the_icons_when_the_http_sites_list_stays(tmp_path, warned_reply):
+    directory = _icon_directory(tmp_path)
+    for name in ICON_NAMES:
+        (directory / name).write_text("<svg/>")
+    completed = run_uninstall(tmp_path, '{"ok":true,"removed":[]}', warned_reply=warned_reply)
+    assert completed.returncode == 1
+    assert "confirmed http sites" in completed.stderr
+    assert sorted(os.listdir(directory)) == sorted(ICON_NAMES)
+
+
 def test_uninstall_web_data_really_deletes_the_history_folder(tmp_path):
     """The real helper from the copied checkout clears it; only the purge is stubbed."""
     project = _copied_project(tmp_path)
@@ -384,6 +399,9 @@ def test_uninstall_web_data_really_deletes_the_history_folder(tmp_path):
     for name in ("history.json", "applet-7.json", "applet-12.json"):
         (history / name).write_text('{"history_version":1,"series":[]}')
     (history / "history.lock").write_text("")
+    warned = data / "hearthwire" / "chat-http-warned"
+    warned.mkdir(mode=0o700)
+    (warned / "sites.json").write_text('{"format":"hearthwire-http-warned","version":1,"origins":["http://a.lan:80"]}')
     home.mkdir()
     stubs = tmp_path / "stub-bin"
     stubs.mkdir()
@@ -399,6 +417,7 @@ def test_uninstall_web_data_really_deletes_the_history_folder(tmp_path):
     )
     assert (completed.returncode, completed.stderr) == (0, "")
     assert not history.exists()
+    assert not warned.exists()
     assert (data / "hearthwire").is_dir()
 
 

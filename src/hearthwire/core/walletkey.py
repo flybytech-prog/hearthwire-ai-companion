@@ -39,6 +39,8 @@ import subprocess
 from collections.abc import Sequence
 from typing import Optional
 
+from . import termination
+from .childenv import child_environment
 from .webdata import HelperError, _close
 
 # =====================================================================================
@@ -259,6 +261,7 @@ def _query(argv: Sequence[str], timeout: Optional[float] = None) -> Optional[str
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            env=child_environment(),  # Task 014: no HEARTHWIRE_* (childenv.py).
             timeout=QUERY_TIMEOUT if timeout is None else timeout,
             check=False,
         )
@@ -273,8 +276,12 @@ def _query(argv: Sequence[str], timeout: Optional[float] = None) -> Optional[str
 
 
 def _spawn(argv: Sequence[str], *, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL) -> subprocess.Popen:
-    """Start one child: argv list, no shell, stderr on /dev/null, output never read."""
+    """Start one child: argv list, no shell, stderr on /dev/null, output never read.
+
+    Its own process group (task 011c), so termination.stop reaches what it starts.
+    """
     check_argv(argv)
+    termination.check()  # Task 011d (audit N3): nothing new starts after a stop signal.
     try:
         return subprocess.Popen(
             list(argv),
@@ -282,19 +289,32 @@ def _spawn(argv: Sequence[str], *, stdin=subprocess.DEVNULL, stdout=subprocess.D
             stdout=stdout,
             stderr=subprocess.DEVNULL,
             close_fds=True,
+            env=child_environment(),  # Task 014: no HEARTHWIRE_* (childenv.py).
+            process_group=0,
         )
     except OSError:
         raise HelperError("missing-tool") from None
 
 
-def _finish(child: subprocess.Popen, timeout: float) -> Optional[int]:
-    """The child's exit code, or None when it had to be killed after ``timeout``."""
+def _finish(child: subprocess.Popen, timeout: float, *, settling: bool = False) -> Optional[int]:
+    """The child's exit code, or None when it had to be stopped after ``timeout``.
+
+    kwallet-query may wait for KDE Wallet's own prompt, so a stop signal ends
+    the wait (termination.Stopped); the caller's ``finally`` stops the child.
+    ``settling`` (task 011d): a child that is already writing is let finish
+    after a stop signal, up to termination.FINISH_TIMEOUT, before Stopped.
+    """
     try:
-        return child.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        child.kill()
-        child.wait()
-        return None
+        code = termination.wait(child, timeout)
+    except termination.Stopped:
+        if not settling:
+            raise
+        code = termination.wait(child, termination.FINISH_TIMEOUT, interruptible=False)
+        if code is None:
+            raise
+    if code is None:
+        termination.stop(child, grace=0.0)
+    return code
 
 
 def _boolean(answer: Optional[str]) -> Optional[bool]:
@@ -384,9 +404,8 @@ def write_new_key(tools: dict[str, str], wallet: str, *, entry: str = ENTRY,
         _close(reader)
         _close(writer)
         for child in (keygen, store):
-            if child is not None and child.poll() is None:
-                child.kill()
-                child.wait()
+            if child is not None:
+                termination.stop(child)
     if store_code != 0:
         raise HelperError("wallet-failed")
     if keygen_code != 0:
@@ -417,9 +436,8 @@ def read_key_into_pipe(kwallet_query: str, wallet: str, *, entry: str = ENTRY, f
         raise
     finally:
         _close(writer)
-        if child is not None and child.poll() is None:
-            child.kill()
-            child.wait()
+        if child is not None:
+            termination.stop(child)
     if code != 0:
         _close(reader)
         raise HelperError("wallet-failed")
@@ -428,12 +446,14 @@ def read_key_into_pipe(kwallet_query: str, wallet: str, *, entry: str = ENTRY, f
 
 def copy_entry(tools: dict[str, str], wallet: str, source: str, target: str, *,
                source_folder: str = FOLDER, target_folder: str = FOLDER,
-               timeout: Optional[float] = None) -> None:
+               timeout: Optional[float] = None, settling: bool = False) -> None:
     """``kwallet-query -r <source>`` into a pipe, and only after it exited 0 that pipe
     into ``kwallet-query -w <target>`` (which must exit 0). Never read here.
 
     The folders differ only for the installer's migration (LEGACY_FOLDER to
-    FOLDER) and its rollback (the reverse).
+    FOLDER) and its rollback (the reverse). ``settling`` (task 011d): a stop
+    signal while ``-w`` runs lets it finish (bounded), as the wallet slot's
+    commit needs; one before ``-w`` started still raises Stopped.
     """
     kwallet_query = tools.get("kwallet-query")
     if kwallet_query is None:
@@ -444,12 +464,11 @@ def copy_entry(tools: dict[str, str], wallet: str, source: str, target: str, *,
         store = _spawn(write_argv(kwallet_query, wallet, target, target_folder), stdin=reader)
         os.close(reader)
         reader = -1
-        code = _finish(store, PROMPT_TIMEOUT if timeout is None else timeout)
+        code = _finish(store, PROMPT_TIMEOUT if timeout is None else timeout, settling=settling)
     finally:
         _close(reader)
-        if store is not None and store.poll() is None:
-            store.kill()
-            store.wait()
+        if store is not None:
+            termination.stop(store)
     if code != 0:
         raise HelperError("wallet-failed")
 
@@ -479,6 +498,7 @@ def entries_equal(tools: dict[str, str], wallet: str, first_folder: str, second_
             stderr=subprocess.DEVNULL,
             close_fds=True,
             pass_fds=(first, second),
+            env=child_environment(),  # Task 014: no HEARTHWIRE_* (childenv.py).
             timeout=QUERY_TIMEOUT * 5,
             check=False,
         )
@@ -508,15 +528,19 @@ def remove_entry(tools: dict[str, str], wallet: str, *, entry: str = ENTRY,
     delete it through kwalletd6.
 
     Raises wallet-failed (or missing-tool) when the entry may remain.
+
+    Task 011c: after a stop signal the overwrite is skipped (or ended, when the
+    signal comes while kwallet-query waits), and the delete still runs: its
+    qdbus6 calls need no input and are never cut short.
     """
     qdbus = tools.get("qdbus6")
     if qdbus is None:
         raise HelperError("missing-tool")
     timeout = PROMPT_TIMEOUT if timeout is None else timeout
-    if KEYGEN_TOOL in tools:
+    if KEYGEN_TOOL in tools and not termination.requested():
         try:
             write_new_key(tools, wallet, entry=entry, timeout=timeout)
-        except HelperError:
+        except (HelperError, termination.Stopped):
             pass  # Best effort: the value is unusable once the entry is gone, deleted below.
     if not _delete_entry(qdbus, wallet, entry, timeout):
         raise HelperError("wallet-failed")

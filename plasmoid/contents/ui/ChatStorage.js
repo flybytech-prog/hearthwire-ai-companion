@@ -17,12 +17,16 @@ var METHOD_OPERATIONS = ["unlock", "add-key", "remove-key"]
 var VAULT_STATES = ["absent", "locked", "unlocked", "unavailable", "damaged"]
 // The wallet key slot, as status reports it with locked and unlocked.
 var WALLET_STATES = ["set-up", "off", "unavailable"]
-var MISSING_TOOLS = ["gocryptfs", "gocryptfs-v2", "kdialog", "fusermount3"]
-// Tools only the KDE Wallet unlock needs (reported with locked/unlocked).
-var WALLET_TOOLS = ["kwallet-query", "qdbus6", "openssl"]
+var MISSING_TOOLS = ["gocryptfs", "gocryptfs-v2", "kdialog", "hearthwire-askpass", "fusermount3"]
+// Tools only the KDE Wallet unlock needs (reported with locked/unlocked);
+// secret-tool is the app's keyring (Secret Service) unlock.
+var WALLET_TOOLS = ["kwallet-query", "qdbus6", "openssl", "secret-tool"]
+// What status says about the app's keyring: its kind and how it stores secrets.
+var KEYRING_STORAGE = ["plain", "encrypted", "unknown"]
 // The packages that provide each missing tool, per distro family as
 // --install-info reports it, exactly as the packaging files name them
-// (packaging/arch/PKGBUILD optdepends, packaging/fedora/hearthwire.spec and
+// (the optdepends of the two packages in packaging/arch/PKGBUILD and of
+// packaging/arch-hyprland/PKGBUILD, packaging/fedora/hearthwire.spec and
 // packaging/debian/control Suggests). "other" (or not known yet) names only
 // the tools, for any package manager.
 var TOOL_PACKAGES = {
@@ -30,37 +34,45 @@ var TOOL_PACKAGES = {
         "gocryptfs": "gocryptfs",
         "gocryptfs-v2": "gocryptfs",
         "kdialog": "kdialog",
+        "hearthwire-askpass": "hearthwire-hyprland",
         "fusermount3": "fuse3",
         "kwallet-query": "kwallet",
         "qdbus6": "qt6-tools",
-        "openssl": "openssl"
+        "openssl": "openssl",
+        "secret-tool": "libsecret"
     },
     "fedora": {
         "gocryptfs": "gocryptfs",
         "gocryptfs-v2": "gocryptfs",
         "kdialog": "kdialog",
+        "hearthwire-askpass": "hearthwire-askpass",
         "fusermount3": "fuse3",
         "kwallet-query": "kf6-kwallet",
         "qdbus6": "qt6-qttools",
-        "openssl": "openssl"
+        "openssl": "openssl",
+        "secret-tool": "libsecret"
     },
     "debian": {
         "gocryptfs": "gocryptfs",
         "gocryptfs-v2": "gocryptfs",
         "kdialog": "kdialog",
+        "hearthwire-askpass": "hearthwire-askpass",
         "fusermount3": "fuse3",
         "kwallet-query": "kwallet6",
         "qdbus6": "qdbus-qt6",
-        "openssl": "openssl"
+        "openssl": "openssl",
+        "secret-tool": "libsecret-tools"
     },
     "other": {
         "gocryptfs": "gocryptfs",
         "gocryptfs-v2": "gocryptfs",
         "kdialog": "kdialog",
+        "hearthwire-askpass": "hearthwire-askpass",
         "fusermount3": "fusermount3",
         "kwallet-query": "kwallet-query",
         "qdbus6": "qdbus6",
-        "openssl": "openssl"
+        "openssl": "openssl",
+        "secret-tool": "secret-tool"
     }
 }
 // Each family's own package manager; "other" has none.
@@ -74,7 +86,7 @@ var HELPER_ERRORS = [
     "absent", "cancelled", "wrong-passphrase", "empty-passphrase", "init-failed",
     "mount-failed", "not-verified", "stale-mount", "busy", "not-locked", "no-runtime-dir",
     "damaged", "not-set-up", "wallet-disabled", "wallet-closed", "wallet-failed",
-    "wallet-mismatch", "wallet-write-failed", "legacy-data"
+    "wallet-mismatch", "wallet-write-failed", "legacy-data", "bad-frontend"
 ]
 
 // Only the exact word "wallet" means KDE Wallet; anything else (including
@@ -97,6 +109,22 @@ function walletChoice(setting, wallet) {
     var slot = wallet === "set-up"
     return { shown: slot ? "wallet" : "passphrase",
              notApplied: slot && normalizeUnlockMethod(setting) !== "wallet" }
+}
+
+// The warning Settings shows under Unlock with: "plain" or "unknown" for the
+// app's keyring (a key kept there may be readable from disk), else "".
+// Only the exact keyring word "secret-service" counts; any storage word
+// other than "plain" and "encrypted" is read as "unknown" (fail closed).
+function keyringWarning(keyring, storage) {
+    if (keyring !== "secret-service")
+        return ""
+    return storage === "plain" ? "plain" : storage === "encrypted" ? "" : "unknown"
+}
+
+// Setting up the keyring unlock asks first unless storage is exactly
+// "encrypted" (plain, unknown, missing or odd all ask).
+function keyringNeedsConfirm(storage) {
+    return storage !== "encrypted"
 }
 
 // Anything but the exact word "encrypted" (including the old "folder") means
@@ -329,6 +357,12 @@ function parseReply(stdout) {
         result.missing = WALLET_TOOLS.filter(function (name) {
             return walletMissing.indexOf(name) >= 0
         })
+        // The app's keyring (Secret Service); Plasma replies have neither field.
+        if (reply.keyring === "secret-service") {
+            result.keyring = "secret-service"
+            result.keyringStorage = KEYRING_STORAGE.indexOf(reply.keyringStorage) >= 0
+                ? reply.keyringStorage : "unknown"
+        }
     }
     if (reply.state === "unavailable") {
         var missing = Array.isArray(reply.missing) ? reply.missing : []
@@ -341,7 +375,15 @@ function parseReply(stdout) {
     return result
 }
 
+// The helper exits 0 with a reply, except that it refuses with exit 2 and
+// {"ok":false,"error":"bad-frontend"} (a mismatched app/helper pair). That
+// one reply is read at exit 2; every other nonzero exit stays bad-reply.
 function replyFor(exitCode, stdout) {
+    if (exitCode === 2) {
+        var refused = parseReply(stdout)
+        if (refused.ok === false && refused.error === "bad-frontend")
+            return {ok: false, error: "bad-frontend"}
+    }
     if (exitCode !== 0)
         return {ok: false, error: "bad-reply"}
     return parseReply(stdout)
@@ -417,6 +459,9 @@ function messageFor(error) {
     case "cancelled":
     case "empty-passphrase":
         return ""
+    // The folder is gone (deleted elsewhere): the status read shows Create.
+    case "absent":
+        return ""
     case "wrong-passphrase":
     case "busy":
     case "lock-busy":
@@ -434,6 +479,8 @@ function messageFor(error) {
     case "wallet-write-failed":
     // Saved data of the previous version is still waiting for the installer.
     case "legacy-data":
+    // The helper refused the app's frontend request (versions differ).
+    case "bad-frontend":
         return error
     // Plasma start found the wallet closed: the card just offers Unlock.
     case "wallet-closed":

@@ -6,6 +6,7 @@ import org.kde.kirigami as Kirigami
 import QtQuick.Dialogs as QtDialogs
 import org.kde.plasma.plasmoid
 import org.kde.plasma.plasma5support as Plasma5Support
+import "Host.js" as Host
 import "ProviderCatalog.js" as Catalog
 import "TooltipLogic.js" as TooltipLogic
 import "UsageLogic.js" as UsageLogic
@@ -76,6 +77,8 @@ KCM.ScrollViewKCM {
     // Apply never writes back an old value.
     property string cfg_chatSiteZoom: "{}"
     property string cfg_chatSiteZoomDefault: "{}"
+    property var cfg_chatHttpWarnedSites: []
+    property var cfg_chatHttpWarnedSitesDefault: []
     property bool cfg_alertLowEnabled: false
     property bool cfg_alertLowEnabledDefault: false
     property int cfg_alertLowPercent: 20
@@ -837,17 +840,23 @@ KCM.ScrollViewKCM {
                 opacity: 0.72
             }
 
+            // The panel icon's hover popup: panel-only, nothing of it in the app.
             Kirigami.Heading {
+                objectName: "hoverPopupHeading"
                 Layout.topMargin: Kirigami.Units.largeSpacing
+                visible: !Host.isApp
                 level: 2
                 text: i18n("Hover popup")
             }
 
             Kirigami.FormLayout {
                 Layout.fillWidth: true
+                visible: !Host.isApp
 
                 RowLayout {
+                    objectName: "panelIconRow"
                     Kirigami.FormData.label: i18n("Panel icon:")
+                    visible: !Host.isApp
                     spacing: Kirigami.Units.smallSpacing
 
                     QQC2.CheckBox {
@@ -863,7 +872,9 @@ KCM.ScrollViewKCM {
                 }
 
                 RowLayout {
+                    objectName: "usageRingRow"
                     Kirigami.FormData.label: i18n("Usage ring:")
+                    visible: !Host.isApp
                     spacing: Kirigami.Units.smallSpacing
 
                     QQC2.ComboBox {
@@ -881,7 +892,9 @@ KCM.ScrollViewKCM {
                 }
 
                 RowLayout {
+                    objectName: "readingsRow"
                     Kirigami.FormData.label: i18n("Readings:")
+                    visible: !Host.isApp
                     spacing: Kirigami.Units.smallSpacing
 
                     QQC2.CheckBox {
@@ -897,7 +910,7 @@ KCM.ScrollViewKCM {
                 }
 
                 Repeater {
-                    model: page.tooltipChoice === null ? [] : page.tooltipProviders
+                    model: Host.isApp || page.tooltipChoice === null ? [] : page.tooltipProviders
 
                     delegate: RowLayout {
                         id: tooltipProviderRow

@@ -6,6 +6,8 @@ import subprocess
 from collections.abc import Mapping
 from typing import Optional, Protocol
 
+from .childenv import child_environment
+
 
 _SUPPORTED_NAMES = (
     "CLAUDE_CONFIG_DIR",
@@ -38,7 +40,7 @@ def _run_process(
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         args,
-        env=dict(env),
+        env=child_environment(env),  # Task 014: never a HEARTHWIRE_* (childenv.py).
         timeout=timeout,
         check=False,
         capture_output=True,
@@ -117,7 +119,7 @@ class LoginShellEnvironment:
         try:
             result = self._runner(
                 [shell, "-ilc", command],
-                env=child_env,
+                env=child_environment(child_env),
                 timeout=self._timeout,
             )
         except (OSError, subprocess.SubprocessError, ValueError):

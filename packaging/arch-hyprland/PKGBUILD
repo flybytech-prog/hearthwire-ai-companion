@@ -1,0 +1,75 @@
+# Maintainer: flybytech-prog <104578369+flybytech-prog@users.noreply.github.com>
+#
+# hearthwire-hyprland: Hearthwire as a Qt app for Hyprland and Omarchy (no
+# desktop shell, no bar needed). Built from the same source tarball as the
+# helper and the widget (packaging/arch/PKGBUILD). It needs hearthwire-helper
+# of the same version: install the release's prebuilt helper package with
+# `sudo pacman -U` first (with the 1.2.0 widget package in the same command
+# if the 1.1.0 widget is installed), then build and install the app:
+#
+#   packaging/source-archive.sh v1.2.0 packaging/arch-hyprland
+#   cd packaging/arch-hyprland && makepkg -si
+#
+# Upgrading later: build first, then install the new helper, the new widget
+# (if installed) and the app in one `sudo pacman -U` (README, "Upgrading").
+#
+# The package installs files only: no install scriptlet runs, and removing
+# it never touches anything in a home folder (the Omarchy extras you turned
+# on in Settings have their own Remove).
+
+pkgname=hearthwire-hyprland
+pkgver=1.2.0
+pkgrel=1
+pkgdesc="AI companion app for Hyprland and Omarchy: AI subscription usage meters and chats with AI sites"
+arch=('x86_64')
+url="https://github.com/flybytech-prog/hearthwire-ai-companion"
+license=('MIT')
+depends=(
+  "hearthwire-helper=$pkgver"
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-wayland'
+  'qt6-svg'
+  'qt6-webengine'
+)
+makedepends=(
+  'cmake'
+  'ninja'
+  'python'
+)
+optdepends=(
+  'gocryptfs: Stay signed in (encrypted chat sign-ins)'
+  'fuse3: Stay signed in (encrypted chat sign-ins)'
+  'libsecret: unlock the encrypted chat folder with the keyring (secret-tool)'
+  'openssl: setting up the keyring unlock'
+  'ollama: built-in Ollama chat (or ollama-cuda / ollama-rocm)'
+)
+# No separate -debug package: the release ships this one file per build.
+options=('!debug')
+source=("hearthwire-$pkgver.tar.gz")
+# The tarball is the release's hearthwire-VERSION.tar.gz or one made from the
+# tag as above. The release's PKGBUILD-hearthwire-hyprland has the released
+# tarball's sha256 in place of SKIP (the release workflow writes it).
+sha256sums=('SKIP')
+
+build() {
+  cd "hearthwire-$pkgver"
+  # Release: CMake adds the app's hardening (app/CMakeLists.txt) to
+  # makepkg's flags. No tests, no fixture build; the helper runs as
+  # /usr/bin/python3 -P -m hearthwire.
+  cmake -S app -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DHW_TESTS=OFF \
+    -DHW_FIXTURES=OFF \
+    -DHW_HELPER_PYTHON=/usr/bin/python3
+  cmake --build build
+}
+
+package() {
+  cd "hearthwire-$pkgver"
+  DESTDIR="$pkgdir" cmake --install build
+
+  install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm0644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

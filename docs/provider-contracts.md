@@ -323,8 +323,34 @@ Navigation in a site view (main frame unless noted):
   `ChatSites.displayHost`); only Open hands it to the system browser. One
   prompt at a time; requests while one is shown or within 3 seconds after
   the last one was shown or answered are dropped, as are addresses without
-  a readable host. `Qt.openUrlExternally` is called only by that Open and
-  by the toolbar's **Open in browser**.
+  a readable host. `Qt.openUrlExternally` is called only in `LinkOut.js`,
+  from that Open and from the toolbar's **Open in browser**, and only for an
+  `https:` or `http:` address of at most 4096 characters; every other scheme
+  is refused.
+- An `http:` address is not secure, so before the first open of a site the
+  prompt says so ("not secure", Open / Cancel, Cancel is the default). It is
+  asked once per site: the origin `http://host:port` (port 80 when absent)
+  is stored on Open (canonical origins only, the newest 200; never in a
+  settings backup), and later opens of that site go straight through. In
+  Plasma mode the helper keeps the list in a private file
+  (`--chat-http-warned`, see
+  [Confirmed http sites helper](#confirmed-http-sites-helper)); the main.xml
+  key `chatHttpWarnedSites` (StringList) only holds what an earlier build
+  stored there, until the one-time `import` moves it and the widget empties
+  the key. In app mode it
+  stays `chatHttpWarnedSites` in the app's `settings.json`. The toolbar's **Open in browser** asks the same
+  way for an `http:` page. `https:` is unchanged.
+- A prompt a page asks for (a clicked link to another site, a clicked new
+  window) appears only when the user gave real pointer or key input to that
+  view within the last second, and not with input from before the last
+  prompt was answered or dropped; page scripts make no such input. After
+  Cancel no new page-asked prompt appears until the next real input. The
+  toolbar is not limited this way. For every site except Local the prompt
+  never offers an address on this computer or a private, link-local or
+  `0.0.0.0/8` IP literal, `http:` or `https:`. Local's own exact origin is
+  the only local address Local may ask for, in a clicked window or
+  navigation. The prompt shows `host:port` when the port is not the scheme's
+  default.
 - Other `https:` navigations, such as sign-in redirects and form posts, stay
   in the view, so sign-in flows keep working. While the main frame is on a
   host outside the site, sign-in and custom hosts, a plain-text notice "You
@@ -347,15 +373,22 @@ New windows requested by a page:
   user-initiated (a click); script-opened windows are dropped.
 - Any other `https:` window, or a sign-in window opened from the overlay,
   gets the same "Open <host> in your browser?" prompt, and only when you
-  clicked to open it; windows a page opens by itself are dropped.
-- Everything else is blocked, including every `http:` window (Local too) and
-  windows to this computer from any site except Local. A Local sign-in
-  window that would start on this computer is dropped too, because it would
-  skip the port owner check.
+  clicked to open it; windows a page opens by itself are dropped. A clicked
+  `http:` window gets the prompt too, with the "not secure" wording until
+  its site was acknowledged. An `http:` main-frame navigation to another
+  site, with real input as above, reaches the prompt the same way; same-site
+  navigation is as before.
+- Everything else is blocked, including windows to this computer from any
+  site except Local, and windows to a private, link-local or `0.0.0.0/8` IP
+  literal from any built-in or added site. Local reaches this computer or
+  such a literal, over `http:` or `https:`, only at its own exact origin
+  (scheme, host and port); every other local target is blocked. A Local
+  sign-in window that would start on this computer is dropped too, because
+  it would skip the port owner check.
 
 **Open in browser** is offered only for a page of the current site: an
-`https:` page (not on this computer, except for Local), or Local's own `http:`
-loopback address.
+`https:` page (not on this computer, except for Local), an `http:` page
+after the once-per-site warning, or Local's own `http:` loopback address.
 
 Gemini sign-in may be refused by Google inside embedded browsers. The
 Microsoft Copilot host lists are a best guess; a wrong entry only changes
@@ -735,8 +768,9 @@ never reads, and never appears in argv, the environment or a reply.
 Argument rules (argparse exits 2 with a usage message on stderr otherwise):
 
 - `--web-data`, `--vault`, `--prompts`, `--read-dropped`, `--port-owner`,
-  `--install-info`, `--usage-history`, `--settings-backup`, and `--migrate`
-  cannot be combined with each other or with `--json`, `--providers`,
+  `--install-info`, `--usage-history`, `--settings-backup`, `--migrate`, and
+  `--chat-http-warned` (see
+  [Confirmed http sites helper](#confirmed-http-sites-helper)) cannot be combined with each other or with `--json`, `--providers`,
   `--catalog`, or `--detect`.
 - `--method passphrase|wallet` needs `--vault unlock`, `add-key`, or
   `remove-key`; `add-key` and `remove-key` need `--method wallet`; `unlock`
@@ -759,17 +793,21 @@ Argument rules (argparse exits 2 with a usage message on stderr otherwise):
   abbreviations (`--site a --site b`, `--gen 0 --generation 1`); a repeat is a
   usage error that names the option but never its value.
 - `--usage-history read|record|clear` need `--applet N` with N from 1 to
-  2147483648 (the widget's Plasma applet id); only `clear --all` takes no
-  `--applet`, and `--all` is refused anywhere else. `--settings-backup export`
-  needs `--applet N` (1 or more); `status` and `import` accept it and ignore
-  it. `--store`, `--generation` and `--keep` stay `--web-data` only.
+  2147483648 (the widget's Plasma applet id; 2147483648 is the
+  hearthwire-hyprland app's and refused for the widget, see App mode); only `clear --all` takes no
+  `--applet`, and `--all` is refused anywhere else (and in app mode, see App
+  mode). `--settings-backup export` needs `--applet N` (1 or more); `status`
+  and `import` accept it and ignore it, except that the other front end's id
+  is `applet-not-found` (App mode). `--store`, `--generation` and `--keep`
+  stay `--web-data` only.
 - `--data` is refused with every command (audit M1: settings must never be
   in argv, which every local user can read through `/proc`). The refusal
   names the option but never echoes its value.
 
 ### Replies and errors
 
-Every job prints one JSON object on stdout and exits 0. Replies never contain
+Every job prints one JSON object on stdout and exits 0 (143 after a stop
+signal, see Signal handling below). Replies never contain
 paths, names, counts, keys, or passphrases; stderr carries only argparse usage.
 Children get an argument list (no shell) with stdin, stdout, and stderr on
 `/dev/null`; the only exceptions are the pipe between the second
@@ -782,7 +820,8 @@ are checked against an allow-list before it starts: gocryptfs gets only
 `-init`, `-passwd`, `-q`, `-nosyslog`, `-extpass`, and `-config` (each only in
 its phase, plus a lone `-version`) and absolute paths; `-config` only with the
 one slot path the helper computed (`wallet.conf` to mount, `wallet.conf.new`
-to re-key); the `-extpass` program is kdialog, the relay, or exactly
+to re-key); the `-extpass` program is kdialog (or, in app mode,
+`hearthwire-askpass` at its fixed path), the relay running one of those, or exactly
 `kwallet-query --folder Hearthwire --read-password encrypted-chat-folder
 <wallet>` (never the staging entry); `fusermount3` only `-u <mountpoint>`;
 kdialog only the new-passphrase dialog; `openssl` only `rand -hex 32`;
@@ -850,6 +889,114 @@ the slot (`add-key`): 9 `cancelled` (the current-passphrase window), 12
 `wrong-passphrase`, 6 and 11 `absent`, 24 and anything else
 `wallet-write-failed`.
 
+### Signal handling
+
+Task 011c (`src/hearthwire/core/termination.py`): the clean stop below
+applies when the helper gets SIGTERM, SIGHUP or SIGINT. The Hyprland app
+sends SIGTERM for its time limit, a disconnected or destroyed source, and
+when it quits; a logout sends SIGTERM too. The Plasma widget's executable
+engine instead deletes the process of a dropped source, which is SIGKILL
+(closing the settings window, removing the widget, plasmashell quitting).
+
+Task 011d (`src/hearthwire/core/worker.py`) covers the widget too: a SIGKILL
+of the helper still stops the step. From the command line (`python3 -m
+hearthwire`, the console script), `--vault` and `--prompts` run in a worker
+process:
+
+- The process the front end started (the front) forks the worker (no exec)
+  right after it checked the arguments and the front end, and only if it
+  has a single thread and libc's `prctl` is there; otherwise the job runs
+  in the front as before. It opens nothing and never takes the vault lock.
+  SIGTERM, SIGHUP and SIGINT are blocked from just before the fork. The
+  front forwards them to the worker (one ignored at start stays ignored in
+  the front) and then unblocks them, so one that came meanwhile, or one
+  blocked at start, is forwarded too. It waits for the worker and exits with
+  its exit status; its old mask comes back afterwards. stdout and stderr are
+  inherited, so the reply and the exit status are unchanged.
+- The worker first sets `PR_SET_DUMPABLE` to 0 (no core dump, no same-user
+  ptrace or `/proc/<pid>/mem` read; a failure there is ignored). A SIGTERM
+  ignored at start is set back to its default, so the death signal always
+  stops the job (fail closed); SIGHUP and SIGINT ignored at start stay
+  ignored. It sets `PR_SET_PDEATHSIG` to SIGTERM and reads it back with
+  `PR_GET_PDEATHSIG`. If that fails (a seccomp filter, say), the worker runs
+  nothing and exits with 120, and the front runs the job itself, as when
+  `prctl` is missing or the process has a second thread; a stop that came
+  meanwhile ends the run with exit 143 and no reply. Then the worker checks
+  that the front is still its parent; if not, it exits at once and runs
+  nothing. Then it records stop signals, unblocks them (its children get
+  the old mask without them) and runs the job, holding the vault lock
+  itself. A stop that came before the job's own signal handling is kept, so
+  the job stops at its first check.
+- When the front is killed (SIGKILL included), the kernel sends the worker
+  SIGTERM, and the stop below runs there. A forwarded signal followed by
+  that one is the same stop. The front never exits before its worker is
+  reaped, so no worker outlives a front that exited on its own.
+- The app kills the front 1 s after its SIGTERM when it quits, or 3 s after
+  it on a forced stop. That kill now reaches only the front: the worker
+  keeps going, including the 10 s finish wait below, and holds the vault
+  lock until its step is finished or undone. A job started meanwhile waits
+  for the lock (or replies `busy` after 5 s, as for any held lock).
+
+Every command starts with SIGCHLD set to its default. For `--vault` and
+`--prompts` only, the helper (the worker, when split) records SIGTERM,
+SIGHUP and SIGINT (a signal ignored at start stays ignored) and sets SIGCHLD
+to its default for the run. It acts on the signal at the next point where it
+waits: for a dialog's or kwallet-query's child, for the vault lock, or in the
+change-passphrase poll loop. After a stop signal no child that can wait for
+the user is started any more, and neither is the mount after an `-init` that
+finished. `fusermount3`, `gocryptfs -version` and `cmp`
+are short and never cut short. Neither are the `qdbus6` calls, including a
+wallet `open` that may wait for KDE Wallet's own prompt (up to 120 s): the
+job then waits for that answer and finishes normally.
+
+- Every child that can wait for the user (gocryptfs `-init`, mount and
+  `-passwd`, the new-passphrase dialog, kwallet-query, openssl, the prompt
+  text box) runs in its own process group. An unfinished step's group gets
+  SIGTERM, 0.3 s, then SIGKILL.
+  - The group is signalled only while its leader is confirmed unreaped
+    (`waitid` with `WNOWAIT`), so the id is still ours.
+  - It is signalled only when the child is that group's leader; otherwise
+    only the child is signalled.
+  - A child that was already reaped is never signalled. Nothing else is ever
+    signalled: not the helper's group, not a front end.
+- A child that already exited is only reaped. A gocryptfs that mounted and
+  exited 0 leaves its daemon (the open folder) alone, and so does a daemon
+  from an earlier unlock.
+- A step that already has everything it needs gets up to 10 s to finish
+  instead of being cut off:
+  - `-passwd` once the new-passphrase dialog returned 0 (while that dialog
+    is still open, the stop is immediate);
+  - `-init` once it has started writing the folder;
+  - add-key's `kwallet-query -w` of the real entry, once it has started.
+  A finished change or add-key then replies as usual. A finished `-init`
+  leaves a complete, locked folder, and no mount is started after it.
+- The unfinished step is undone:
+  - a mount that came up before gocryptfs reported it is unmounted and the
+    mountpoint sealed (0500);
+  - a folder that an unfinished `create` made is removed (only while still
+    empty). An `-init` cut off at its first write can leave only
+    `gocryptfs.conf.tmp`; with no `gocryptfs.conf` next to it, that regular
+    file of yours is removed first (without following links), so the folder
+    is never left `damaged`;
+  - `add-key`: `wallet.conf.new` is removed. A stop while the staged key is
+    read for the copy to the real entry, or a `-w` that does not finish within
+    the 10 s, puts the old `wallet.conf` back, as after other failures. The
+    staged entry is then deleted. A `-w` that timed out may still have
+    written the real entry, so run `add-key` again if the wallet unlock fails.
+  - the prompt's pending file is removed;
+  - `passwd.status` is cleared.
+- Entry deletes (`remove-key`, `destroy`, the add-key cleanup) skip their
+  overwrite after a stop, or end it when the signal comes while it waits, and
+  still delete through `qdbus6`. A `remove-key` stopped this way finishes and
+  replies as usual.
+- The reply is then `{"ok":false,"error":"interrupted"}` with exit status
+  143, whichever signal it was. A signal that arrives after the last such
+  wait lets the job finish its short file work and print its normal reply
+  (exit 0). Other commands keep Python's default signal behaviour.
+- Neither front end reads a stopped job's reply, so `interrupted` is not
+  in the plasmoid's list of codes. Should one ever be read, the non-zero exit
+  makes it `bad-reply`.
+
 ### How the plasmoid uses the wallet jobs
 
 `chatVaultUnlock` (String, default `passphrase`; only the exact word `wallet`
@@ -884,7 +1031,7 @@ Saved prompts and personas live only inside the unlocked encrypted folder
 | Command | Does | Success reply |
 | --- | --- | --- |
 | `--prompts list` | Returns every saved item, sorted by id, and the per-model persona defaults (only those pointing at a listed persona). Files that are not regular files of yours, symlinks, odd names, invalid UTF-8 or over the cap are skipped | `{"ok":true,"items":[{"id":N,"kind":"prompt"\|"persona","text":"..."}],"personas":{"<model>":N}}` |
-| `--prompts add --kind prompt\|persona` | Opens `kdialog --title Hearthwire --textinputbox "<fixed label>"` (no initial text) with its stdout on a new `O_EXCL` file inside `library/`; files it as the next id | `{"ok":true,"id":N}` |
+| `--prompts add --kind prompt\|persona` | Opens `kdialog --title Hearthwire --textinputbox "<fixed label>"` (app mode: `hearthwire-askpass`, same argv; no initial text) with its stdout on a new `O_EXCL` file inside `library/`; files it as the next id | `{"ok":true,"id":N}` |
 | `--prompts replace --id N` | The same dialog; replaces item `N` (same id and kind) | `{"ok":true,"id":N}` |
 | `--prompts remove --id N` | Deletes item `N` (and every persona default pointing at it) | `{"ok":true}` |
 | `--prompts set-persona --model <name> --id N` | Makes persona `N` the default for `<name>` | `{"ok":true}` |
@@ -910,8 +1057,11 @@ Errors (`{"ok":false,"error":"<code>"}`): `locked` (nothing is mounted),
 open), `cancelled` (Cancel, or an empty answer), `too-long`, `not-text`
 (invalid UTF-8 or NUL), `full` (100 items, or 200 persona defaults),
 `absent` (no such item, or `set-persona --id` names a prompt), `busy` (vault
-lock held), `missing-tool` (no kdialog), `os-error` (anything else, including
-a symlink or non-folder in place of `library/`).
+lock held), `missing-tool` (no kdialog; in app mode no trusted `hearthwire-askpass`), `os-error` (anything else, including
+a symlink or non-folder in place of `library/`). A stop signal while the
+text box is open closes it, removes the pending file and replies
+`interrupted` with exit status 143 (see Signal handling, under the Stay
+signed in helper).
 
 The plasmoid builds these commands only in `PromptLibrary.js`
 (`promptsCommand`), with the same `env HEARTHWIRE_RUN=… HEARTHWIRE_APPLET=…
@@ -1147,6 +1297,84 @@ Anything else is `invalid` and the shown series are dropped. Only
 reading's sparkline (`usageSparkline`, standard layout only) is drawn from
 these points.
 
+## Confirmed http sites helper
+
+Task 017 H2c (`src/hearthwire/core/httpwarned.py`). The origins whose "http
+is not secure" warning the user confirmed (Chat tab above) are a piece of
+browsing history, so in Plasma mode the helper keeps them in a private file
+instead of Plasma's rc file (mode `0644` on most systems). No network, no
+credentials.
+
+- `$XDG_DATA_HOME` (when absolute, else `~/.local/share`)`/hearthwire/chat-http-warned/`
+  (`0700`) holds `sites.json` and `sites.lock` (both `0600`, the lock
+  empty). Every folder is opened through `webdata.open_base` /
+  `open_child_dir` (no symlinks, owner checked); a group or other bit on the
+  folder or a file is taken away. One list for every widget of the user.
+- `sites.json` is `{"format":"hearthwire-http-warned","version":1,"origins":[...]}`.
+  A corrupt, duplicate-key, oversized (over 64 KiB), too deep (over 3) or
+  wrong-format file counts as empty; odd and repeated entries are skipped.
+- An origin is exactly what ChatSites.js `httpWarnOrigin` writes and
+  `cleanWarnedSites` keeps: a fullmatch of
+  `http://(\[::1\]|[a-z0-9.-]+):([1-9][0-9]{0,4})`, the host not starting
+  with `.` and without `..`, the port at most 65535, at most 300 characters
+  in all. The list holds no repeats and at most 200, the newest; an origin
+  already there keeps its place.
+- Writes (`add`, `import`) hold an `flock` on `sites.lock` (2 s wait, else
+  `busy`), delete stray temporaries, write an `O_EXCL|O_NOFOLLOW` temporary
+  (`0600`), fsync it, `os.replace` it with directory descriptors and fsync
+  the folder, and write nothing when the bytes would not change. `clear`
+  deletes the folder under the lock.
+
+| Command | Does | Success reply |
+| --- | --- | --- |
+| `--chat-http-warned list` | The stored origins, oldest first; creates nothing | `{"ok":true,"origins":["http://host:port",...]}` |
+| `--chat-http-warned add --origin ORIGIN` | Adds ORIGIN last (newest) unless it is there, keeps the newest 200, replies as `list` | the same |
+| `--chat-http-warned import --applet N` | One-time move (Plasma mode only): reads widget N's `chatHttpWarnedSites` from Plasma's rc file itself (as `--settings-backup export`, core/appletconfig.py), skips odd entries, puts them before the stored ones, keeps the newest 200, replies as `list`. A key that is missing or empty imports nothing; a value that is not a readable list is `settings-unreadable` and stores nothing, so the widget keeps its key; running it again changes nothing | the same |
+| `--chat-http-warned clear` | Deletes `chat-http-warned/` (nothing there is success) | `{"ok":true,"origins":[]}` |
+
+`--origin` is required with `add` and refused otherwise; a value that is not
+an origin as above is a usage error (exit 2, the value never echoed), and the
+module refuses it as `bad-origin` too. `--applet N` (1 to 2147483648) is
+required with `import` and refused otherwise. `--chat-http-warned` stands
+alone; otherwise argparse exits 2.
+
+Errors (`{"ok":false,"error":"<code>"}`, exit 0): `bad-origin`, `symlink` (a
+folder or file of ours is a symlink), `not-directory`, `not-owned`, `busy`
+(`add`, `import`, `clear`), `legacy-data` (`add`, `import`: the previous
+version's data still waits for the installer), `applet-not-found` (`import`:
+no widget N of ours in the rc files, two of them, the app's id in Plasma
+mode, or any `import` in app mode), `settings-unreadable` (`import`: an rc
+file is a symlink, someone else's, not a regular file or too large, or the key's value is not a readable list),
+`os-error` (anything else). Errors never carry an origin or a path; the
+origins appear only in a success reply on stdout, never on stderr or in a
+log.
+
+`import` reads the rc file itself so the list never passes through argv,
+which every local user can read through `/proc`. `add` does carry one
+origin in argv for the moment the helper runs, as the whole address then is
+in the browser's own command line. The widget passes it in single quotes:
+`[::1]` holds the shell's glob characters.
+
+The Hyprland / Omarchy app always starts the helper with `python3 -P -s`
+(`-s` leaves the user site off `sys.path`), so a helper installed by
+`scripts/install.sh` into `~/.local` is not used by the app, only the packaged
+`hearthwire-helper`.
+
+### How the plasmoid uses it (H2d)
+
+Plasma mode only; the app keeps `chatHttpWarnedSites` in its `settings.json`
+(`0600`) and never runs this command.
+
+- At start: `env HEARTHWIRE_RUN=<run> python3 -P -m hearthwire --chat-http-warned list`
+  fills the in-memory list. When the rc key still holds entries, first
+  `... --chat-http-warned import --applet <Plasmoid.id>`, then, on `ok`, the
+  widget sets `chatHttpWarnedSites` to `[]` (the key never comes back).
+- On Open after the warning: `... --chat-http-warned add --origin '<httpWarnOrigin(url)>'`,
+  and the reply's `origins` replace the in-memory list.
+- A reply is used only with exit code 0, one JSON object with exactly the
+  keys above, every origin passing `httpWarnOrigin(item) === item`, at most
+  200, and a known error code; anything else leaves the list as it was.
+
 ## Settings backup helper
 
 Saves the widget's settings to one fixed file and reads them back (plan D71;
@@ -1158,7 +1386,8 @@ credentials.
 Export saves the **applied** settings: the helper reads them itself, read
 only, from Plasma's own config (`src/hearthwire/core/appletconfig.py`), so
 nothing the user typed is ever in argv (audit M1). Changes not yet applied
-are not in the backup.
+are not in the backup. In app mode it reads the hearthwire-hyprland app's
+settings file instead (App mode, below).
 
 - `$XDG_CONFIG_HOME` (when absolute, else `~/.config`)`/plasma-org.kde.plasma.desktop-appletsrc`,
   else `plasmawindowedrc` next to it. The second file is tried when the
@@ -1280,7 +1509,8 @@ are not in the backup.
 | `--settings-backup import [--applet N]` | `{"ok":true,"exported_at":"...","settings":{...},"dropped":M,"origin":"this-computer"\|"other"\|"unsigned"}` |
 
 `--applet N` (1 to 2147483648, the widget's Plasma applet id) is required
-with `export`; `status` and `import` accept it and ignore it. `--data` is
+with `export`; `status` and `import` accept it and ignore it, except that the
+other front end's id is `applet-not-found` (App mode). `--data` is
 refused everywhere; `--settings-backup` stands alone. `status` and `import`
 create nothing (no folder, no key) and check the whole file the same way,
 the checksum included; only `import` checks the signature. The argv is
@@ -1512,6 +1742,844 @@ hearthwire` only when `pip show` names exactly the Python user site
 (`site.getusersitepackages()`, the same check as `--remove-script-install`);
 a copy pip finds anywhere else, such as the system package, is left in place
 and the script says where it is.
+
+## App mode (hearthwire-hyprland)
+
+The helper also serves `hearthwire-hyprland`, the separate Hyprland/Omarchy
+app (task 008, slice 011; `src/hearthwire/core/frontend.py`). Nothing changes
+for the Plasma widget: without the variable below every command behaves
+exactly as in 1.1.0.
+
+- Environment, never argv: `HEARTHWIRE_FRONTEND` is unset, `plasma` or `app`.
+  Only the app's process runner sets it, in the child's environment; no
+  command-line option sets or changes it. Any other value (also the empty
+  string, other case or spaces) runs nothing: the reply is
+  `{"ok":false,"error":"bad-frontend"}` on stdout with exit status 2 (usage
+  errors stay argparse's, exit 2 with a message on stderr). The value is never
+  echoed.
+- The helper never passes any `HEARTHWIRE_*` variable to a program it starts
+  (`core/childenv.py`: gocryptfs and what it runs, the dialog, the `-passwd`
+  relay, fusermount3, secret-tool, busctl, openssl, kwallet-query, qdbus6,
+  kdialog, the login shell). Only the worker, a fork of the helper that
+  starts no program itself, keeps them. The helper's own environment is not
+  changed.
+- App id: `APP_APPLET_ID = 2147483648` (2**31). In app mode every `--applet`
+  must be that id; in Plasma mode that id is refused. Both are
+  `{"ok":false,"error":"applet-not-found"}` (exit 0), for `--web-data`,
+  `--usage-history` and every `--settings-backup` operation, before anything
+  is read or created. So the app's chat profiles
+  (`web/applet-2147483648-g<G>/`) and history (`usage-history/applet-2147483648.json`)
+  never mix with a widget's. `usagehistory.run` and `webdata.run` check the
+  id again on their own. Shared on purpose: the encrypted folder, the
+  settings backup file and the backup key.
+- `--usage-history clear --all` (install.sh only) is unchanged in Plasma
+  mode. In app mode it would delete every widget's history, so it is refused
+  with `{"ok":false,"error":"applet-not-found"}` (exit 0, nothing deleted);
+  the app clears its own history with `clear --applet 2147483648`.
+- `--migrate …` rewrites Plasma's own files and moves the widget's wallet
+  entry, so app mode refuses every operation with
+  `{"ok":false,"error":"bad-frontend"}` and exit status 2, before anything
+  is read. `legacy.run_operation` refuses app mode (and a bad value) with
+  `bad-frontend` again on its own.
+- `--prompts add|replace` (app mode, task 015): the text box is
+  `hearthwire-askpass --title Hearthwire --textinputbox <fixed label>` (see
+  Omarchy extras), run only at exactly
+  `/usr/lib/hearthwire-hyprland/hearthwire-askpass` and only while
+  `frontend.askpass_path()` trusts it; otherwise they reply `missing-tool`.
+  kdialog is never looked up in app mode. Cancel (exit 1), the one trailing
+  LF and the caps work as with kdialog. `list`, `remove` and `set-persona`
+  work as in Plasma mode. `replace` looks the item up first, as in Plasma
+  mode, so it replies `locked` while the encrypted folder is locked and
+  `absent` for an id that does not exist, before `missing-tool`.
+- `--settings-backup export --applet 2147483648` (app mode) reads the app's
+  settings file below instead of Plasma's rc files. A missing folder or file,
+  or a file that is not exactly the format, is `bad-data`; a link, a
+  non-regular file or folder, someone else's, a folder whose permission bits
+  are more open than 0700 or a file more open than 0600 (any group or other
+  bit, read included), or a file over 1 MiB is `settings-unreadable`; other codes as
+  before. The backup file and its format are the same for both front ends, so
+  a backup made in one restores in the other (origin `this-computer`, the
+  key is shared).
+- `--vault …` (app mode): the passphrase dialog is `hearthwire-askpass`
+  instead of kdialog, with kdialog's arguments (`--title T --password P`,
+  `--title T --newpassword P`; it prints the passphrase and a newline, exit 0
+  OK, 1 cancelled). It is used only at exactly
+  `/usr/lib/hearthwire-hyprland/hearthwire-askpass`, never looked up on
+  `PATH` or taken from the environment, and only while that path is a
+  regular file (not a link) owned by root, executable, without set-id bits
+  and not writable by group or others, and `/usr/lib/hearthwire-hyprland`,
+  `/usr/lib`, `/usr` and `/` are real directories (not links) owned by root
+  and not writable by group or others. Otherwise `status` replies
+  `{"ok":true,"state":"unavailable","missing":["hearthwire-askpass"]}` (in
+  `TOOLS` order, so `["gocryptfs","hearthwire-askpass","fusermount3"]` when
+  all three are missing) and the dialog operations reply `missing-tool`;
+  kdialog is never used in app mode, even when it is installed. The child
+  allow-list (Replies and errors, above) takes `hearthwire-askpass` only at
+  that path, as an `-extpass` program, as the dialog the `-passwd` relay
+  runs, and as the new-passphrase dialog. Each mode takes only its own
+  dialog in all three places: app mode only that path (never kdialog),
+  Plasma mode only an absolute kdialog (never `hearthwire-askpass`).
+- KDE Wallet (app mode): the wallet slot (`vault-keys/wallet.conf`) belongs
+  to the Plasma widget and is never used or changed. The vault's argv check
+  refuses every kwallet-query and qdbus6 argv, and the `kwallet-query`
+  extpass, in app mode; Plasma mode refuses every `secret-tool` and
+  `busctl` argv and the `secret-tool` extpass in the same way, so neither
+  mode runs the other's tools. `openssl rand -hex 32` is the one program
+  both modes may run. `destroy` and `--web-data purge` still delete the shared folder and
+  its key slots, but run no wallet tool in app mode, so a wallet entry the
+  widget made stays there (useless without the slot) until the widget's
+  remove or uninstall; purge's reply then has no `wallet-entry`.
+- Secret Service (app mode, task 014): the method `wallet` means the
+  session keyring through libsecret's `secret-tool` (`core/secretkey.py`).
+  Plasma mode is unchanged and never runs `secret-tool` or `busctl`.
+  - Key slot: `vault-keys/secret-service.conf` (mode 0400; with `.new`,
+    gocryptfs's `.tmp` and `.old` while a set-up swaps), separate from
+    `wallet.conf`, made and swapped in by the same staging, commit and
+    rollback steps as the KDE Wallet slot. Its key is 64 hex digits from
+    `openssl rand -hex 32`, stored without a trailing LF in the keyring item
+    `application hearthwire item encrypted-chat-folder` (the staging item is
+    `encrypted-chat-folder.new`). The key moves only through pipes: openssl
+    into `secret-tool store`, `secret-tool lookup` into `gocryptfs -passwd`,
+    or `secret-tool lookup` as gocryptfs's `-extpass` program. The helper
+    never reads it, and an empty key is never stored.
+  - CLI: `--vault unlock|add-key|remove-key --method wallet` and
+    `--vault auto-unlock` mean the Secret Service in app mode. No new
+    option and no new error code.
+  - `--vault status` in app mode, with `state` `locked` or `unlocked` only,
+    adds `"keyring":"secret-service"` (always that word) and
+    `"keyringStorage"`: `plain`, `encrypted` or `unknown`. Plasma-mode
+    replies never contain either field. `wallet` keeps its three words:
+    - `set-up`: `secret-service.conf` is a regular file of ours with mode
+      0400, and the Secret Service answers;
+    - `off`: the Secret Service answers but there is no slot;
+    - `unavailable`: `secret-tool` or `busctl` is missing, or the query of
+      the default collection's `Locked` property fails (no service, or no
+      default collection).
+    `missing` may list `secret-tool` and `openssl`, in that order (packages
+    libsecret and openssl); `busctl` (systemd) is never listed, without it
+    `wallet` is `unavailable`.
+  - `keyringStorage` describes gnome-keyring's files in
+    `$XDG_DATA_HOME/keyrings` (`~/.local/share/keyrings`): the directory must
+    be a real one of ours; the default keyring's name comes from the file
+    `default` (opened without following links, a regular file of ours, at
+    most 256 bytes, one trailing LF stripped, name `[A-Za-z0-9_.-]{1,64}` not
+    starting with `.` or `-`), or is `login` when there is no `default` file.
+    Then `<name>.keyring` (no link, a regular file of ours) gets exactly one
+    read of at most 32 bytes: it starts with `[keyring]` for `plain`, with
+    `GnomeKeyring` plus its binary marker for `encrypted`, anything else is
+    `unknown`. The rest of the file is never read. Anything odd is
+    `unknown`. A Secret Service that is not gnome-keyring (KeePassXC,
+    ksecretd) may be misdescribed by a stale gnome file; the UI warns on
+    `unknown` too.
+  - Tools, exact argv (`check_argv` and the extpass allow-list take these in
+    app mode only; the attributes are always `application hearthwire item
+    <ITEM>`, `<ITEM>` being `encrypted-chat-folder` or
+    `encrypted-chat-folder.new`):
+    - `secret-tool store --label=Hearthwire encrypted chat folder
+      application hearthwire item <ITEM>` (the label is one argv element;
+      stdin is a pipe);
+    - `secret-tool lookup application hearthwire item <ITEM>` (stdout
+      always into a pipe, or as the `-extpass` program, one `-extpass` per
+      word, no word starting with a dash);
+    - `secret-tool clear application hearthwire item <ITEM>`, after an
+      overwrite store of a fresh random value;
+    - `busctl --user --timeout=2 get-property org.freedesktop.secrets
+      /org/freedesktop/secrets/aliases/default
+      org.freedesktop.Secret.Collection Locked` (only `b true` and `b
+      false` are accepted);
+    - `busctl --user --timeout=2 call org.freedesktop.secrets
+      /org/freedesktop/secrets org.freedesktop.Secret.Service SearchItems
+      a{ss} 2 application hearthwire item <ITEM>` (object paths only, in
+      both the unlocked and the locked group; `secret-tool search` is never
+      used, it prints secrets);
+    - `openssl rand -hex 32`.
+    No secret is ever in an argument. Captured output is capped at 4096
+    bytes, comes only from busctl, and is never logged or returned. The
+    busctl calls time out after 2 s; store, lookup and clear after 120 s
+    (the keyring's own prompt may wait on the user); the lookup of an
+    auto-unlock after 10 s. The children run in their own process group and
+    stop as in 011c/d.
+  - Errors, existing codes only: `wallet-disabled` (no Secret Service or no
+    default collection), `wallet-closed` (auto-unlock only: the default
+    collection is locked and the keyring is not `plain`, or the lookup did
+    not answer in 10 s), `not-set-up` (no slot, or SearchItems finds no
+    item), `wallet-failed` (a query or lookup failed or timed out),
+    `wallet-write-failed` (a store failed, or a slot file could not be
+    swapped), `wallet-mismatch` and `wallet-passwd-*` as in Plasma mode.
+    `missing-tool` when `secret-tool`, or `openssl` for a set-up, is missing.
+  - Auto-unlock never prompts. While `Locked` is not `false` nothing more
+    runs and the reply is `wallet-closed`, except for a `plain` keyring whose
+    item sits only in the default collection: gnome-keyring starts locked
+    after every restart and unlocks a plain keyring silently on a lookup, so
+    the folder still opens at app start with no prompt. A manual unlock may
+    show the keyring's own password prompt (the lookup then waits up to 120
+    s; cancelling it is `wallet-failed`).
+  - `remove-key` deletes the slot files, then overwrites and clears both
+    items. `destroy` deletes the files as before and then, only if this
+    folder held a `secret-service.conf` slot, overwrites and clears both
+    items (`wallet-failed` if that fails; the files are already gone).
+    `--web-data purge`, and the Plasma widget's destroy and uninstall, run no
+    `secret-tool`: the app's keyring item stays, useless without the slot.
+  - The plain-keyring warning and its confirm are the UI's (`ChatStorage.keyringWarning`
+    and `keyringNeedsConfirm`, from `keyring` and `keyringStorage`); the helper
+    has no flag for them and no `keyringWarning` field.
+- Chat in the app (task 013): the app runs the Chat tab in Qt WebEngine's
+  own processes (`app/src/WebEngineEnv.h`, `QpaPolicy.h`); no helper is
+  involved.
+  - The Chromium sandbox is always on. Before `QtWebEngineQuick::initialize()`
+    (which runs before `QGuiApplication`) the app unsets every variable whose
+    name starts with `QTWEBENGINE` except exactly
+    `QTWEBENGINE_ENABLE_LINUX_ACCESSIBILITY` (screen readers), and
+    `SSLKEYLOGFILE`, `CHROME_DEVEL_SANDBOX`, `CHROME_SANDBOX_DEBUGGING`,
+    `CHROME_LOG_FILE`, `GOOGLE_API_KEY`, `GOOGLE_DEFAULT_CLIENT_ID` and
+    `GOOGLE_DEFAULT_CLIENT_SECRET`. If one remains, the app prints one fixed
+    line and exits 2. Proxy variables stay. The app never sets a
+    `QTWEBENGINE_*` variable or adds a Chromium switch.
+  - The command line: `--webEngineArgs` and the Chromium switches that
+    weaken the sandbox, the site isolation, what the renderer runs or where
+    data goes (`--no-sandbox`, `--remote-debugging-*`, `--user-data-dir`,
+    `--proxy-server`, `--ssl-key-log-file` and the like; one or two dashes,
+    alone or with `=value`, any letter case) end with one fixed line and
+    exit 2, before `QGuiApplication`. `-platform` and `-plugin` (Qt's own
+    options) are refused the same way, and any other unknown option ends at
+    the app's own parser with exit 2.
+  - Qt's platform layer: `QT_QPA_PLATFORM` must be unset, empty, or exactly
+    one of `wayland`, `wayland-egl`, `xcb`, `wayland;xcb`, `xcb;wayland`,
+    `offscreen` (no `:options`), else the app exits 2 (vnc would serve the
+    window over the network, eglfs and linuxfb draw where nobody sees it).
+    `QT_QPA_GENERIC_PLUGINS` and the `QT_QPA_EVDEV_*`, `QT_QPA_TSLIB*` and
+    `QT_QPA_FB_*` settings are dropped (the tuiotouch plugin would listen on
+    UDP 3333). The same list serves `hearthwire-askpass`.
+  - No default-profile data: every chat profile is an off-the-record
+    profile or a profile inside the encrypted folder (applet id
+    2147483648), so Qt WebEngine's usual folders
+    `~/.local/share/QtWebEngine` and `~/.cache/QtWebEngine` are never
+    created (checked in the Omarchy VM).
+  - Sites, navigation, new windows, the owner check and the link prompt are
+    the widget's rules (`ChatSites.js`, `ChatWebView.qml`, see Chat tab):
+    the app builds from the same files (`app/tools/sync_plasmoid.py`).
+  - The app's code starts only the helper. Qt WebEngine's own processes and
+    the helper's dialogs (`hearthwire-askpass`) are not started by app code.
+    The one other thing a user-confirmed link does is a Qt call that asks the
+    desktop's portal to open the address (see Links below).
+
+### The app's own interfaces (no helper involved)
+
+These belong to the app itself (task 012 R3, `app/src/SingleInstance.h`,
+`app/src/Notifier.h`); the helper has no part in them.
+
+- Single instance, session bus: name
+  `io.github.flybytechprog.hearthwire.hyprland`, object
+  `/io/github/flybytechprog/hearthwire/hyprland`, interface
+  `io.github.flybytechprog.hearthwire.hyprland.Window`, exported with
+  scriptable slots only (no properties, no signals):
+  - `Toggle(s activationToken)`, returns nothing: hide a shown, active
+    window, else show it.
+  - `Show(s tab, s activationToken)`, returns nothing: show the window;
+    `tab` is `""` (keep the tab), `usage`, `chat` or `ollama` (chosen as the
+    widget's shortcut does: a hidden tab falls back to the other, `ollama`
+    needs the Chat tab and the Ollama entry). Any other tab:
+    `org.freedesktop.DBus.Error.InvalidArgs` ("unknown tab"), nothing happens.
+  - Token: used only when it is 1..255 characters of `[A-Za-z0-9_.:+/=-]`,
+    otherwise taken as `""` (no error). The sending side applies the same rule.
+  - A caller whose uid (bus `GetConnectionUnixUser`) is not the app's:
+    `org.freedesktop.DBus.Error.AccessDenied` ("not allowed"), nothing happens.
+  - The name is taken with do-not-queue and no replacement.
+- Command line: `hearthwire-hyprland [--toggle | --tab usage|chat|ollama]`.
+  When another copy owns the name, the new one calls `Toggle(token)` (with
+  `--toggle`) or `Show(tab or "", token)` (token from its own
+  `XDG_ACTIVATION_TOKEN`), waits at most 5 s and exits 0; if the name has no
+  owner after all it becomes the first copy; any other error or no answer:
+  "another copy is running but did not answer", exit 1. Every usage error
+  ends with one fixed line and exit 2, before the bus is used: both options,
+  a tab outside the three, an unknown option, an option without its value
+  (`--tab` alone) or with one it does not take (`--toggle=x`), or an extra
+  argument. `--help` and `--version` exit 0 and never use the bus. The first copy starts shown
+  (on the `--tab` tab). The second copy reads no settings and starts no helper.
+- Activation token (first copy): the token of a later launch is handed to Qt once, in
+  `XDG_ACTIVATION_TOKEN` set just before the window is shown and removed right after, for
+  exactly one activation; it is never logged or passed to the helper. The first copy's own
+  startup token is Qt's (used on the first show where the compositor supports activation). It
+  may stay readable in the app's own `/proc/<pid>/environ` after it is unset (the kernel keeps
+  the start-up environment block; readable only by the same user), and on X11 or without
+  xdg_activation it is never used at all; it is single use, and the helper never gets it.
+- Notifications: `org.freedesktop.Notifications.Notify` (asynchronous),
+  app_name `Hearthwire`, replaces_id 0, app_icon `hearthwire`, summary =
+  title, body = text, no actions, expire_timeout -1, hints `transient` (b
+  true), `urgency` (y: Low 0; Default, Normal, High 1; Critical 2) and
+  `desktop-entry` `hearthwire-hyprland`. The body arrives escaped; it is
+  un-escaped (`&lt;`, `&gt;`, then `&amp;`) and then every `<`, `>` and `&`
+  is dropped, for every daemon, so none gets markup (not even one that
+  re-parses escaped text). The title is sent as it is (plain text).
+  `GetCapabilities` is never called (its answer could not change the
+  stripped body).
+- Desktop file: `hearthwire-hyprland.desktop`; its name is the app id (the
+  Wayland app id from `setDesktopFileName`, `StartupWMClass` and the
+  notifications' `desktop-entry`). No D-Bus activation, no actions.
+- `hearthwire-askpass` (task 013 P2, `app/askpass/`): the passphrase window
+  the helper's vault runs instead of kdialog. Task 015 adds a third mode,
+  `--title TITLE --textinputbox LABEL`, the prompt library's text box (see
+  Omarchy extras); the rest of this entry is about the two passphrase modes. Installed only at
+  `/usr/lib/hearthwire-hyprland/hearthwire-askpass` (root, 0755).
+  - Argv: exactly `--title TITLE --password PROMPT` or `--title TITLE
+    --newpassword PROMPT`, in that order. TITLE and PROMPT are 1..200
+    characters of valid UTF-8 without control, line-separator or bidi
+    characters, shown as plain text. Anything else (`--title=T`, another
+    order, a missing or extra word, a Qt option such as `-platform`) is a
+    usage error; Qt itself is given `argc = 1`.
+  - Answer: on OK the passphrase's UTF-8 bytes and one LF go to the stdout the
+    program was started with (a write loop on a private close-on-exec copy
+    of it; fd 1 is `/dev/null` from the start, so a library can't print in
+    front of the answer), exit 0. Cancel, Escape, closing the window,
+    SIGTERM, SIGINT, SIGHUP or the parent's death write nothing and exit 1.
+    A usage error, no display, a refused platform or a failed write exit 2
+    with one fixed line on stderr. The passphrase is 1..1024 bytes, never
+    `\n`, `\r` or NUL (refused in the window, which stays open);
+    `--newpassword` shows two fields that must match. The buffer is zeroed
+    after the write (best effort).
+  - Hardening: not dumpable (`PR_SET_DUMPABLE 0`, so the entries under `/proc/<pid>` (environ, mem, maps, fd, status) are
+    root's and no other process of the user can ptrace it), no core dumps
+    (`RLIMIT_CORE 0`), `PR_SET_PDEATHSIG`; `QT_QPA_PLATFORM` only unset or
+    one of the app's allow-list (no vnc); the environment's QML import, Qt
+    plugin, GTK and GIO module paths, the Qt generic input plugin and its
+    settings, GLib and Wayland debug output and the shader and pipeline
+    cache variables are dropped, and the QML and shader disk caches are off,
+    so nothing is written; QML only from the binary's resources and trusted
+    Qt folders; every Qt message is dropped (none is printed, so
+    `QT_LOGGING_RULES` can't log keys); no D-Bus, network, settings or file
+    writes of its own; built with `-z now` and `_FORTIFY_SOURCE=3`, QML
+    debugger off.
+  - Not covered (same-user residuals, see the privacy notes): the answer
+    pipe's read end can be opened through `/proc/<reader pid>/fd/N`;
+    `LD_PRELOAD` and the GL, EGL, Vulkan and GBM driver variables load code;
+    an input method sees the keys; on xcb a `DISPLAY` naming another host
+    sends the window over the network; `DISPLAY` or `WAYLAND_DISPLAY` can
+    point at another server; a library's writes before `main()` reach the
+    answer stream; a look-alike window. All need control of the user's own
+    session.
+- Links (task 013): a link the user confirmed goes to the desktop through
+  `Qt.openUrlExternally`, called only in `LinkOut.js`, which the widget and
+  the app use byte for byte (the app build refuses any other bytes, and
+  `check_no_opener` allows exactly that file). Qt hands it to the desktop
+  portal (`org.freedesktop.portal.OpenURI`), which starts the browser; the
+  app starts no browser itself. The rules are the widget's (Chat tab above):
+  `https:`, or `http:` after the once-per-site warning, at most 4096
+  characters; only after the user's click or Open on the prompt.
+  `chatHttpWarnedSites` is a key of the app's `settings.json` too (a JSON
+  array of strings, at most 1000 entries, otherwise dropped whole) and is
+  never in a settings backup.
+
+### App settings file
+
+Written only by the app (0700 folder, 0600 file, replaced atomically, at most
+1 MiB; the reader refuses anything more open as `settings-unreadable`, so the
+app's writer must create exactly those modes); the helper only reads it, for a backup
+(`src/hearthwire/core/appconfig.py`):
+
+- `$XDG_CONFIG_HOME` (when absolute, else `~/.config`)`/hearthwire-hyprland/settings.json`
+- `{"format":"hearthwire-app-settings","version":1,"settings":{"<main.xml key>":<value>,...},"app":{"background":false,"agentsPanel":false,"tray":false,"omarchyBar":false,"agentsPanelProviders":{"claude":true},"keybind":"SUPER+CTRL+ALT+U"}}`
+- Exactly `format`, `version` and `settings`, plus `app` (optional); any
+  other top-level key, another `format`, a `version` other than the integer
+  1, a non-object `settings` or `app`, or JSON that `strict_loads` refuses
+  (duplicate keys, NaN, Infinity, nesting deeper than 4) is `bad-data`.
+- `settings` holds the group General keys of `main.xml`
+  (`appletconfig.CONFIG_ENTRIES`, kept equal by
+  `tests/test_applet_config_sync.py`; `tests/test_app_config_sync.py` checks
+  the reader against it). A missing key is its `main.xml` default; an
+  unknown key is ignored; a value of the wrong JSON type (Bool: `true` or
+  `false`; Int: an integer from -2147483648 to 2147483647, not a boolean;
+  String: a string) is dropped and counted by the backup, as an unreadable
+  rc value is. `app.*` is never read into a backup. The `app` keys are the
+  booleans `background`, `agentsPanel`, `tray` and `omarchyBar`, the object
+  `agentsPanelProviders` (`{"<catalog id>":bool}`) and the string `keybind`
+  (the canonical key); unknown ids and wrong types are dropped by the app,
+  and the format version stays 1.
+- `app.tray` (task 016) means the system tray icon of the app. It counts only
+  with `app.background` true and a running tray: the icon is shown when
+  `tray`, `background`, the single-instance name is claimed and
+  `org.kde.StatusNotifierWatcher` has an owner whose
+  `IsStatusNotifierHostRegistered` is a real boolean `true`. Turning the
+  background off writes `tray` false, and the app refuses `tray` true while the
+  background is off; a file holding `tray` true with `background` false reads
+  as `tray` false (the settings store enforces all three). The helper only carries the flag in a backup.
+- App exit codes for signals (task 016): SIGTERM and SIGINT quit the app
+  through the same path as the window's close-quit, with exit status 0 (the
+  name is released). A second signal while the quit is still running kills it
+  with the signal's default status (143 for SIGTERM). A signal the parent left
+  ignored stays ignored; SIGHUP is not handled. The tray's Quit is the same
+  quit path.
+
+## Omarchy extras (task 015)
+
+Opt-in extras for `hearthwire-hyprland` on Omarchy (Hyprland with the Lua
+config). Each one changes only files Hearthwire owns, has a Remove, and is off
+until the user turns it on in the app's Settings → Omarchy page. The helper
+modules are `src/hearthwire/core/omarchysetup.py` (setup) and
+`src/hearthwire/core/agentspanel.py` (records and the bar file). Nothing here
+changes JSON v2, the snapshot, or any command's reply for the Plasma widget.
+
+### Options
+
+All of these use no network and no credentials, work in both front-end modes,
+and stand alone like the other helper modes (a mix with a snapshot option or
+another helper mode is an argparse usage error, exit 2).
+
+| Option | Meaning |
+| --- | --- |
+| `--omarchy-setup status` | Reports what is installed. Takes no item and no `--key`. |
+| `--omarchy-setup add --keybind --key KEY` | Installs the Hyprland key and window rules, or changes the key. `--key` is required here and allowed nowhere else. |
+| `--omarchy-setup add --autostart` | Installs Start at login. |
+| `--omarchy-setup add --bar` | Installs the bar module, or updates it when it is installed. |
+| `--omarchy-setup remove --keybind\|--autostart\|--bar` | Removes that one item. |
+| `--agents-panel clear [--keep-providers=LIST]` | Deletes Hearthwire's records in Omarchy's Agents panel folder, except the kept ones. `--keep-providers` needs `--agents-panel`; `LIST` is `none` or catalog ids (grammar below). Without it nothing is kept. |
+
+`add` and `remove` take exactly one of `--keybind`, `--autostart` and `--bar`.
+Any other combination is a usage error (exit 2, a message on stderr that never
+holds the key's value). The key's own value is checked by the setup (`bad-key`),
+not by argparse.
+
+### Environment variables
+
+Both are set by the app's process runner, in the child's environment only, and
+only for the usage run the app's `RefreshGate` builds:
+`-P [-s] -m hearthwire --json --providers=<ids>`. The app adds
+`HEARTHWIRE_AGENTS_PANEL` only while its `agentsPanel` flag is on, and
+`HEARTHWIRE_OMARCHY_BAR` only while its `omarchyBar` flag is on. Its exact
+child allow-list also gains exactly two names for the setup commands:
+`HYPRLAND_INSTANCE_SIGNATURE` (hyprctl finds the running Hyprland only
+through it) and `OMARCHY_PATH`.
+
+| Variable | Exact grammar |
+| --- | --- |
+| `HEARTHWIRE_AGENTS_PANEL` | `none`, or catalog ids joined by commas: `^(none\|ID(,ID)*)$` with ID one of `claude`, `codex`, `cursor`, `antigravity`, `copilot`, `devin`, `grok`, each at most once. It is the full list of providers switched on for the panel (the app never narrows it to the run). Any other value (empty, a duplicate, an unknown id, spaces, other case) is ignored. |
+| `HEARTHWIRE_OMARCHY_BAR` | Exactly `1`. Anything else is ignored. |
+
+The helper honours a variable only when all of these hold: the front end is
+`app`; the value matches its grammar; and the run is the default snapshot
+branch with `--providers`. Otherwise it is ignored without an error and
+without a file. The files are written after the one JSON reply was printed
+and flushed, so stdout, stderr and the exit status are byte-identical with
+the variables set or not. Any failure while writing is swallowed. Both names
+begin with `HEARTHWIRE_`, so no program the helper starts ever sees them.
+
+### Agents-panel records
+
+- Folder: `${XDG_STATE_HOME:-~/.local/state}/omarchy/agents/usage/` (the
+  environment value is used only when it is absolute). Omarchy makes it; the
+  helper never does. It is opened one folder at a time without following a
+  link, and every folder from `$HOME` (or from the absolute
+  `XDG_STATE_HOME`) down must be a real directory owned by the user and not
+  writable by group or others. Otherwise nothing is written.
+- File: `hearthwire-<id>.json`, 0600, at most 16 KiB. It is written
+  atomically: a temporary `.hearthwire-<id>.json.<16 hex>.tmp` made with
+  `O_CREAT|O_EXCL|O_NOFOLLOW`, fsync, rename over the old record, fsync of the
+  folder (Omarchy's panel rejects a half-written file). The names never
+  collide with Omarchy's own `<agent>.json`.
+- Retention. Let P be the list in `HEARTHWIRE_AGENTS_PANEL`, R the run's
+  `--providers` ids and S the provider ids in the snapshot:
+  - **P ∩ R ∩ S**: the record is written;
+  - **catalog ids not in P** (switched off for the panel) and **P ∩ R − S**
+    (asked for in this run, no data): our record is deleted;
+  - **P − R**: left as it is, so a refresh of a subset never removes the
+    other providers' records.
+  Omarchy's own `<agent>.json` and any foreign `hearthwire-*` name are never
+  touched. A provider whose record can't be built or written loses its old
+  record, and never stops the others.
+- Only tracked and installed providers are ever in the snapshot, so only they
+  can get a record. No second fetch is made.
+- `--agents-panel clear` deletes `hearthwire-<id>.json` for every catalog id
+  not in `--keep-providers`, plus our temporaries
+  (`.hearthwire-<id>.json.<16 hex>.tmp`). Reply `{"ok":true,"removed":N}`
+  (N counts records only; a missing folder is `removed:0`), or
+  `{"ok":false,"error":"unsafe-file"}` for a folder that fails the checks,
+  or `os-error`.
+- Fields, built one by one (never a copy of the provider's dict):
+
+| Key | Value |
+| --- | --- |
+| `schemaVersion` | `1` |
+| `id` | `hearthwire-<id>` |
+| `name` | `<display name> (Hearthwire)` |
+| `updatedAt` | write time, `YYYY-MM-DDTHH:MM:SSZ` (UTC) |
+| `ready` | true only for status `ok` |
+| `tierLabel` | the plan as a fixed tier: `Free`, `Go`, `Plus`, `Pro`, `Individual`, `Max`, `Ultra`, `Team`, `Business`, `Enterprise`, `Edu` or `SuperGrok` (case and spaces ignored, `_` counts as a space, and a trailing 1-3 digit `Nx` suffix such as `5x` or `20x` is dropped; the aliases `hobby` is `Free`, `prolite`, `pro+` and `Individual Pro` are `Pro`, `Teams` is `Team` and `SuperGrok Heavy` is `SuperGrok`); any other plan name is `Other`, no plan is `""` |
+| `limits` | at most 16 entries, each exactly `{"label":S,"percent":F,"resetsAt":S}`. `percent` is the used fraction 0.0 to 1.0 (`used_percent / 100`, clamped, 4 decimals); `label` is the window caption, or `Limit`; `resetsAt` is `YYYY-MM-DDTHH:MM:SSZ` (UTC) or `""`. |
+| `limitsStale` | `false` |
+| `limitsFetchedAt` | the reading's `last_updated` as integer epoch milliseconds, `0` when unknown |
+| `retryAdvised` | true only for failure kind `transient` or `rate_limited` |
+| `usageStatusText` | fixed text: `""` for ok; `Waiting for auth` for unauthenticated; `Sign-in expired` for an authentication failure; otherwise `<Name> limits unavailable` |
+| `authHelpText` | one fixed English line |
+| `hasLocalStats`, `hasPromptStats` | always `false` (a missing key reads as true in Omarchy's panel) |
+
+  Omarchy's stats keys are left out on purpose (the panel defaults them).
+  `name`, `tierLabel` and every `label` must match
+  `^[A-Za-z0-9 %:.,()/+-]{1,64}$` (`tierLabel` may be empty); otherwise the
+  catalog display name, `""` and `Limit` are used. A record never holds
+  `error_message`, a token, an account or e-mail address, a raw response or
+  a billing amount.
+
+### Bar file
+
+- Path: `${XDG_STATE_HOME:-~/.local/state}/hearthwire/bar/usage.json`. The
+  folders are made 0700 (an existing `bar` folder is set to 0700) without
+  following a link; each must be the user's and have no group or other bits.
+  File 0600, atomic as above (temporary `.usage.json.<16 hex>.tmp`), at most
+  4 KiB (tooltip lines are dropped from the end until it fits).
+- Content, exactly these keys:
+  `{"format":"hearthwire-bar","version":1,"updatedAt":"<UTC YYYY-MM-DDTHH:MM:SSZ>","text":S,"tooltip":S,"class":C}`.
+  - `text`: the highest whole used percent over every limit of every
+    provider in the snapshot (0 to 100, half up) as `NN%`, or `""` with no
+    data. The bar is not tied to the panel switches.
+  - `class`: `critical` from 85, `warn` from 60, otherwise `normal`; `none`
+    with no data.
+  - `tooltip`: one line per provider, `<Name>: <label> NN%, <label> NN%`
+    (at most 8 labels) or `<Name>: <fixed status text>`; `Hearthwire: no
+    usage yet` with no provider.
+- Charset rule (the markup quirk, see privacy.md): every string is checked
+  against `^[A-Za-z0-9 %:.,()/+\n-]*$` before it is written. A name outside it
+  becomes the catalog id, a label becomes `limit`. No `<`, `>`, `&`, quote or
+  backslash ever reaches the file.
+- Removed by `--omarchy-setup remove --bar` (with its temporaries and the
+  `bar` folder when empty).
+
+### The key
+
+- Canonical form, the only accepted form (no normalization):
+  `^(SUPER\+)?(CTRL\+)?(ALT\+)?(SHIFT\+)?([A-Z]|[0-9]|F[1-9]|F1[0-2])$`, at
+  most 24 characters, at least one of SUPER, CTRL and ALT. Refused as
+  `bad-key`: lower case, another order, repeated modifiers, `SHIFT+U` alone,
+  `F13`, any other character, and `CTRL+ALT+F1` to `F12` (the console switch,
+  also with SUPER or SHIFT held). The vectors are in
+  `tests/fixtures/omarchy_keys.json`, used by the helper's tests and the
+  app's ctest, so both validate the same.
+- Default: `SUPER+CTRL+ALT+U`.
+- The Lua text is built from fixed token tables, joined as
+  `SUPER + CTRL + ALT + U`; no input byte is copied into a file.
+- Conflicts. Before writing, a key is `key-taken` when any of these matches:
+  - a bind in `hyprctl binds -j` with the same modifier mask (SHIFT 1, CTRL 4,
+    ALT 8, SUPER 64) and the same key name (any case);
+  - a line of `omarchy-menu-keybindings --print` (it also lists the Lua
+    binds that `hyprctl` shows with an empty key), read as
+    `MOD + … + KEY`, then a tab or two spaces, then the description. If the
+    tool is missing, fails, times out or prints non-UTF-8, it is ignored;
+  - SUPER with any digit (Omarchy's workspace keys);
+  - an entry of a fixed reserved table (empty on Omarchy 4.5).
+
+  The default key is exempt from the refusal: it installs and the clash is
+  reported. `status.keyConflict` is true when another bind has the installed
+  key, false when none does, null when there is no key of ours or hyprctl
+  can't tell. A key the user chose that clashes is refused with `key-taken`
+  before anything is written.
+
+### Reply
+
+`status`, and every successful `add` and `remove`, reply with one object:
+
+```json
+{"ok":true,"omarchy":true,"hyprland":"lua","keybind":true,"key":"SUPER+CTRL+ALT+U","keyConflict":false,"autostart":false,"bar":false,"barOutdated":false,"barOrphan":false,"collectors":["claude","codex"]}
+```
+
+- `omarchy`: `$OMARCHY_PATH` (when absolute, else `/usr/share/omarchy`) is a
+  real directory (not a link) owned by root or the user and not writable by
+  group or others.
+- `hyprland`: `lua` when `~/.config/hypr/hyprland.lua` exists, `conf` when
+  only `hyprland.conf` does, else `none` (`$XDG_CONFIG_HOME` is used when
+  absolute). `conf` and `none` make `add --keybind` reply `not-omarchy`.
+- `keybind` and `key`: the key is installed only when the state file names
+  it, our unedited module is there and the block is in `hyprland.lua` once.
+  `key` is `null` otherwise.
+- `bar`: `true` when our plugin files are there as recorded, `false` when
+  nothing of ours is, `null` when it can't tell (edited, partial, a cleanup
+  left to do, unreadable). `barOutdated`: the installed files differ from
+  the packaged ones (the Update button is `add --bar` again). `barOrphan`:
+  Omarchy's `shell.json` names `hearthwire.usage` while our plugin folder has
+  no manifest.
+- `collectors`: our catalog ids, in catalog order, for which Omarchy has its
+  own usage collector. Map: claude, codex, cursor, copilot, devin and grok to
+  the same name, antigravity to `agy`. Present means `omarchy-agent-usage-<name>`
+  is on `PATH`, or is a regular executable in `<OMARCHY_PATH>/bin` (`os.stat`
+  only: never opened and never run). On Omarchy 4.5 all seven were present; the app's panel switch for a provider starts off where its id is in `collectors`, on elsewhere.
+- An error is `{"ok":false,"error":CODE}` with exit status 0, except
+  `interrupted`.
+
+| Code | When |
+| --- | --- |
+| `not-omarchy` | Not Omarchy (the folder check above fails), `hyprland` is not `lua` for a keybind, or `~/.config/omarchy/plugins` is missing for the bar (we never make it). |
+| `unsafe-file` | A link, a file or folder of someone else, a folder others may write, a `hyprland.lua` over 1 MiB, a block or marker line the user edited or duplicated, a file of ours the user edited, an unknown file in our plugin folder, a packaged plugin file that is not root's. Nothing is changed. |
+| `bad-key` | The key is not in the canonical form. |
+| `key-taken` | See Conflicts. |
+| `config-error-restored` | After a change `hyprctl configerrors` printed a line it did not print before; the old bytes are back. |
+| `missing-tool` | `hyprctl`, or for the bar `omarchy`, `omarchy-plugin-catalog`, `omarchy-shell`, or the packaged plugin folder, is not found. |
+| `os-error` | Anything else (a tool failed or timed out, the plugin never showed in Omarchy's catalog, a write failed, the lock wasn't free in time). |
+| `interrupted` | SIGTERM, SIGHUP or SIGINT arrived. The unfinished step is undone first. Exit status 143. |
+
+### Setup files
+
+`<config>` is `$XDG_CONFIG_HOME` when absolute, else `~/.config`; `<state>`
+likewise with `XDG_STATE_HOME` and `~/.local/state`. Every file is opened
+below a descriptor of its folder without following links; every file of ours
+is 0600 and every folder we make 0700.
+
+| Item | File | Notes |
+| --- | --- | --- |
+| Keybind | `<config>/hypr/hearthwire.lua` | Ours (below). Made with `O_EXCL`; replaced atomically on a key change. |
+| Keybind | `<config>/hypr/hyprland.lua` | The user's. We append one block and cut it again: `\n-- >>> hearthwire (remove: hearthwire --omarchy-setup remove --keybind) >>>\nrequire("hypr.hearthwire")\n-- <<< hearthwire <<<\n`. The file's mode is kept. |
+| Keybind | `<config>/hypr/<name>.hearthwire-backup-<UTC YYYYmmddTHHMMSSZ>[.n]` | A copy made before any change of `hyprland.lua` or of our module (and of our module when the user edited it, before Remove deletes it). Our newest 3 of each name stay. |
+| Autostart | `<config>/autostart/hearthwire-hyprland.desktop` | Fixed bytes: `[Desktop Entry]`, `Type=Application`, `Name=Hearthwire`, `Exec=/usr/bin/hearthwire-hyprland --background`, `Icon=hearthwire`, `X-Hearthwire-Managed=true`. |
+| Bar | `<config>/omarchy/plugins/hearthwire-usage/` | Folder 0700 with `manifest.json`, `BarWidget.qml`, `BarLogic.js`, copied from `/usr/share/hearthwire-hyprland/omarchy-bar/hearthwire-usage/`. |
+| Bar | `<state>/hearthwire/bar/usage.json` | The bar file above. |
+| State | `<state>/hearthwire/omarchy-setup.json` | What we installed (below). |
+| State | `<state>/hearthwire/omarchy-setup.lock` | Empty; its `flock` serializes setup runs. |
+
+Our module, byte for byte (`K` is the joined key, for example
+`SUPER + CTRL + ALT + U`):
+
+```
+-- Managed by Hearthwire; `hearthwire --omarchy-setup remove --keybind` deletes it.
+hl.bind("K", hl.dsp.exec_cmd("/usr/bin/hearthwire-hyprland --toggle"), { description = "Hearthwire" })
+hl.window_rule({ name = "hearthwire-hyprland", match = { class = "hearthwire-hyprland" }, float = true, center = true })
+hl.window_rule({ name = "hearthwire-askpass", match = { class = "hearthwire-askpass" }, float = true, center = true })
+```
+
+How each item behaves:
+
+- **Keybind, add.** Checks (a regular, unlinked `hyprland.lua` of the user's
+  up to 1 MiB, our folder, no block or marker already there, the key), reads
+  the conflicts, takes the `configerrors` baseline (a multiset of the stripped
+  non-empty lines), reads whether Hyprland auto-reloads (`getoption`, before
+  any write), backs up `hyprland.lua`, writes our module, appends the block
+  through a temporary file and a rename, then reads `configerrors` three
+  times, one second apart. Any line not in the baseline puts the old bytes
+  back, removes our module, and replies `config-error-restored`. Then
+  `hyprctl binds -j` must show a bind described `Hearthwire` with the new
+  modifier mask and key (key name in any case); see "Loaded check" below. The
+  state file is written last; if that fails, the add is undone and the reply
+  is `os-error`.
+- **Reloads (task 015 F1).** A write of `hyprland.lua` or of our module makes
+  Hyprland reload by itself. `hyprctl reload` is sent (once after a change,
+  once after an undo or a remove) only when `hyprctl getoption
+  misc:disable_autoreload -j` says auto-reload is off: `{"option":
+  "misc:disable_autoreload", "bool": true, ...}` (Hyprland 0.56) or `"int": 1`
+  (older). Stock Omarchy replies `"bool": false`. It is read once per change,
+  before the first write, while Hyprland is idle (final review L1). An
+  unreadable reply (a failure, `no such option`, another shape) counts as
+  off, so the `configerrors` check never looks at a config that was not
+  loaded. Two
+  triggers of ours (a write of either file, a reload) are always at least 1 s
+  apart: Hyprland 0.56.2 can deadlock on two reloads in quick succession while
+  a config error is shown. (`hyprctl reload` exits 0 and prints `ok` even for
+  a broken module, so its result is not used.) The 1 s gap spaces the writes
+  within one helper run only: two runs back to back are not spaced, but in
+  practice each run spends more than 1 s on its checks before its first
+  write.
+- **Loaded check (task 015 final review M1).** With auto-reload on, no reload
+  of ours follows a write, so `configerrors` alone could pass on a module
+  Hyprland never loaded. After the `configerrors` looks, `hyprctl binds -j`
+  must show our bind (description `Hearthwire`) at the new key and none at
+  the old key (a change). If not, one `hyprctl reload` of ours (spaced like
+  every trigger; auto-reload then counts as off for the rest of the change,
+  so the undo reloads too), the three `configerrors` looks again (a new line
+  is `config-error-restored`), and `binds -j` again. Still not shown: the add
+  or change is undone and the reply is `os-error`. A remove checks the same
+  way that no bind of ours is left at the removed key (any key when the
+  module was edited); if one is still shown after our reload, the files stay
+  removed and the state entry cleared (the next reload of any kind drops the
+  bind), and the reply is `os-error`. A failing `binds -j` here is `os-error`
+  for an add or change (undone); for a remove it means there is no Hyprland
+  to ask (no session), and the remove replies ok as before.
+- **Undo bound (final review L2).** A keybind undo is at most three spaced
+  writes and one reload: 3 x 1 s of gaps, then `hyprctl reload` with a 1 s
+  limit (never cut short by the stop signal that started the undo), plus
+  0.3 s to stop a hung `hyprctl`: about 4.3 s. Every call and wait of the
+  check before it ends at once on a stop signal (our own reload looks for
+  the stop before its 1 s gap, final review N1), so from SIGTERM to exit is
+  at most about 5.3 s (a stop right after the first write still waits the
+  1 s gap before the second one), inside the app's 6 s grace. A `hyprctl
+  reload` cut at 1 s may leave Hyprland on the rejected config until its next
+  reload; the files are already back.
+- **Keybind, change** (the item is installed with another key): the block
+  stays, our module is backed up and replaced atomically; the same
+  `configerrors` check; any problem puts the old module back. The same key is
+  a no-op. A module that is not the one the state file records is
+  `unsafe-file`. A kill between our writes and the state file leaves our exact
+  module and block; the next add adopts them when they match byte for byte.
+- **Keybind, remove.** The block must occur exactly once (a marker line
+  without the whole block, or a second block, is `unsafe-file`). It backs up
+  `hyprland.lua`, cuts the block, deletes our module (first copying it to a
+  backup when the user edited it; a `hearthwire.lua` that is neither ours nor
+  starts with our header line stays and is `unsafe-file`) 1 s after the
+  block, reloads when auto-reload is off, clears the state entry, then runs
+  the loaded check (no bind of ours left). A stop signal during that check
+  replies `interrupted`, but the remove stays done and recorded. Add then
+  Remove leaves `hyprland.lua` byte-identical, also without a final newline.
+- **Autostart.** Add writes the file (the autostart folder is made when
+  missing). Remove deletes it only when its hash is the one the state file
+  recorded, else `unsafe-file`. Needs neither Omarchy nor hyprctl.
+- **Bar, add (new).** The packaged files must be a real folder and regular
+  files owned by root or the user that nobody else can write, each at most
+  64 KiB, with manifest `id` `hearthwire.usage`. The three tools `omarchy`,
+  `omarchy-plugin-catalog` and `omarchy-shell` must all be on `PATH`. Then:
+  copy the files (`BarWidget.qml`, `BarLogic.js`, `manifest.json` last, each
+  atomically); poll the catalog (`omarchy-plugin-catalog`, no arguments) for
+  the id for up to 10 s, then run `omarchy-shell shell rescanPlugins` once and
+  poll for up to 10 s more; run `omarchy plugin enable hearthwire.usage`
+  (tried again for up to 10 s while the shell catches up); write the state
+  entry. Any failure, or a stop signal, undoes it: `omarchy plugin disable`
+  first when an enable was tried, then the files, then the folder. If that
+  disable fails, every file is kept (the id may be in `shell.json`) and a
+  cleanup entry is recorded.
+- **Bar, add (installed) = update.** The files are replaced in place; no
+  catalog, no disable and no enable. A folder holding exactly the packaged
+  files but no state entry is adopted. A cleanup entry is not "installed": the
+  full path runs again.
+- **Bar, remove.** The files must be the packaged ones or the ones the state
+  file records, else `unsafe-file` and nothing runs. Then
+  `omarchy plugin disable hearthwire.usage` FIRST (a failure leaves every
+  file in place), the cleanup entry is recorded, the files and the folder go
+  (`manifest.json` first), then the bar file and its folder, then the state
+  entry is cleared. Deleting the folder before the disable would leave an
+  orphan id in `shell.json` that `omarchy plugin disable` can't remove.
+  With nothing installed no tool runs and only the bar file is removed.
+- **shell.json is never written by the helper.** Only Omarchy's own
+  `omarchy plugin enable` and `disable` change it, and Omarchy's disable puts
+  the file back as it was. The helper only reads it, for `barOrphan`.
+
+### State file
+
+`<state>/hearthwire/omarchy-setup.json`, 0600, written atomically, at most
+16 KiB, depth at most 4, read with the same checks. It holds what we
+installed, so Remove compares against those hashes and a package upgrade that
+changes our template never blocks it. Anything that is not exactly this shape
+reads as "nothing installed".
+
+```json
+{"format":"hearthwire-omarchy-setup","version":1,
+ "keybind":{"key":"SUPER+CTRL+ALT+U","sha256":"<64 hex>"},
+ "autostart":{"sha256":"<64 hex>"},
+ "bar":{"pluginId":"hearthwire.usage","files":{"manifest.json":"<64 hex>","BarWidget.qml":"<64 hex>","BarLogic.js":"<64 hex>"}}}
+```
+
+Each of the three entries is `null` when not installed. `bar` has a second
+exact shape, the cleanup entry, for files we wrote that may still be on disk
+after a failed step:
+
+```json
+{"pluginId":"hearthwire.usage","files":{"BarLogic.js":"<64 hex>"},"enabled":false,"pending":"cleanup"}
+```
+
+`files` holds the hashes of some of the three names; `enabled` is `false`
+(disabled, the files are left to delete) or `null` (can't tell; the undo's
+disable failed); `pending` is exactly `"cleanup"`. It is written after a
+successful disable in Remove, before any delete (it becomes `null` when every
+delete worked), and when an Add's undo could not disable. While it is there
+`status` says `bar:null`, `barOutdated:false`. Add then installs again (files,
+catalog, enable, a normal entry); Remove disables (harmless when it isn't
+enabled), deletes, and clears it. Because it keeps the hashes, those bytes stay
+known as ours after a package upgrade.
+
+### Programs the helper starts for setup
+
+From an absolute path found with `shutil.which` on `PATH` only; never from
+below `$OMARCHY_PATH` (a test plants one there and checks it never runs). Each
+runs with an argv list of fixed words from a per-tool allow-list, no shell,
+stdin and stderr on `/dev/null`, its own process group, no `HEARTHWIRE_*`
+variable, and output that is capped and never echoed. The `omarchy` tools
+also get exactly the resolved `OMARCHY_PATH` added.
+
+| Program | Argv | Timeout | Output cap |
+| --- | --- | --- | --- |
+| `hyprctl` | `binds -j`, `reload`, `configerrors`, `getoption misc:disable_autoreload -j` | 5 s | 1 MiB for `binds -j`, else 64 KiB |
+| `omarchy-menu-keybindings` | `--print` | 15 s | 256 KiB |
+| `omarchy` | `plugin enable hearthwire.usage`, `plugin disable hearthwire.usage` | 15 s (4 s in an undo) | 64 KiB |
+| `omarchy-plugin-catalog` | no arguments | 15 s | 1 MiB |
+| `omarchy-shell` | `shell rescanPlugins` | 15 s | 64 KiB |
+
+A child that overruns its time or cap, or exits non-zero, is `os-error`.
+
+### Time bounds
+
+Every `--omarchy-setup` run has **one deadline**, counted from its start
+(task 015 round 3). The setup lock wait (at most 20 s), every tool call
+(the smaller of its own timeout in the table above and what is left) and
+every wait (the `configerrors` looks, the bar add's catalog polls) share
+it, and so does the status the run replies with after a change. Only an
+undo keeps its own short limits after the deadline: the keybind undo's
+`hyprctl reload` (1 s) and the bar undo's `omarchy plugin disable` (4 s).
+
+- **Deadline passes before a change**: `os-error`, nothing changed. A keybind
+  add, change or remove also starts writing only with at least 8 s left (our
+  writes, the three looks and the `binds -j` look take about 5 s with tools
+  that answer at once); less is `os-error` with nothing changed.
+- **Deadline passes in the middle of a change**: the same undo as on a stop
+  signal (keybind: old bytes back, the undo's own reload; bar add: disable if
+  an enable was tried, our files and new folder out) and the reply is
+  `os-error` (no new code). A keybind remove has nothing to undo: its check
+  cut short counts as "no Hyprland to ask", the files stay removed and the
+  reply is the status, as for a `hyprctl` that does not answer.
+- **Deadline passes in the status after a change** (or in `status` itself):
+  the reply keeps its shape. Only `keyConflict` comes from tools (`binds -j`
+  and the menu); when the deadline has passed by the end of those calls (the
+  menu may not have answered), it is `null` (can't tell). Every other field is
+  read from files.
+- `--agents-panel clear` runs no tool and waits for nothing: no deadline.
+
+Worst cases (deadline, plus at most one 1 s write gap already started or
+0.3 s to stop a cut call, plus the undo; plus the helper's start-up, well
+under 1 s) against the app's limits (`OmarchySetup.js` `timeoutMs`, unchanged):
+
+| Call | Deadline | Worst case | App limit |
+| --- | --- | --- | --- |
+| keybind add or change | 53 s | 53 + 1 gap + undo 4.3 (3 x 1 s gaps, 1 s reload, 0.3 s stop) = about 58.3 s | 65 s |
+| keybind remove | 53 s | 53 + 1 gap + 0.3 stop = about 54.3 s (no undo) | 65 s |
+| autostart add or remove | 53 s | 53 (lock wait) + file work | 65 s |
+| `add --bar` | 64 s | 64 + 0.3 stop + undo 4.3 (4 s disable, 0.3 s stop) = about 68.6 s | 75 s |
+| `remove --bar` | 54 s | 54 + 0.3 stop + file work = about 54.3 s | 60 s |
+| `status` | 14 s | 14 + 0.3 stop = about 14.3 s | 20 s |
+| `--agents-panel clear` | none | file work only | 20 s |
+
+Each stays at least about 5.7 s under the app's limit, so the helper always
+replies itself (the app's SIGTERM at its limit is no longer part of any
+normal path; it stays the backstop, with the 6 s grace and the stop-signal
+undo above). The slowest case per call is what fills the deadline: for a
+keybind add with every tool slow but answering inside its limit (lock 20 +
+`binds -j` 5 + menu 15 + baseline 5 + `getoption` 5 = 50 s) less than 8 s is
+left, so it ends `os-error` with nothing changed; with the lock free, the
+deadline ends the check and the change is undone. A successful bar add or
+remove with an installed keybind and a slow menu replies with `keyConflict`
+`null`.
+
+- Bar add/remove details: the add's catalog polls and enable retries
+  (`BAR_WAIT`, 10 s each) end at the deadline too. A stop signal ends every
+  wait of the add at once and its undo takes at most about 4.6 s; the app
+  gives setup calls a SIGTERM grace of at least 6 s before SIGKILL. What a
+  SIGKILL leaves (the exact files, perhaps enabled, no state entry) is
+  adopted by the next add and cleaned by Remove. A failed `remove --bar`
+  makes the app re-read the status, and its `omarchyBar` flag is set from it.
+  Remove disables first (a bar file that can't be deleted is `os-error`).
+
+### hearthwire-askpass text box
+
+`hearthwire-askpass --title TITLE --textinputbox LABEL` is the app's text box
+for the prompt library (`--prompts add|replace`, app mode), in that order and
+with the same TITLE and LABEL rules as the passphrase modes; `kdialog`'s
+optional initial text is not accepted. It shows an empty multi-line
+plain-text area with OK and Cancel; OK is off while the text is blank. Return
+is a new line; OK or Ctrl+Return sends. `\r\n` becomes `\n`; the text must be
+1 to 32000 code points with no NUL and no control character except LF and TAB
+(refused in the window, which stays open). Paste in and copy out work (it
+holds a prompt, not a secret). OK writes the UTF-8 bytes and one LF to the
+answer channel and exits 0; cancel, Escape, closing the window or a signal
+write nothing and exit 1; errors exit 2. All the passphrase modes' hardening
+is the same.
+
+The helper's `--prompts add|replace` in app mode runs it at exactly
+`/usr/lib/hearthwire-hyprland/hearthwire-askpass`, only while
+`frontend.askpass_path()` trusts it (same checks as for the vault); otherwise
+the reply is `missing-tool`. kdialog is never used in app mode and the askpass
+never runs in Plasma mode. The helper keeps its own rule for the answer: NUL
+and invalid UTF-8 are refused (`not-text`), one trailing LF is dropped, a
+blank answer is `cancelled`, and the caps are 32000 characters for a prompt and
+8000 for a persona (`too-long`); the window itself allows 32000 for both.
 
 ## Upgrading from Hearthside
 

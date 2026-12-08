@@ -7,6 +7,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.plasma.components as PlasmaComponents
 import "ChatSites.js" as ChatSites
 import "ChatStorage.js" as ChatStorage
+import "LinkOut.js" as LinkOut
 import "SettingsLogic.js" as SettingsLogic
 
 // The only file that touches Qt WebEngine. Every chat site has its own
@@ -50,7 +51,7 @@ Item {
     // (ChatStorage.siteProfilePath / siteProfileName).
     property bool staySignedIn: false
     property string runtimeDir: ""
-    property int storageApplet: -1
+    property double storageApplet: -1
     property int storageGeneration: -1
     // Sites whose folder main.qml prepared in this generation; a saved
     // profile is made only for these.
@@ -76,7 +77,7 @@ Item {
     // before siteId too; every ChatSites call gets them.
     property var userSites: []
     // Only makes the owner check's helper source name unique.
-    property int appletId: 0
+    property double appletId: 0
     // Per-site zoom {siteId: factor}; a sign-in window uses its site's.
     property var zoomMap: ({})
 
@@ -119,6 +120,7 @@ Item {
     readonly property bool pageFailed: !!chatWeb.activeView && chatWeb.activeView.failed
     readonly property bool pageCrashed: !!chatWeb.activeView && chatWeb.activeView.crashed
     readonly property bool canOpenExternally: !!chatWeb.activeView
+        && ChatSites.isWebUrl(chatWeb.activeView.url.toString())
         && ChatSites.isPageUrl(
             ChatSites.effectiveSite(chatWeb.activeView.site, chatWeb.customUrls, chatWeb.userSites),
             chatWeb.activeView.url.toString())
@@ -166,10 +168,25 @@ Item {
     // for Open or Cancel: the address and its ASCII host, "" when none.
     property string externalUrl: ""
     property string externalHost: ""
+    // The waiting address is plain http of a site not yet acknowledged: the
+    // prompt says it is not secure, and Open acknowledges the site.
+    property bool externalInsecure: false
+    // Origins (http://host:port) whose insecure warning the user already
+    // confirmed: main.qml's chatHttpWarnedSites, plus the ones confirmed in
+    // this view (so a failed save still warns only once).
+    property var httpWarnedSites: []
+    property var warnedNow: []
+    // Open on the warning: main.qml stores the site's origin.
+    signal httpSiteAcknowledged(string origin)
     // Requests sooner than this (ms) after the last prompt was shown or
     // answered are dropped; overridable by tests only.
     property int externalPromptGap: 3000
     property double externalQuietUntil: 0
+    // A page may ask only this soon (ms) after the user's own input on its
+    // view, and never with input from before the last prompt was answered
+    // or dropped (013 P1-http-2, audit L-A).
+    readonly property int pageInputWindow: 1000
+    property double externalClearedAt: 0
 
     property bool dialogOpen: false
     property bool passkeyNotice: false
@@ -216,40 +233,82 @@ Item {
         chatWeb.paneView.url = url
     }
 
+    function siteWarned(url) {
+        return ChatSites.isWarnedSite(chatWeb.httpWarnedSites, url)
+            || ChatSites.isWarnedSite(chatWeb.warnedNow, url)
+    }
+
     // The toolbar's Open in browser: the user's own click, for a page of
-    // the current site only.
+    // the current site only. An https page opens; an http page opens only
+    // after the insecure warning was confirmed for its site.
     function openExternally() {
-        if (chatWeb.canOpenExternally)
-            Qt.openUrlExternally(chatWeb.activeView.url)
+        if (!chatWeb.canOpenExternally)
+            return
+        var url = String(chatWeb.activeView.url)
+        if (url.length > 4096)
+            return
+        if (ChatSites.isHttpUrl(url) && !chatWeb.siteWarned(url))
+            chatWeb.showExternal(url, true)
+        else
+            chatWeb.openHttps(url)
+    }
+
+    // The only way to LinkOut: an https address, or an http one of a site
+    // the user acknowledged, of at most 4096 characters.
+    function openHttps(url) {
+        if (typeof url === "string" && url.length <= 4096 && ChatSites.isWebUrl(url)
+                && (!ChatSites.isHttpUrl(url) || chatWeb.siteWarned(url)))
+            LinkOut.open(url)
+    }
+
+    // Puts url on the prompt; the host must be readable.
+    function showExternal(url, replace) {
+        var host = ChatSites.promptHost(url)
+        if (host === "" || (!replace && chatWeb.externalUrl !== ""))
+            return
+        chatWeb.externalQuietUntil = Date.now() + chatWeb.externalPromptGap
+        chatWeb.externalHost = host
+        chatWeb.externalInsecure = ChatSites.isHttpUrl(url) && !chatWeb.siteWarned(url)
+        chatWeb.externalUrl = url
     }
 
     // A page wants url in the system browser: only asks. Dropped while
     // another prompt waits, right after one, or without a readable host.
     function askExternal(url) {
-        var now = Date.now()
-        if (chatWeb.externalUrl !== "" || now < chatWeb.externalQuietUntil
-                || !ChatSites.isHttpsUrl(url))
+        if (typeof url !== "string" || url.length > 4096 || chatWeb.externalUrl !== ""
+                || Date.now() < chatWeb.externalQuietUntil || !ChatSites.isWebUrl(url))
             return
-        var host = ChatSites.shortHost(ChatSites.displayHost(url))
-        if (host === "")
-            return
-        chatWeb.externalQuietUntil = now + chatWeb.externalPromptGap
-        chatWeb.externalHost = host
-        chatWeb.externalUrl = url
+        chatWeb.showExternal(url, false)
     }
 
-    // Open on the prompt: the user's answer, the only other way out.
+    // A page's navigation or new window wants url in the system browser:
+    // asks only right after the user's own press or Enter on that view.
+    // Page script can click links and navigate, but makes no Qt input.
+    function pageAsksExternal(view, url) {
+        if (!view || !(view.inputAt > chatWeb.externalClearedAt)
+                || Date.now() - view.inputAt > chatWeb.pageInputWindow)
+            return
+        chatWeb.askExternal(url)
+    }
+
+    // Open on the prompt: the user's answer, the only other way out. An
+    // http site is acknowledged first (once per site).
     function acceptExternal() {
         var url = chatWeb.externalUrl
         chatWeb.clearExternal()
-        if (ChatSites.isHttpsUrl(url))
-            Qt.openUrlExternally(url)
+        if (url.length <= 4096 && ChatSites.isHttpUrl(url)) {
+            chatWeb.warnedNow = ChatSites.addWarnedSite(chatWeb.warnedNow, url)
+            chatWeb.httpSiteAcknowledged(ChatSites.httpWarnOrigin(url))
+        }
+        chatWeb.openHttps(url)
     }
 
     function clearExternal() {
         chatWeb.externalUrl = ""
         chatWeb.externalHost = ""
+        chatWeb.externalInsecure = false
         chatWeb.externalQuietUntil = Date.now() + chatWeb.externalPromptGap
+        chatWeb.externalClearedAt = Date.now()
     }
 
     function focusView() {
@@ -973,6 +1032,10 @@ Item {
             readonly property real wantedZoom: SettingsLogic.zoomFor(chatWeb.zoomMap, page.site)
             // The last zoom change came while a page was loading.
             property bool zoomedWhileLoading: false
+            // Date.now() of the user's last pointer press on this view or
+            // Enter in its page, 0 before any: Qt input events only, which
+            // page script can't make (013 P1-http-2).
+            property double inputAt: 0
 
             // Chromium keeps it across navigations (spike Z1), so it is
             // bound once.
@@ -1034,6 +1097,25 @@ Item {
                 chatWeb.openUploadDialog(request, page)
             }
 
+            // Enter (which follows a focused link) seen on its way to the
+            // page; never accepted here, so the page still gets it. Typing
+            // other keys doesn't count.
+            Keys.onShortcutOverride: (event) => {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                    page.inputAt = Date.now()
+            }
+            // Over the page, passive: notes every press and its release
+            // (Chromium follows a link on release, so a slow click still
+            // counts), takes none.
+            Item {
+                anchors.fill: parent
+                z: 1
+                PointHandler {
+                    acceptedButtons: Qt.AllButtons
+                    onActiveChanged: page.inputAt = Date.now()
+                }
+            }
+
             onNavigationRequested: (request) => {
                 var verdict = ChatSites.classifyNavigation({
                     url: request.url.toString(),
@@ -1071,7 +1153,7 @@ Item {
                 }
                 request.reject()
                 if (verdict === "external")
-                    chatWeb.askExternal(request.url.toString())
+                    chatWeb.pageAsksExternal(page, request.url.toString())
             }
 
             onNewWindowRequested: (request) => {
@@ -1100,8 +1182,8 @@ Item {
                 // browser (external or nested sign-in); script-opened ones
                 // are dropped.
                 else if (verdict !== "block" && request.userInitiated
-                         && ChatSites.isHttpsUrl(url))
-                    chatWeb.askExternal(url)
+                         && ChatSites.isWebUrl(url))
+                    chatWeb.pageAsksExternal(page, url)
             }
 
             // A main-frame load that needs the other user agent is stopped

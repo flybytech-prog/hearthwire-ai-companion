@@ -267,7 +267,7 @@ TestCase {
         compare(reply("status", {ok: true, exists: "no"}), bad, "exists type")
         compare(reply("status", {ok: true, exists: false, x: 1}), bad, "extra")
         compare(reply("status", {ok: true, exists: true}), bad, "no stamp")
-        compare(reply("status", {ok: true, exists: true, exported_at: "/home/soul"}), bad, "stamp")
+        compare(reply("status", {ok: true, exists: true, exported_at: "/home/user"}), bad, "stamp")
         compare(reply("status", {ok: true, exists: true, exported_at: stamp, x: 1}), bad, "extra with stamp")
         compare(reply("export", {ok: true, saved: 0, dropped: 0}), bad, "nothing saved")
         compare(reply("export", {ok: true, saved: 1.5, dropped: 0}), bad, "saved type")
@@ -280,7 +280,7 @@ TestCase {
     }
 
     function test_replyErrorsNeverCarryTheirText() {
-        compare(reply("status", {ok: false, error: "/home/soul secret"}), bad)
+        compare(reply("status", {ok: false, error: "/home/user secret"}), bad)
         compare(reply("status", {ok: false, error: "busy"}), bad, "not a code of this command")
         compare(reply("status", {ok: false, error: "absent", detail: "x"}), bad)
         compare(reply("status", {ok: false, error: 3}), bad)

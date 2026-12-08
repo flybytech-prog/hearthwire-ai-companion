@@ -22,6 +22,8 @@ Usage snapshots, stale readings, and rate-limit cooldowns live only in the
 Plasma widget process. They disappear when Plasma restarts. Hearthwire does not
 read local chat transcripts. The widget keeps no usage history unless you turn
 on **Usage history** (off by default; see [Usage history](#usage-history)).
+The one other exception is the Omarchy app's opt-in "usage written to disk"
+(off by default; see [Usage written to disk](#usage-written-to-disk-opt-in)).
 
 Usage notifications (**Settings → General → Usage → Notifications**, off by
 default) are sent to Plasma's notification server through KDE's notification
@@ -155,8 +157,10 @@ How to delete it:
 - Either also deletes the shared `history.json` an earlier build may have
   left, and the `usage-history` folder once no widget's file is left in it.
 - `scripts/install.sh --uninstall-web-data` deletes the history of every
-  widget (the whole `usage-history` folder), after the chat sign-in data. If
-  it can't, it says so and asks you to delete the folder by hand. It doesn't
+  widget (the whole `usage-history` folder), after the chat sign-in data, and
+  the list of http sites whose "not secure" warning you confirmed (the
+  `chat-http-warned` folder). If it can't, it says so and asks you to delete
+  the folder by hand. It doesn't
   change the setting: a widget that still has history on starts recording
   again.
 - Removing the widget from the panel does not delete it.
@@ -516,6 +520,18 @@ Your passphrase:
   kdialog hands it straight to gocryptfs. It never passes through Hearthwire
   and is never in process arguments, environment variables, logs, or the
   widget's configuration.
+- When a passphrase window's job is stopped, the window closes with it and
+  nothing gets unlocked or created halfway. In the Hyprland app that is its
+  time limit, or you close the window or quit the app. In the Plasma widget
+  it is closing the settings window, removing the widget or Plasma quitting,
+  which ends the helper with SIGKILL: the helper runs these jobs in a second
+  process that the system tells to stop when the first one is killed. The
+  same happens when you log out. A folder that already unlocked stays
+  unlocked, and a change that already has both passphrases is let finish.
+  The same goes for the text window of the prompt library: what was typed is
+  discarded. If the system can't do this, the old behaviour applies: a
+  passphrase window can stay open after the widget dropped it, so close it
+  with Cancel.
 - Creating the folder asks twice: once to choose the passphrase, then once
   more to unlock it. Hearthwire cannot enforce a strong passphrase; the
   dialog shows a strength meter.
@@ -647,16 +663,19 @@ widget's configuration (only the word `wallet` is saved, as
 - **Change passphrase…** changes only the passphrase slot; the wallet slot
   keeps working.
 
-| | Passphrase | KDE Wallet |
-| --- | --- | --- |
-| What opens the folder | The passphrase you type | The key in your KDE Wallet, so whatever opens the wallet (usually your login password) |
-| While it is open | Programs running as you can read the folder | Same, and they can also read the key from the open wallet: KDE Wallet trusts every program's own claim of who it is |
-| At Plasma start | Locked until you unlock | Unlocked if the wallet is open; with autologin, or a wallet password different from your login password, the wallet usually starts closed |
-| Stolen, powered-off computer | Protected by the passphrase | Protected by the wallet's password; the weakest slot wins |
+| | Passphrase | KDE Wallet (widget) | Keyring, Secret Service (hearthwire-hyprland app) |
+| --- | --- | --- | --- |
+| What opens the folder | The passphrase you type | The key in your KDE Wallet, so whatever opens the wallet (usually your login password) | The key in your session keyring (gnome-keyring on Omarchy), so whatever opens the keyring |
+| While it is open | Programs running as you can read the folder | Same, and they can also read the key from the open wallet: KDE Wallet trusts every program's own claim of who it is | Same, and they can also read the key from the unlocked keyring: the Secret Service has no per-program access control |
+| At start | Locked until you unlock | Unlocked at Plasma start if the wallet is open; with autologin, or a wallet password different from your login password, the wallet usually starts closed | Unlocked silently at app start with a plain keyring; with an encrypted keyring silently if it is already unlocked (for example by your login), otherwise it stays locked until you unlock it (the keyring's own password window may appear then) |
+| Stolen, powered-off computer | Protected by the passphrase | Protected by the wallet's password; the weakest slot wins | With a plain keyring the key is in a readable file, so the folder is not protected beyond your disk encryption; with an encrypted keyring, by its password. The weakest slot wins |
 
 A key slot is a file: an old copy of `wallet.conf` in a backup still opens the
 folder with the wallet key that was valid then, even after you removed it
-here.
+here. The same holds for `secret-service.conf` and the keyring.
+
+The app's keyring unlock is described under
+[The hearthwire-hyprland app](#the-hearthwire-hyprland-app).
 
 #### Prompt library
 
@@ -719,11 +738,12 @@ What Encrypted mode does not protect against:
 | Ollama conversation | Plasma memory only (and the Ollama server, see below); dropped on Clear conversation, when you turn Ollama off in settings, or on Plasma restart; kept while the popup is closed or another site is shown | Same; never in the encrypted folder |
 | Prompt library | This session's prompts and personalities in Plasma memory only | Saved in the encrypted folder (`library/`); in Plasma memory only while unlocked; never in the configuration |
 | KDE Wallet key | Not used | With Unlock with KDE Wallet: a random key in your KDE Wallet and a key slot file `vault-keys/wallet.conf` next to the encrypted folder |
+| Keyring key (app) | Not used | With the app's Keyring unlock: a random key in your session keyring (item `application hearthwire`, `item encrypted-chat-folder`) and a key slot file `vault-keys/secret-service.conf` next to the encrypted folder |
 | Ollama address | `chatOllamaUrl` in the Plasma configuration file, plain text; only a loopback `http://` address with a port is ever saved | Same |
 | Downloads | Only files you approve, saved to your Downloads folder | Same |
 | Uploads | Read-only, from files you pick in the file dialog | Same |
 | Page console messages | Discarded; never written to the journal | Same |
-| Links opened in your browser | Handed to your default browser, which may keep them in its history; the address briefly appears in that browser's process arguments | Same |
+| Links opened in your browser | Only after you confirm: `https://`, or `http://` after a once-per-site "not secure" warning. The sites you confirmed are kept by the helper as origins such as `http://host:port` (at most 200, the newest) in `~/.local/share/hearthwire/chat-http-warned/sites.json` (folder `0700`, file `0600`: only you can read it), never in Plasma's configuration file or a settings backup; a widget that kept them in `chatHttpWarnedSites` before moves them there once and empties that key. When you confirm one, its origin is in the helper's command line for a moment, as the whole address then is in the browser's. Handed to your default browser, which may keep them in its history; the address briefly appears in that browser's process arguments | Same, through the desktop portal; the confirmed sites are `chatHttpWarnedSites` in the app's `settings.json` (`0600`) |
 
 The configuration file is readable by other users on many systems (mode
 `0644`), so the enabled sites and their zoom levels can be seen by anyone who
@@ -734,6 +754,8 @@ only in these places: the Antigravity token cache described above; only if
 you choose Encrypted, the encrypted folder (written by Qt WebEngine through
 gocryptfs) and, with Unlock with KDE Wallet, its key slot next to it; only if
 you turn on Usage history, the [usage history](#usage-history) folder; only
+after you confirm an http link's warning, the list of confirmed sites
+(`~/.local/share/hearthwire/chat-http-warned/`, see the table above); only
 when you export (button, menu or Automatic backup), the
 [settings backup](#settings-backup) file and, the first time, its
 [backup key](#backup-identity) (`~/.local/share/hearthwire/backup-key`); and, only
@@ -747,6 +769,17 @@ the settings backup and its key, the encrypted folder with its key slots, the KD
 key, the Antigravity token cache and the widget settings. To delete the
 chat sign-ins and the usage history, use the helper commands in the
 README's "Install from a package" section before you remove the package.
+
+On Arch the helper is its own package (`hearthwire-helper`), next to the
+widget (`hearthwire`) and the Hyprland/Omarchy app (`hearthwire-hyprland`).
+None of the three has an install script or a hook, none writes outside
+`/usr`, and none touches your home folder, when installed or removed. The
+app's passphrase window, `hearthwire-askpass`, is installed under
+`/usr/lib/hearthwire-hyprland/` with root as owner, which is what lets the
+helper trust it (see [the app](#the-hearthwire-hyprland-app)). Remove the app's
+[Omarchy extras](#omarchy-extras-hearthwire-hyprland) before you uninstall it;
+the README's "Hyprland / Omarchy app" section lists what stays in your home
+folder.
 
 The widget never runs scripts in, reads from, or injects anything into the
 pages, sets no `QTWEBENGINE_*` variables or Chromium flags, and does not pass
@@ -768,7 +801,9 @@ With a built-in site's **Edit** button in **Settings → Chat** you can change
 the address it opens, and with **Add site…** you add a site by name and
 address. Only a valid address is saved, when you press Save. Custom and added
 addresses are saved in plain text in your Plasma
-configuration file (`~/.config/plasma-org.kde.plasma.desktop-appletsrc`), which
+configuration file (`~/.config/plasma-org.kde.plasma.desktop-appletsrc`; in the
+hearthwire-hyprland app: its own settings file, see
+[The hearthwire-hyprland app](#the-hearthwire-hyprland-app)), which
 other programs running as your user and your backups can read. Don't put
 passwords, tokens, or other secrets in them. Addresses with a user name or
 password (`https://user:pass@host/`) are refused, and text that isn't a valid
@@ -1055,9 +1090,21 @@ ASCII text as in the off-site notice below. Only Open hands the address over.
 Only one prompt is shown at a time: further requests while it is shown, and
 for 3 seconds after it was shown or answered, are dropped, so a page can't
 pile up prompts. Windows a page opens by itself are dropped without a
-prompt. **Open in browser** in the toolbar, your own click, opens the
-current site's page directly. Your browser may keep an opened address in its
-history, and the address briefly appears in the browser's process arguments.
+prompt. A prompt a page asks for appears only right after your own click or
+key press on that page: scripts can't make one, and after you cancel, none
+appears until your next click or key press. Sites other than Local never
+get a prompt for an address on this computer or in your home network (for
+example `localhost`, `192.168.x.x` or the `169.254.169.254` metadata
+address); Local may ask only for its own exact address. **Open in browser**
+in the toolbar, your own click, opens the current site's page directly.
+An `http://` address is not secure, so the first time you open one from a
+site the prompt says so (**Cancel** is the default). Once you confirm, that
+site (`http://host:port`) is remembered, as plain text in the widget's
+settings, and later opens from it go straight through; `https://` is
+unchanged, and no other kind of address is ever opened. Your browser may
+keep an opened address in its history, and the address briefly appears in
+the browser's process arguments. A clipboard manager may keep an address you
+copy from a page.
 Sign-in popups open only after a click; one a page tries to open by itself is
 dropped. They stay inside the widget, in a sign-in overlay that uses the
 profile of the site that opened it (private in Off, that site's saved one in
@@ -1132,7 +1179,8 @@ It does not protect against:
 - swap, hibernation, core dumps, or clipboard managers, unless configured as
   below;
 - other local users seeing, in the process list, the path of a file dropped
-  on the Ollama chat (and, with Usage history on, its percentages), unless
+  on the Ollama chat (and, with Usage history on, its percentages, and the
+  origin of an http site at the moment you confirm its warning), unless
   `/proc` is mounted with `hidepid` as below.
 
 The settings backup's [identity](#backup-identity) protects against:
@@ -1173,12 +1221,19 @@ It does not protect against:
   usage history and the settings backup (if you have them), and memory paged
   out to disk (or a hibernation image) is readable later.
   The encrypted folder for saved sign-ins stays protected either way.
-- Disable stored core dumps: for systemd-coredump, create
-  `/etc/systemd/coredump.conf.d/50-no-storage.conf` with `[Coredump]` and
-  `Storage=none`. A Plasma crash dump would contain chat pages, Off-mode
+- Disable stored core dumps for the Plasma widget: for systemd-coredump,
+  create `/etc/systemd/coredump.conf.d/50-no-storage.conf` with `[Coredump]`
+  and `Storage=none`. The widget runs inside plasmashell, which Hearthwire
+  doesn't control, so a Plasma crash dump would contain chat pages, Off-mode
   sessions and cookies, the Ollama conversation, provider tokens and, while
   the folder is unlocked, the saved sign-ins Plasma has read from it; an
-  Ollama crash dump would contain its context.
+  Ollama crash dump would contain its context. The Hyprland / Omarchy app
+  needs no setting for itself: it turns its own core dumps off at start
+  (core size limit 0, which its Qt WebEngine processes inherit), as
+  `hearthwire-askpass` and the helper's encrypted-folder worker do. The
+  helper itself, also when the widget starts it, sets its core size limit to
+  0 (soft and hard) first thing, so a helper run never dumps core. The
+  setting still covers Ollama and the rest of your system.
 - Text you copy is handled by your clipboard manager. If Klipper (or another
   clipboard manager) keeps its history across sessions, copied chat text
   (including Ollama replies and code blocks) may be written to disk. Pages
@@ -1190,6 +1245,339 @@ It does not protect against:
   dropped file and the usage history percentages, from those users. This needs root and is your choice; some
   system services expect to see every process, so check your distribution's
   notes first.
+
+## The hearthwire-hyprland app
+
+The separate Hyprland/Omarchy app uses the same helper. It tells the helper
+so with one environment variable it sets for its own commands
+(`HEARTHWIRE_FRONTEND=app`); nothing on a command line can switch it, and the
+Plasma widget never sets it. For the widget nothing changes. The helper never
+passes any `HEARTHWIRE_*` variable on to a program it starts (gocryptfs and
+what it runs, the passphrase window, secret-tool, kwallet-query, the login
+shell and the rest), so none of those programs, and nobody reading their
+environment, learns which front end is running.
+
+The app's code starts only the helper. Qt WebEngine's own processes and the
+helper's dialogs are not started by app code.
+
+- **Its own settings file.** The app keeps its settings in
+  `~/.config/hearthwire-hyprland/settings.json` (folder `0700`, file `0600`),
+  not in Plasma's config. It holds the same settings as the widget (tracked
+  providers, chat sites with your custom and added addresses, alerts, and so
+  on) plus the app's own switches (keep running in the background, Agents
+  panel, tray icon). No sign-ins, passphrases, keys or chat text are in it. The
+  helper only reads it, for a settings backup, and refuses it when it is a
+  link, someone else's, over 1 MiB, or when other users could read or change
+  it: the folder must be `0700` or stricter and the file `0600` or stricter.
+- **Separate from the widget.** The app uses one fixed id of its own
+  (2147483648), so its chat profiles inside the encrypted folder and its
+  usage history are kept apart from every widget's. Shared on purpose: the
+  encrypted folder itself (one passphrase), the settings backup file and its
+  key, so a backup made in the app restores in the widget and the other way
+  round. The app's own switches are never in a backup. The app can't clear
+  the widgets' usage history ("clear all" is refused there; it clears only
+  its own) and never runs the move from the former name, which changes
+  Plasma's own files.
+- **Passphrase window.** Instead of KDE's kdialog the app's own small
+  passphrase window, `hearthwire-askpass`, asks for the passphrase, and
+  gocryptfs reads it from there directly, as with kdialog; it never passes
+  through the helper or the app. The helper runs only the copy at
+  `/usr/lib/hearthwire-hyprland/hearthwire-askpass`, and only while that file
+  and every folder above it belong to root and nobody else can change them,
+  so another program of yours (or another user) can't put a look-alike in
+  its place there. It takes exactly one fixed argument form (a title and a
+  prompt, as plain text), prints the answer only on its standard output and
+  nothing else, and writes nothing: no files, no settings, no logs, no
+  network, no D-Bus of its own. While the window is open it is not
+  dumpable (other programs of yours can't attach to it or read its
+  `/proc` entries), core dumps are off, and it exits if its parent dies. It
+  refuses to start with a Qt display backend that would show the window over
+  the network or where nobody sees it (such as vnc), and it ignores the
+  environment variables that name extra plugin, QML, GTK or GIO folders or
+  turn on Qt, GLib or Wayland debug output. Its memory copy of the passphrase
+  is wiped after it is written, as far as Qt allows. What it can't stop, all
+  of it needing a program that already runs as you or controls your
+  session's environment:
+  - the answer travels over a pipe that such a program can reach through
+    `/proc/<gocryptfs pid>/fd/` while gocryptfs holds it;
+  - `LD_PRELOAD` and the variables that choose GL, EGL, Vulkan or GBM
+    drivers load code into any program, this one too;
+  - an input method (IME) sees the keys you type;
+  - with the xcb backend, a `DISPLAY` that names another host shows the
+    window there, over the network; `DISPLAY` or `WAYLAND_DISPLAY` can also
+    point at another display server;
+  - a library's constructor can write to the answer stream before the
+    program's `main()` runs;
+  - a look-alike window opened by a program already running as you is not
+    something the helper can tell apart.
+- **Unlock with the keyring (Secret Service).** In the app, Settings →
+  General → Privacy → **Unlock with** offers **Keyring** instead of KDE
+  Wallet; it needs libsecret's `secret-tool`. Setting it up works like the
+  widget's wallet: a second key slot, `vault-keys/secret-service.conf`, that
+  opens with a random 256-bit key kept in your session keyring (item
+  `encrypted-chat-folder`, application `hearthwire`). The key moves only
+  between the keyring's tool, openssl and gocryptfs through pipes; it never
+  passes through the helper, the app, process arguments, the environment,
+  logs or the app's settings (only the word `wallet` is saved). The KDE
+  Wallet slot is never touched, and the widget's KDE Wallet is not used.
+  - **Plain or encrypted keyring.** On Omarchy the default keyring is
+    stored as a plain file (`~/.local/share/keyrings/Default_keyring.keyring`)
+    and is unlocked without a password. The key is then readable by anyone
+    who can read your files (a backup, a disk without full-disk encryption,
+    another user with access to it), and the key slot next to the encrypted
+    folder opens it. So the app checks how the default keyring is stored (by
+    reading the keyring's name from `keyrings/default`, at most 256 bytes, and
+    the first 32 bytes of that keyring's file, nothing more) and, while it
+    is plain or can't be told, shows a warning under the setting and asks
+    for a confirmation before setting it up (Cancel is the default). An
+    encrypted keyring (a keyring with a password) is protected by that
+    password while it is locked.
+  - **Same-user programs.** Whether plain or encrypted, while the keyring is
+    unlocked every program running as you can read the key (the Secret
+    Service has no per-program access control), and so open the folder
+    when it is unlocked. That is the same trade as the KDE Wallet unlock.
+  - **At app start.** If the keyring is set up, the folder opens silently at
+    app start when the keyring is plain, or encrypted but already unlocked
+    (for example by a PAM login). With an encrypted keyring that is
+    locked nothing is asked at start; the Chat tab shows the locked card, and
+    its Unlock button may show the keyring's own password window. A
+    passphrase unlock is always offered too and its slot never changes.
+  - **Removing it.** Choosing Passphrase again, or deleting the folder from
+    the app, deletes the key slot and overwrites and removes the keyring
+    item.
+  - **KDE Wallet entry.** The app never uses KDE Wallet and never changes
+    the widget's wallet key. Deleting the encrypted folder from the app
+    removes the folder and its key slots but leaves the widget's wallet entry;
+    it is useless without the slot, and the widget's own remove or uninstall
+    deletes it.
+  - **A left-behind item.** When the Plasma widget deletes the folder
+    (destroy, or `scripts/install.sh --uninstall-web-data`) or the app is
+    uninstalled, they run no keyring tool, so the app's keyring item stays.
+    It is useless without the slot file, but it stays in your keyring until
+    you delete it there (for example in Seahorse, application `hearthwire`).
+- **Chat in the app.** The Chat tab runs Qt WebEngine inside the app's own
+  processes, with Chromium's sandbox always on. The app drops every
+  `QTWEBENGINE*` environment variable except the one that switches screen
+  reader support on, plus `SSLKEYLOGFILE` (TLS session keys) and the
+  `CHROME_*` and `GOOGLE_*` names Chromium reads, before any web page
+  exists; if one can't be dropped it does not start. It refuses
+  `--webEngineArgs` and the Chromium switches that would weaken the sandbox
+  or send data elsewhere (`--no-sandbox`, remote debugging, a proxy, a log
+  or key-log file, and the like), and Qt's own `-platform` and `-plugin`
+  options, and a `QT_QPA_PLATFORM` outside a short list (Wayland, X11,
+  offscreen): vnc would serve the window over the network without a
+  password. Qt's generic input plugin settings are dropped for the same
+  reason (one of those plugins listens on UDP port 3333). The app has no
+  default profile: every site has its own, in memory only with Stay signed
+  in Off or in the encrypted folder, so Qt WebEngine's usual folders under
+  `~/.local/share/QtWebEngine` and `~/.cache/QtWebEngine` are not created.
+  Everything else (sites, sign-in, downloads, the clipboard, the owner
+  check for local sites) works as described for the widget.
+- **Links.** A link in a chat page goes to your browser only after you
+  confirm it, through the desktop's portal (Qt asks it to open the address;
+  the app starts no browser). That is the user-confirmed prompt (**Open
+  example.net in your browser?**, Cancel is the default) for a link or
+  window the page asks for, or your own click on **Open in browser**. A page
+  can only cause the prompt right after your own click or key press on it.
+  `https://` addresses go as they are; `http://` ones first show a "not
+  secure" warning, once per site, and the site is remembered in the app's
+  settings file (not in a backup). Other kinds of address are never opened.
+  Chat sites other than your own Local one never get a prompt for an
+  address on this computer or your home network; Local only for its own
+  exact address. Your browser may keep the address in its history, and a
+  clipboard manager may keep a link you copy.
+- **Saved prompts.** Adding or replacing a saved prompt or persona opens
+  `hearthwire-askpass`'s text box (the same program as the passphrase
+  window, started by the helper with the same checks), never KDE's kdialog.
+  The text box is plain text; you can paste into it and copy out of it,
+  because it holds a prompt, not a secret. The text goes from the window to a
+  new `0600` file inside the unlocked encrypted folder (the window's standard
+  output is that file), never through a command line. The window is as locked down as the
+  passphrase one (not dumpable, no core dumps, no files, network or D-Bus of
+  its own).
+- **Only Qt's own plugin and QML folders.** The app ignores the variables
+  that name extra folders to load code from: Qt's (`QT_PLUGIN_PATH`,
+  `QT_QPA_PLATFORM_PLUGIN_PATH`, `QML_IMPORT_PATH`, `QML2_IMPORT_PATH`) and
+  those of GTK and GIO, which a GTK platform theme would load (`GTK_PATH`,
+  `GTK_MODULES`, `GTK3_MODULES`, `GIO_EXTRA_MODULES` and the like). It
+  refuses to start with the `-platformpluginpath` argument. The helper and
+  the windows it opens get only a fixed list of the app's variables (paths,
+  locale, session, display), none of these. A Qt theming plugin (a platform
+  theme or style) therefore works only when installed system-wide in Qt's
+  own plugin folder. This does not protect against the session itself:
+  whoever can set the environment the app starts in (for example
+  `LD_PRELOAD`) can still run code in it, so that environment must be one
+  you trust. The app follows the Omarchy theme by reading
+  `~/.local/state/omarchy/current/theme/colors.toml` (only its colours, only
+  a file of yours that only you can change, at most 64 KiB); colours that
+  would not be readable, such as a warning colour too close to the
+  background, are replaced by the app's own, and so are the theme's
+  critical, warning and good colours together when they are too grey or
+  too alike in hue to tell apart.
+- **QML folders only you or root can change.** The QML folders the app loads
+  from (Qt's own, such as `/usr/lib/qt6/qml`) are used only when that folder
+  and every folder above it belong to root or to you and nobody else can
+  write to them (a root-owned sticky folder such as `/tmp` above it
+  excepted). What is inside that folder (the module folders and their
+  files) is not checked: it is trusted as installed. Any other folder is
+  left out; the app logs how many, never which. If Qt's own folder is left
+  out, the app does not start (exit 3).
+- **One copy, and what other programs can ask it.** The app runs once per
+  session. It owns the name `io.github.flybytechprog.hearthwire.hyprland` on
+  your session bus, and launching it again (or `hearthwire-hyprland
+  --toggle` / `--tab usage|chat|ollama`, for example from a Hyprland key
+  binding) only asks the running copy to show itself on a tab, or to hide
+  or show. That is all any program can ask it over the bus: show, hide, pick
+  a tab, with the desktop's activation token so the window may take the
+  focus. Nothing is read, returned, changed or started that way: no
+  settings, no usage, no chat, no helper. Only your own programs can ask (a
+  call from another user is refused), and a program of yours that takes the
+  name first would only get those same requests. The activation token is
+  never logged and never passed to the helper. Without a session bus the
+  app simply runs on its own.
+- **Notifications.** Usage alerts and settings-backup results are shown
+  through the desktop's notification service (`org.freedesktop.Notifications`)
+  with the same text as the widget's: the provider and limit names from the
+  catalog, a whole percentage, or a fixed backup message; never helper
+  output, sign-ins or chat. They are marked transient, so a daemon that
+  honours that keeps no history of them, but the notification daemon in use
+  (and any program watching your session bus) sees the text, and some
+  daemons keep a history anyway. The app never logs their text.
+- **Closing and Minimize.** Closing the window (its close button or
+  Hyprland's close shortcut) quits the app, unless you turned on **Keep
+  running in the background** (Settings → Omarchy; off by default): then it
+  hides, and the app keeps running (refreshing usage, sending alerts, and
+  writing the files of the opt-in extras below) until you launch it again or
+  use `--toggle`. An open Settings window closes with it and changes not yet
+  applied are dropped. The popup's Minimize
+  button hides the window and the app keeps running (refreshing usage and
+  sending alerts) until you launch it again or use `--toggle`/`--tab`;
+  without a session bus Minimize leaves the window where it is, since
+  nothing could bring it back.
+- **Tray icon.** Opt-in (Settings → Omarchy, off by default, and only with
+  Keep running in the background). While it is on, the app publishes an icon,
+  a title and a tooltip on your session bus (the StatusNotifierItem and a
+  menu), so any program of yours on that bus can read them. The tooltip holds
+  provider names and percentages, no amounts, sign-ins or chat. Nothing is
+  published while it is off, and nothing is written to disk. Only under
+  Ubuntu's indicator-application watcher does Qt write a temporary icon PNG;
+  Omarchy's tray does not. A tray menu action never passes the activation token
+  on to the helper.
+
+## Omarchy extras (hearthwire-hyprland)
+
+These are opt-in extras of the Hyprland/Omarchy app. All of them are off until
+you turn them on in the app's **Settings → Omarchy** page. Each one has a
+Remove button, and each changes only files Hearthwire owns (plus one marked
+block in `hyprland.lua`). How to use them, and how to remove them by hand if
+the helper ever refuses, is in [Omarchy extras](omarchy.md).
+
+### Usage written to disk (opt-in)
+
+Everywhere else Hearthwire keeps the last usage readings in memory only. These
+two switches are the exception. While one is on, the helper writes a small file
+after each usage refresh:
+
+- **Show in Omarchy's Agents panel** (and one switch per provider) writes one
+  record per provider you switched on:
+  `~/.local/state/omarchy/agents/usage/hearthwire-<provider>.json`
+  (`$XDG_STATE_HOME` is used when set). Omarchy's own panel reads that folder.
+- **Add bar module** makes the helper also write
+  `~/.local/state/hearthwire/bar/usage.json`, which the bar module reads.
+
+What is in them: the provider's display name followed by "(Hearthwire)", the
+plan name, for each limit its caption, the percent used and the reset time,
+the time of the reading, and a fixed sentence such as "Waiting for auth". The
+bar file holds the highest percent used over all tracked providers, a colour
+class (normal, warn, critical) and a tooltip with one line per provider.
+
+What never is in them: tokens, API keys, an account name or e-mail address,
+error messages, raw provider replies and billing amounts. The helper builds
+each file field by field from a fixed list, never by copying the provider's
+reply. Text from a provider is limited to letters, digits, spaces and a few
+marks (`% : . , ( ) / + -`); anything else is replaced by a fixed word. That
+also means no `<`, `>`, `&` or quote can reach Omarchy's shell, which can show
+rich text from some of its widgets (a quirk of Quickshell's text items), so a
+provider's text can't turn into markup, a link or an image there.
+
+How they are stored: files `0600`, in folders only you can reach, written
+atomically (a temporary file, then a rename). The helper refuses a folder that
+is a link, belongs to someone else or that others can write. It never makes
+Omarchy's `agents/usage` folder; it makes `hearthwire/bar` (`0700`).
+
+How long: the files stay until you switch the item off or remove it. Turning
+the Agents panel off, or one provider off, deletes those records at once.
+**Remove** of the bar module deletes the bar file. The files hold only the
+latest reading; nothing older is kept. They are updated only while the app
+runs, so with the app closed they go stale: the bar shows `–` after 30
+minutes without an update.
+
+Who can read them: you, and any program running as you. Omarchy's panel shows
+the records to whoever sees your screen. If you turn on Omarchy's own agent
+sync, Omarchy may copy the name and plan of Hearthwire's entries to your sync
+folder; usage limits are not synced by Omarchy.
+
+### The bar module
+
+The bar module is a small Quickshell plugin that Omarchy loads into its own
+shell, which is not sandboxed. So it is kept as small as possible and checked
+by a script before every release. It can only read the bar file above: no
+network, no program start, no other file, no secrets, no click action. It
+shows its text as plain text only, and refuses a bar file that is over 4 KiB,
+is not exactly our format, or holds a character outside the allowed set. Its
+files are installed to `~/.config/omarchy/plugins/hearthwire-usage/` and
+switched on and off with Omarchy's own `omarchy plugin enable` and `disable`.
+The plugin code is trusted as installed from the package; if you edit it,
+the helper treats it as yours and refuses to remove it (see the manual
+steps).
+
+### What setup changes on your computer
+
+- **Key and window rules.** One module, `~/.config/hypr/hearthwire.lua`
+  (`0600`, with your chosen key and the rules that float the app and its
+  passphrase window), and one three-line block appended at the end of
+  `~/.config/hypr/hyprland.lua`. Before any change the helper copies the file
+  to `<name>.hearthwire-backup-<time>` (`0600`; the newest three stay). Those
+  backups are copies of your Hyprland config, so they hold whatever your
+  config holds; delete them by hand when you don't need them. The helper
+  never reads or edits any of Omarchy's own files under its install folder
+  (`$OMARCHY_PATH`, usually `/usr/share/omarchy`), `bindings.lua` or your other
+  Hyprland files. If Hyprland reports a new config error after the change, the
+  old file is put back.
+- **Start at login.** One file, `~/.config/autostart/hearthwire-hyprland.desktop`
+  (`0600`), that starts the app hidden when you log in.
+- **Bar module.** The plugin folder above and the bar file. Turning it on makes
+  Omarchy add one entry, `{"id":"hearthwire.usage"}`, to its own
+  `~/.config/omarchy/shell.json`. **The helper never writes `shell.json`**;
+  only Omarchy's own `omarchy plugin enable` and `disable` do, and `disable`
+  puts the file back as it was.
+- **A record of what was installed.** `~/.local/state/hearthwire/omarchy-setup.json`
+  (`0600`) holds the chosen key and a hash of each file we made, so Remove
+  only deletes files that are still exactly ours, and never one you edited.
+
+### Programs the helper starts
+
+For these extras the helper starts `hyprctl`, `omarchy-menu-keybindings`, and
+the three Omarchy tools `omarchy`, `omarchy-plugin-catalog` and
+`omarchy-shell`. All are found on your `PATH` and are never run from below
+Omarchy's install folder. Each gets a fixed list of words as arguments, the
+same on every run, runs in its own process group with a time limit and a size
+limit on its output, and its output is never printed or logged. The key you
+chose is never among those arguments: it is only in the helper's own
+arguments (`--key`, from the app), which is not secret, is checked against a
+strict pattern, and appears in `ps` while the helper runs. No file contents,
+no usage and no secrets go into any argument or into your journal. The usual same-user note
+applies: a program that comes earlier on your `PATH` would be run instead, as
+for every tool Hearthwire starts.
+
+### Removing everything
+
+Open Settings → Omarchy and press each Remove, then uninstall the package.
+Run Remove first: uninstalling the package does not touch your home folder, so
+the key block, autostart file and bar module would stay behind. If the helper
+refuses a Remove (it says a file is not safe, because you edited it), or the
+app is already gone, use the manual steps in
+[Omarchy extras](omarchy.md#removing-by-hand).
 
 ## Upgrading from Hearthside
 

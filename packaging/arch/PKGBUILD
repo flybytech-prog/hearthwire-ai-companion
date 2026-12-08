@@ -3,21 +3,39 @@
 # Arch Linux, CachyOS, Manjaro. The source is `git archive` of the release
 # tag, made by packaging/source-archive.sh next to this file:
 #
-#   packaging/source-archive.sh v1.1.0 packaging/arch
+#   packaging/source-archive.sh v1.2.0 packaging/arch
 #   cd packaging/arch && makepkg -si
 #
-# The package installs files only: no install scriptlet runs, and removing it
-# never touches anything in a home folder (sign-ins, history, backups stay).
+# Two packages from one build:
+# - hearthwire-helper: the helper (python3 -P -m hearthwire) and the app
+#   icon, for every front end (this widget and hearthwire-hyprland);
+# - hearthwire: the Plasma widget, its settings icons and alert events.
+# Upgrading from 1.1.0 (one hearthwire package) needs both in one
+# transaction: makepkg -si does that, or `pacman -U` with both files.
+#
+# The packages install files only: no install scriptlet runs, and removing
+# them never touches anything in a home folder (sign-ins, history, backups
+# stay).
 
-pkgname=hearthwire
-pkgver=1.1.0
+pkgbase=hearthwire
+pkgname=('hearthwire-helper' 'hearthwire')
+pkgver=1.2.0
 pkgrel=1
 pkgdesc="AI companion for KDE Plasma 6: AI subscription usage meters and chats with AI sites"
 arch=('any')
 url="https://github.com/flybytech-prog/hearthwire-ai-companion"
 license=('MIT')
-depends=(
+makedepends=(
   'python'
+  'python-build'
+  'python-installer'
+  'python-setuptools'
+  'python-wheel'
+  # Both packages' depends as well, as a split PKGBUILD should list them
+  # (namcap's splitpkgmakedeps): makepkg -s and a clean-chroot build install
+  # only the global arrays. makepkg -si installs the widget, which depends on
+  # all of these anyway. Keep in step with the depends below.
+  'hicolor-icon-theme'
   'plasma-workspace'
   'libplasma'
   'plasma5support'
@@ -26,38 +44,60 @@ depends=(
   'knotifications'
   'qt6-declarative'
 )
-makedepends=(
-  'python-build'
-  'python-installer'
-  'python-setuptools'
-  'python-wheel'
-)
-optdepends=(
-  'qt6-webengine: Chat tab (AI chat web sites)'
-  'gocryptfs: Stay signed in (encrypted chat sign-ins)'
-  'fuse3: Stay signed in (encrypted chat sign-ins)'
-  'kdialog: Stay signed in (passphrase prompts)'
-  'kwallet: Unlock with KDE Wallet (kwallet-query)'
-  'qt6-tools: Unlock with KDE Wallet (qdbus6)'
-  'openssl: setting up Unlock with KDE Wallet'
-  'libsecret: usage of providers that keep their sign-in in Secret Service (secret-tool)'
-  'ollama: built-in Ollama chat (or ollama-cuda / ollama-rocm)'
-)
-source=("$pkgname-$pkgver.tar.gz")
+source=("$pkgbase-$pkgver.tar.gz")
 # The tarball is made locally from the tag (see above); the release workflow
-# checks it against the tag and publishes SHA256SUMS for the packages.
+# checks it against the tag, and the release's PKGBUILD-hearthwire has that
+# tarball's sha256 in place of SKIP.
 sha256sums=('SKIP')
 
 _plugin=io.github.flybytechprog.hearthwire
 
 build() {
-  cd "$pkgname-$pkgver"
+  cd "$pkgbase-$pkgver"
   python -m build --wheel --no-isolation
 }
 
-package() {
-  cd "$pkgname-$pkgver"
+package_hearthwire-helper() {
+  pkgdesc="Helper of the AI companion widget and app: reads AI subscription usage, runs the chat tools"
+  # The app icon goes into the hicolor theme's folders.
+  depends=('python' 'hicolor-icon-theme')
+  optdepends=(
+    'gocryptfs: Stay signed in (encrypted chat sign-ins)'
+    'fuse3: Stay signed in (encrypted chat sign-ins)'
+    'openssl: setting up Unlock with KDE Wallet or the keyring'
+    'libsecret: providers that keep their sign-in in Secret Service, and the keyring unlock (secret-tool)'
+    'ollama: built-in Ollama chat (or ollama-cuda / ollama-rocm)'
+  )
+
+  cd "$pkgbase-$pkgver"
   python -m installer --destdir="$pkgdir" dist/*.whl
+
+  # The app icon: the widget and hearthwire-hyprland both show it.
+  install -Dm0644 assets/hearthwire.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/hearthwire.svg"
+
+  install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm0644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
+
+package_hearthwire() {
+  depends=(
+    "hearthwire-helper=$pkgver-$pkgrel"
+    'plasma-workspace'
+    'libplasma'
+    'plasma5support'
+    'kirigami'
+    'kcmutils'
+    'knotifications'
+    'qt6-declarative'
+  )
+  optdepends=(
+    'qt6-webengine: Chat tab (AI chat web sites)'
+    'kdialog: Stay signed in (passphrase prompts)'
+    'kwallet: Unlock with KDE Wallet (kwallet-query)'
+    'qt6-tools: Unlock with KDE Wallet (qdbus6)'
+  )
+
+  cd "$pkgbase-$pkgver"
 
   # The plasmoid, system-wide (what kpackagetool6 -i does per user).
   install -d "$pkgdir/usr/share/plasma/plasmoids/$_plugin"
@@ -65,13 +105,12 @@ package() {
   find "$pkgdir/usr/share/plasma/plasmoids/$_plugin" -type d -exec chmod 0755 {} +
   find "$pkgdir/usr/share/plasma/plasmoids/$_plugin" -type f -exec chmod 0644 {} +
 
-  # App icon, settings page icons, and the usage alert events.
+  # Settings page icons and the usage alert events.
   local _icon
-  for _icon in hearthwire hearthwire-settings-general hearthwire-settings-ai hearthwire-settings-chat; do
+  for _icon in hearthwire-settings-general hearthwire-settings-ai hearthwire-settings-chat; do
     install -Dm0644 "assets/$_icon.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$_icon.svg"
   done
   install -Dm0644 assets/hearthwire.notifyrc "$pkgdir/usr/share/knotifications6/hearthwire.notifyrc"
 
   install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm0644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

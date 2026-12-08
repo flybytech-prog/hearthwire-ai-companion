@@ -616,12 +616,13 @@ def test_purge_reports_a_remaining_entry(stubs, capsys, monkeypatch, tmp_path):
 
 def _install_purge(tmp_path, stubs, reply_text):
     """Run install.sh --uninstall-web-data with a python3 that prints ``reply_text`` for the purge
-    (and {"ok":true} for the --usage-history clear --all that follows a successful one)."""
+    (and the fixed replies of --usage-history clear --all and --chat-http-warned clear that follow a successful one)."""
     shim = tmp_path / "shim"
     shim.mkdir()
     (shim / "python3").write_text(
         "#!/bin/sh\n"
         "case \"$*\" in *'--usage-history clear --all') echo '{\"ok\":true}'; exit 0 ;; esac\n"
+        "case \"$*\" in *'--chat-http-warned clear') echo '{\"ok\":true,\"origins\":[]}'; exit 0 ;; esac\n"
         f"printf '%s\\n' '{reply_text}'\n"
     )
     (shim / "python3").chmod(0o755)
@@ -828,7 +829,8 @@ def test_walletkey_source_rules():
 def test_vault_wallet_paths_never_read_or_capture():
     tree = ast.parse(VAULT_SOURCE.read_text(encoding="utf-8"))
     functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
-    for name in ("add_key", "remove_key", "auto_unlock", "_unlock_with_wallet", "_mount", "_commit_slot", "_seal_new_slot"):
+    for name in ("add_key", "remove_key", "auto_unlock", "_unlock_with_wallet", "_mount", "_mount_attempt", "_commit_slot",
+                 "_seal_new_slot"):
         assert not _calls_in(functions[name], {"read", "pread", "readline", "communicate", "check_output"}), name
 
 

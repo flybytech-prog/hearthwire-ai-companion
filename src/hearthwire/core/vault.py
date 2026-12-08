@@ -8,7 +8,8 @@ The passphrase never passes through this process. gocryptfs runs kdialog
 itself (``-extpass``) and reads the answer from kdialog's stdout. Changing the
 passphrase hands the second kdialog's stdout to gocryptfs's stdin through a
 pipe whose ends this process only holds, never reads. Every child gets an
-argv list with no shell and stdin/stdout/stderr on /dev/null. The exceptions
+argv list with no shell, an environment without any ``HEARTHWIRE_*`` variable
+(``child_environment``) and stdin/stdout/stderr on /dev/null. The exceptions
 are those pipe ends and the version line of ``gocryptfs -version``. Streams
 must be /dev/null: the gocryptfs daemon keeps whatever it inherited until
 unmount, so a pipe would block its reader (Plasma's DataSource) for hours.
@@ -22,6 +23,29 @@ the folder may have a KDE Wallet key slot, ``vault-keys/wallet.conf``: a copy
 of ``gocryptfs.conf`` re-keyed with ``gocryptfs -passwd -config`` to a random
 key kept in the wallet (``walletkey.py``). That key, too, only ever moves
 between children through pipes this process never reads.
+
+Task 011: in app mode (``HEARTHWIRE_FRONTEND=app``, ``frontend.py``) the
+dialog is ``hearthwire-askpass`` instead of kdialog, with the same arguments.
+It is used only at ``frontend.ASKPASS_PATH`` and only while it and every
+folder above it are root's and nobody else may change them; otherwise status
+lists ``hearthwire-askpass`` as missing. kdialog is never used in app mode,
+and the KDE Wallet slot is neither used nor changed there.
+
+Task 014: in app mode the unlock method ``wallet`` means the Secret Service
+(``secretkey.py``) with its own slot, ``vault-keys/secret-service.conf``,
+built the same way; status adds ``keyring`` and ``keyringStorage``. No KDE
+Wallet tool runs in app mode and no Secret Service tool in Plasma mode, and
+each mode's slot files are its own.
+
+Task 011c: a stop signal (SIGTERM, SIGHUP, SIGINT; ``termination.py``) while a
+step waits for its dialog, the wallet or the vault lock stops that step's
+children (their own process group), unmounts what the unfinished step mounted,
+removes a folder an unfinished ``-init`` made and the staged wallet slot, and
+replies ``interrupted``. A mount whose gocryptfs already exited 0 stays.
+
+Task 011d: from the command line, these jobs run in a worker process
+(``worker.py``) that gets SIGTERM when the helper process itself is killed,
+so a SIGKILL (the Plasma widget dropping its source) stops them the same way.
 """
 
 from __future__ import annotations
@@ -40,7 +64,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from . import walletkey
+from . import frontend, secretkey, termination, walletkey
+from .childenv import child_environment
 from .webdata import (
     APP_DIR,
     PRIVATE_MODE,
@@ -86,6 +111,9 @@ _WOULD_BLOCK = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES}
 # Tools that must all be found on PATH. "gocryptfs-v2" is reported when gocryptfs
 # exists but `gocryptfs -version` does not say v2 or later.
 TOOLS = ("gocryptfs", "kdialog", "fusermount3")
+# The tools key of the passphrase dialog: kdialog on PATH in Plasma mode, the
+# fixed, root-owned hearthwire-askpass in app mode (reported missing by that name).
+DIALOG = "kdialog"
 VERSION_ARGS = ("-version",)
 VERSION_PREFIX = b"gocryptfs v"
 MINIMUM_MAJOR = 2
@@ -133,6 +161,10 @@ PHASE_POSITIONALS = {"init": 1, "mount": 2, "passwd": 1}
 # the slot; 11 is a missing slot file. Re-keying the copy (-passwd -config), 24 is
 # gocryptfs's own "<config>.tmp" being in the way (it writes that, fsyncs and
 # renames over the copy).
+#
+# The Secret Service slot (app mode, task 014 R0b) maps the same way: with
+# secret-tool as extpass, 9 is a failed lookup (missing item, cancelled gcr
+# prompt, no bus: exit 1 with an empty stdout) and 12 a key that does not fit.
 EXIT_CODES = {
     "init": {6: "exists", 9: "cancelled"},
     "mount": {6: "absent", 9: "cancelled", 10: "mount-failed", 11: "absent", 12: "wrong-passphrase",
@@ -157,6 +189,15 @@ EXIT_ALREADY_MOUNTED = 19
 # wait this long for an early exit (wrong passphrase) before opening the second
 # dialog; a later exit closes that dialog again.
 PASSWD_GRACE = 1.0
+# Task 011c: how long a gocryptfs that has every passphrase it needs (-passwd
+# after the new-passphrase dialog returned 0, -init once it writes the folder)
+# may still take after a stop signal. Longer than the app's kill windows (1 s
+# on quit, 3 s on forceStop) on purpose (task 011d): the app's kill reaches only
+# the front process (worker.py), which makes the worker's death signal a second
+# SIGTERM that changes nothing. The worker keeps waiting here, holding the vault
+# lock until gocryptfs is done and the step is undone or finished; the next job
+# waits for that lock (or replies busy after LOCK_TIMEOUT).
+FINISH_TIMEOUT = termination.FINISH_TIMEOUT
 
 # Lock: plain `fusermount3 -u`, never -z. WebEngine releases its files about a
 # second after the chat profile is destroyed (SP1), so a busy unmount is retried
@@ -216,6 +257,16 @@ def wallet_mount_argv(gocryptfs: str, kwallet_query: str, wallet: str, config: s
     ]
 
 
+def keyring_mount_argv(gocryptfs: str, secret_tool: str, config: str, cipher: str, mountpoint: str) -> list[str]:
+    """Mount with the Secret Service slot (app mode, task 014); gocryptfs runs ``secret-tool
+    lookup`` itself, one ``-extpass`` per word (R0b: mounts with gocryptfs 2.6.1)."""
+    return [
+        gocryptfs, "-q", "-nosyslog", "-config", config,
+        *extpass_args(*secretkey.lookup_argv(secret_tool)),
+        cipher, mountpoint,
+    ]
+
+
 def wallet_passwd_argv(gocryptfs: str, kdialog: str, config: str, cipher: str) -> list[str]:
     """Re-key the slot copy: the old passphrase via kdialog, the new key on stdin (a pipe)."""
     return [
@@ -254,6 +305,12 @@ class Context:
     # kwallet-query, qdbus6 and openssl when found; the missing walletkey.TOOLS.
     wallet_tools: dict[str, str] = field(default_factory=dict)
     wallet_missing: tuple[str, ...] = ()
+    # frontend.PLASMA or frontend.APP (task 011).
+    mode: str = frontend.PLASMA
+    # App mode only (task 014): secret-tool, busctl and openssl when found; the
+    # missing secretkey.TOOLS. Never looked up in Plasma mode.
+    keyring_tools: dict[str, str] = field(default_factory=dict)
+    keyring_missing: tuple[str, ...] = ()
 
     @property
     def slot(self) -> str:
@@ -262,6 +319,27 @@ class Context:
     @property
     def new_slot(self) -> str:
         return os.path.join(self.data_base, APP_DIR, KEYS_DIR, walletkey.SLOT_NEW)
+
+    @property
+    def keyring_slot(self) -> str:
+        return os.path.join(self.data_base, APP_DIR, KEYS_DIR, secretkey.SLOT_FILE)
+
+    @property
+    def keyring_new_slot(self) -> str:
+        return os.path.join(self.data_base, APP_DIR, KEYS_DIR, secretkey.SLOT_NEW)
+
+
+@dataclass(frozen=True)
+class SlotNames:
+    """One unlock method's slot files in vault-keys/: the slot, its staged copy, the previous one."""
+    file: str
+    new: str
+    old: str
+
+
+# Plasma mode's KDE Wallet slot and app mode's Secret Service slot (task 014).
+WALLET_SLOT = SlotNames(walletkey.SLOT_FILE, walletkey.SLOT_NEW, walletkey.SLOT_OLD)
+KEYRING_SLOT = SlotNames(secretkey.SLOT_FILE, secretkey.SLOT_NEW, secretkey.SLOT_OLD)
 
 
 @dataclass(frozen=True)
@@ -284,22 +362,39 @@ def _gocryptfs_phase(arguments: Sequence[str]) -> str:
     return "mount"
 
 
-def _check_extpass(values: Sequence[str]) -> None:
-    """The extpass program is kdialog, the relay, or exactly ``kwallet-query -r``."""
+def _is_dialog(program: str, mode: str) -> bool:
+    """The front end's dialog (task 011): in Plasma mode an absolute kdialog only, in app
+    mode hearthwire-askpass at exactly its fixed path only."""
+    name = os.path.basename(program)
+    if mode == frontend.APP:
+        return name == frontend.ASKPASS_NAME and program == frontend.ASKPASS_PATH
+    return name == "kdialog" and os.path.isabs(program)
+
+
+def _check_extpass(values: Sequence[str], mode: str) -> None:
+    """The extpass program is a dialog, the relay running a dialog, exactly ``kwallet-query -r``
+    or exactly ``secret-tool lookup``.
+
+    ``kwallet-query`` in Plasma mode only: app mode runs no wallet tool (task 011b).
+    ``secret-tool`` in app mode only: Plasma mode runs no Secret Service tool (task 014).
+    """
     if not values:
         return
     program = os.path.basename(values[0])
     if program == "kwallet-query":
-        if not walletkey.is_read_argv(values):
+        if mode != frontend.PLASMA or not walletkey.is_read_argv(values):
             raise HelperError("os-error")
-    elif program == "kdialog":
-        if not os.path.isabs(values[0]):
+    elif program == secretkey.TOOL:
+        if mode != frontend.APP or not secretkey.is_lookup_argv(values):
             raise HelperError("os-error")
-    elif not (len(values) > 1 and values[1] == RELAY and os.path.isabs(values[0])):
+    elif program in ("kdialog", frontend.ASKPASS_NAME):
+        if not _is_dialog(values[0], mode):
+            raise HelperError("os-error")
+    elif not (len(values) > 3 and values[1] == RELAY and os.path.isabs(values[0]) and _is_dialog(values[3], mode)):
         raise HelperError("os-error")
 
 
-def _check_gocryptfs_argv(arguments: Sequence[str], config: Optional[str]) -> None:
+def _check_gocryptfs_argv(arguments: Sequence[str], config: Optional[str], mode: str) -> None:
     if list(arguments) == list(VERSION_ARGS):
         return
     phase = _gocryptfs_phase(arguments)
@@ -334,16 +429,20 @@ def _check_gocryptfs_argv(arguments: Sequence[str], config: Optional[str]) -> No
         positionals += 1
     if positionals != PHASE_POSITIONALS[phase] or configs > 1:
         raise HelperError("os-error")
-    _check_extpass(extpass)
+    _check_extpass(extpass, mode)
 
 
-def _check_argv(argv: Sequence[str], *, config: Optional[str] = None) -> None:
+def _check_argv(argv: Sequence[str], *, config: Optional[str] = None, mode: str = frontend.PLASMA) -> None:
     """Refuse any child argv that is not one of the contract's shapes (defence in depth).
 
     gocryptfs gets only its phase's allow-listed flags; fusermount3 only ``-u
     <mountpoint>``; kdialog only the new-passphrase dialog (the other dialogs run
     as ``-extpass`` values). No argument outside an ``-extpass`` value may
-    contain ``allow_``, wherever it sits.
+    contain ``allow_``, wherever it sits. The dialog is ``mode``'s only (task
+    011): kdialog in Plasma mode, the fixed hearthwire-askpass in app mode.
+    The KDE Wallet tools (kwallet-query, qdbus) run in Plasma mode only (task
+    011b), the Secret Service tools (secret-tool, busctl) in app mode only
+    (task 014); openssl, in its one shape, in both.
     """
     if not argv or not os.path.isabs(argv[0]):
         raise HelperError("os-error")
@@ -360,14 +459,22 @@ def _check_argv(argv: Sequence[str], *, config: Optional[str] = None) -> None:
     if any("allow_" in argument for argument in plain):
         raise HelperError("os-error")
     if tool == "gocryptfs":
-        _check_gocryptfs_argv(arguments, config)
+        _check_gocryptfs_argv(arguments, config, mode)
     elif tool == "fusermount3":
         if len(arguments) != 2 or arguments[0] != "-u" or not os.path.isabs(arguments[1]):
             raise HelperError("os-error")
-    elif tool == "kdialog":
-        if arguments != new_passphrase_argv(argv[0])[1:]:
+    elif tool in ("kdialog", frontend.ASKPASS_NAME):
+        if not _is_dialog(argv[0], mode) or arguments != new_passphrase_argv(argv[0])[1:]:
             raise HelperError("os-error")
-    elif tool in ("kwallet-query", *walletkey.QDBUS_NAMES, "openssl"):
+    elif tool in ("kwallet-query", *walletkey.QDBUS_NAMES):
+        if mode != frontend.PLASMA:
+            raise HelperError("os-error")
+        walletkey.check_argv(argv)
+    elif tool in secretkey.TOOLS:
+        if mode != frontend.APP:
+            raise HelperError("os-error")
+        secretkey.check_argv(argv)
+    elif tool == walletkey.KEYGEN_TOOL:
         walletkey.check_argv(argv)
     else:
         raise HelperError("os-error")
@@ -375,30 +482,58 @@ def _check_argv(argv: Sequence[str], *, config: Optional[str] = None) -> None:
 
 def _run(argv: Sequence[str], *, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
          timeout: Optional[float] = None, config: Optional[str] = None,
-         timeout_error: str = "os-error") -> int:
-    """Run one child: argv list, no shell, stderr always on /dev/null."""
-    _check_argv(argv, config=config)
+         timeout_error: str = "os-error", mode: str = frontend.PLASMA, interruptible: bool = True,
+         settling: Optional[Callable[[], bool]] = None) -> int:
+    """Run one child: argv list, no shell, stderr always on /dev/null, env from child_environment.
+
+    Task 011c: the child gets its own process group. When it did not finish (a
+    stop signal while ``interruptible``, or ``timeout``) that group is stopped,
+    so a dialog or gocryptfs below it goes too; a finished child is only reaped.
+    ``settling``: when it is true at a stop signal, the child is past its dialog
+    and writing; it gets FINISH_TIMEOUT to finish instead of being cut off halfway.
+    """
+    _check_argv(argv, config=config, mode=mode)
+    if interruptible:
+        # Task 011d (audit N3): after a stop signal no new step starts (no dialog flashes up).
+        termination.check()
     try:
-        completed = subprocess.run(
+        child = subprocess.Popen(
             list(argv),
             stdin=stdin,
             stdout=stdout,
             stderr=subprocess.DEVNULL,
             close_fds=True,
-            timeout=timeout,
-            check=False,
+            env=child_environment(),
+            process_group=0,
         )
-    except subprocess.TimeoutExpired:
-        raise HelperError(timeout_error) from None
     except OSError:
         raise HelperError("missing-tool") from None
-    return completed.returncode
+    try:
+        try:
+            code = termination.wait(child, timeout, interruptible=interruptible)
+        except termination.Stopped:
+            if settling is None or not settling():
+                raise
+            code = termination.wait(child, FINISH_TIMEOUT, interruptible=False)
+            if code is None:
+                raise
+    finally:
+        termination.stop(child)
+    if code is None:
+        raise HelperError(timeout_error)
+    return code
 
 
 def _spawn(argv: Sequence[str], *, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-           env: Optional[Mapping[str, str]] = None) -> subprocess.Popen:
-    """Start one child without waiting: argv list, no shell, stderr on /dev/null."""
-    _check_argv(argv)
+           env: Optional[Mapping[str, str]] = None, mode: str = frontend.PLASMA) -> subprocess.Popen:
+    """Start one child without waiting: argv list, no shell, stderr on /dev/null.
+
+    ``env`` (default: this process's environment) goes through child_environment.
+
+    Only for steps that may wait for the user, so none starts after a stop signal (task 011d).
+    """
+    termination.check()
+    _check_argv(argv, mode=mode)
     try:
         return subprocess.Popen(
             list(argv),
@@ -406,7 +541,8 @@ def _spawn(argv: Sequence[str], *, stdin=subprocess.DEVNULL, stdout=subprocess.D
             stdout=stdout,
             stderr=subprocess.DEVNULL,
             close_fds=True,
-            env=None if env is None else dict(env),
+            env=child_environment(env),
+            process_group=0,  # Task 011c: termination.stop reaches what it starts.
         )
     except OSError:
         raise HelperError("missing-tool") from None
@@ -428,14 +564,12 @@ def relay_environment(environ: Optional[Mapping[str, str]] = None) -> dict[str, 
 
 
 def _stop(child: subprocess.Popen) -> None:
-    """Close a dialog that is no longer wanted; reap it either way."""
-    if child.poll() is None:
-        child.terminate()
-        try:
-            child.wait(timeout=_TOOL_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait()
+    """Close a dialog that is no longer wanted; reap it either way.
+
+    SIGTERM to its process group, SIGKILL after the grace (a short one once a
+    stop signal came: the front end kills the helper soon after).
+    """
+    termination.stop(child, termination.STOP_GRACE if termination.requested() else _TOOL_TIMEOUT)
 
 
 def _gocryptfs_major(gocryptfs: str) -> int:
@@ -446,7 +580,7 @@ def _gocryptfs_major(gocryptfs: str) -> int:
     reader, writer = os.pipe()
     try:
         try:
-            code = _run([gocryptfs, *VERSION_ARGS], stdout=writer, timeout=_TOOL_TIMEOUT)
+            code = _run([gocryptfs, *VERSION_ARGS], stdout=writer, timeout=_TOOL_TIMEOUT, interruptible=False)
         finally:
             os.close(writer)
             writer = -1
@@ -468,10 +602,18 @@ def _gocryptfs_major(gocryptfs: str) -> int:
     return int(digits) if digits.isdigit() else 0
 
 
-def _find_tools() -> tuple[dict[str, str], tuple[str, ...]]:
+def _find_tools(mode: str = frontend.PLASMA) -> tuple[dict[str, str], tuple[str, ...]]:
     found: dict[str, str] = {}
     missing: list[str] = []
     for name in TOOLS:
+        if name == DIALOG and mode == frontend.APP:
+            # Never PATH, never kdialog: only the fixed, root-owned prompt.
+            path = frontend.askpass_path()
+            if path is None:
+                missing.append(frontend.ASKPASS_NAME)
+            else:
+                found[name] = path
+            continue
         path = shutil.which(name)
         if path and os.path.isabs(path):
             found[name] = path
@@ -506,8 +648,18 @@ def runtime_dir(environ: Optional[Mapping[str, str]] = None) -> str:
 
 
 def context(environ: Optional[Mapping[str, str]] = None, *, find_tools: bool = True) -> Context:
-    tools, missing = _find_tools() if find_tools else ({}, ())
-    wallet_tools, wallet_missing = walletkey.find_tools() if find_tools else ({}, ())
+    mode = frontend.mode(environ)
+    tools, missing = _find_tools(mode) if find_tools else ({}, ())
+    if mode == frontend.APP:
+        # No KDE Wallet in app mode: nothing of it is looked up or run.
+        wallet_tools, wallet_missing = {}, walletkey.TOOLS
+    else:
+        wallet_tools, wallet_missing = walletkey.find_tools() if find_tools else ({}, ())
+    keyring_tools: dict[str, str] = {}
+    keyring_missing: tuple[str, ...] = ()
+    if mode == frontend.APP and find_tools:
+        # Task 014: the Secret Service tools, in app mode only.
+        keyring_tools, keyring_missing = secretkey.find_tools()
     runtime = runtime_dir(environ)
     base = os.path.realpath(data_base(environ))
     return Context(
@@ -519,6 +671,9 @@ def context(environ: Optional[Mapping[str, str]] = None, *, find_tools: bool = T
         mountpoint=os.path.join(runtime, APP_DIR, VAULT_DIR),
         wallet_tools=wallet_tools,
         wallet_missing=wallet_missing,
+        mode=mode,
+        keyring_tools=keyring_tools,
+        keyring_missing=keyring_missing,
     )
 
 
@@ -550,14 +705,15 @@ def vault_lock(
     ctx: Context,
     *,
     wait: bool = False,
-    sleep: Callable[[float], None] = time.sleep,
+    sleep: Callable[[float], None] = termination.sleep,
     monotonic: Callable[[], float] = time.monotonic,
     app_dir: str = APP_DIR,
 ) -> Iterator[int]:
     """Hold ``$XDG_RUNTIME_DIR/hearthwire/vault.lock``; yields that directory's fd.
 
-    With ``wait`` it blocks as long as needed (an unlock dialog may be open in
+    With ``wait`` it waits as long as needed (an unlock dialog may be open in
     another widget); otherwise a lock held past ``LOCK_TIMEOUT`` gives "busy".
+    Either way it polls, so a stop signal ends the wait (task 011c).
     ``app_dir`` is only for the installer's migration (core/legacy.py), which
     also holds the former name's lock.
     """
@@ -573,20 +729,17 @@ def vault_lock(
                 raise HelperError("not-directory" if stat.S_ISDIR(info.st_mode) else "os-error")
             if info.st_uid != os.getuid():
                 raise HelperError("not-owned")
-            if wait:
-                fcntl.flock(descriptor, fcntl.LOCK_EX)
-            else:
-                deadline = monotonic() + LOCK_TIMEOUT
-                while True:
-                    try:
-                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except OSError as error:
-                        if error.errno not in _WOULD_BLOCK:
-                            raise HelperError("os-error") from None
-                    if monotonic() >= deadline:
-                        raise HelperError("busy")
-                    sleep(_POLL_INTERVAL)
+            deadline = None if wait else monotonic() + LOCK_TIMEOUT
+            while True:
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as error:
+                    if error.errno not in _WOULD_BLOCK:
+                        raise HelperError("os-error") from None
+                if deadline is not None and monotonic() >= deadline:
+                    raise HelperError("busy")
+                sleep(_POLL_INTERVAL)
             yield app
         finally:
             _close(descriptor)
@@ -729,7 +882,9 @@ def _unmount(ctx: Context) -> int:
     fusermount = ctx.tools.get("fusermount3")
     if fusermount is None:
         raise HelperError("missing-tool")
-    return _run(unmount_argv(fusermount, ctx.mountpoint), timeout=_TOOL_TIMEOUT)
+    # Never cut short by a stop signal: an unmount is short and may be the cleanup itself.
+    return _run(unmount_argv(fusermount, ctx.mountpoint), timeout=_TOOL_TIMEOUT, mode=ctx.mode,
+                interruptible=False)
 
 
 def _seal_mountpoint(ctx: Context, app: int) -> None:
@@ -825,11 +980,15 @@ def status(environ: Optional[Mapping[str, str]] = None) -> dict[str, object]:
     ctx = context(environ)
     if ctx.missing:
         return {"ok": True, "state": "unavailable", "missing": list(ctx.missing)}
+    names = KEYRING_SLOT if ctx.mode == frontend.APP else WALLET_SLOT
     with vault_lock(ctx) as app:
         state = settle(ctx, app)
-        slot = _slot_present(ctx) if state in ("locked", "unlocked") else False
+        slot = _slot_present(ctx, names.file) if state in ("locked", "unlocked") else False
     reply: dict[str, object] = {"ok": True, "state": state}
-    if state in ("locked", "unlocked"):
+    if state in ("locked", "unlocked") and ctx.mode == frontend.APP:
+        # Task 014: "wallet" is the Secret Service here (never KDE Wallet).
+        _keyring_status(ctx, environ, slot, reply)
+    elif state in ("locked", "unlocked"):
         # Outside the lock: a qdbus6 query may take up to its timeout.
         if ctx.wallet_missing:
             reply["wallet"] = "unavailable"
@@ -872,10 +1031,11 @@ def _keys_dir(ctx: Context, *, create: bool) -> Iterator[Optional[int]]:
         yield keys
 
 
-def _slot_ready(keys: int) -> bool:
-    """wallet.conf is a regular file of ours, mode 0400 (as gocryptfs writes it)."""
+def _slot_ready(keys: int, name: str = walletkey.SLOT_FILE) -> bool:
+    """The slot (wallet.conf, or secret-service.conf in app mode) is a regular file of
+    ours, mode 0400 (as gocryptfs writes it)."""
     try:
-        info = os.stat(walletkey.SLOT_FILE, dir_fd=keys, follow_symlinks=False)
+        info = os.stat(name, dir_fd=keys, follow_symlinks=False)
     except FileNotFoundError:
         return False
     except OSError:
@@ -887,11 +1047,11 @@ def _slot_ready(keys: int) -> bool:
     )
 
 
-def _slot_present(ctx: Context) -> bool:
-    """For status: a usable wallet slot; anything odd in the way counts as none."""
+def _slot_present(ctx: Context, name: str = walletkey.SLOT_FILE) -> bool:
+    """For status: a usable slot; anything odd in the way counts as none."""
     try:
         with _keys_dir(ctx, create=False) as keys:
-            return keys is not None and _slot_ready(keys)
+            return keys is not None and _slot_ready(keys, name)
     except HelperError:
         return False
 
@@ -907,22 +1067,23 @@ def _unlink(keys: int, name: str) -> None:
         raise HelperError("os-error") from None
 
 
-def _clear_new_slot(keys: int) -> None:
-    for name in (walletkey.SLOT_NEW, walletkey.SLOT_NEW + walletkey.GOCRYPTFS_TEMPORARY_SUFFIX):
+def _clear_new_slot(keys: int, new: str = walletkey.SLOT_NEW) -> None:
+    for name in (new, new + walletkey.GOCRYPTFS_TEMPORARY_SUFFIX):
         _unlink(keys, name)
 
 
-def _remove_slot(keys: int) -> None:
-    _clear_new_slot(keys)
-    _unlink(keys, walletkey.SLOT_OLD)
-    _unlink(keys, walletkey.SLOT_FILE)
+def _remove_slot(keys: int, names: SlotNames = WALLET_SLOT) -> None:
+    _clear_new_slot(keys, names.new)
+    _unlink(keys, names.old)
+    _unlink(keys, names.file)
 
 
 _MAX_CONF_SIZE = 65536
 
 
-def _copy_conf(ctx: Context, keys: int) -> None:
-    """Copy ``gocryptfs.conf`` to ``vault-keys/wallet.conf.new`` (O_EXCL, 0600, fsynced).
+def _copy_conf(ctx: Context, keys: int, target_name: str = walletkey.SLOT_NEW) -> None:
+    """Copy ``gocryptfs.conf`` to ``vault-keys/wallet.conf.new`` (O_EXCL, 0600, fsynced);
+    in app mode to ``secret-service.conf.new`` (``target_name``).
 
     The conf holds the master key wrapped by the passphrase (gocryptfs keeps it
     0400 inside the 0700 cipher dir); the copy gets the same protection.
@@ -958,7 +1119,7 @@ def _copy_conf(ctx: Context, keys: int) -> None:
         if not content or len(content) > _MAX_CONF_SIZE:
             raise HelperError("os-error")
         try:
-            target = os.open(walletkey.SLOT_NEW, write_flags, 0o600, dir_fd=keys)
+            target = os.open(target_name, write_flags, 0o600, dir_fd=keys)
         except OSError:
             raise HelperError("wallet-write-failed") from None
         opened.append(target)
@@ -969,11 +1130,11 @@ def _copy_conf(ctx: Context, keys: int) -> None:
         os.fsync(target)
 
 
-def _seal_new_slot(keys: int) -> None:
-    """Make the re-keyed copy 0400 and fsync it (it stays wallet.conf.new)."""
+def _seal_new_slot(keys: int, name: str = walletkey.SLOT_NEW) -> None:
+    """Make the re-keyed copy 0400 and fsync it (it stays wallet.conf.new, or ``name``)."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
     try:
-        descriptor = os.open(walletkey.SLOT_NEW, flags, dir_fd=keys)
+        descriptor = os.open(name, flags, dir_fd=keys)
     except OSError:
         raise HelperError("wallet-write-failed") from None
     try:
@@ -989,9 +1150,9 @@ def _seal_new_slot(keys: int) -> None:
         _close(descriptor)
 
 
-def _slot_exists(keys: int) -> bool:
+def _slot_exists(keys: int, name: str = walletkey.SLOT_FILE) -> bool:
     try:
-        os.stat(walletkey.SLOT_FILE, dir_fd=keys, follow_symlinks=False)
+        os.stat(name, dir_fd=keys, follow_symlinks=False)
     except FileNotFoundError:
         return False
     except OSError:
@@ -1013,7 +1174,10 @@ def _commit_slot(ctx: Context, keys: int, wallet: str) -> None:
     3. Only then wallet.conf.old goes. If step 2 fails, the new slot goes back
        to wallet.conf.new and wallet.conf.old back to wallet.conf, so the old
        slot and entry keep working (unless kwallet-query -w changed the real
-       entry before it failed).
+       entry before it failed). A stop signal during step 2 (task 011c) rolls
+       back the same way, except while ``kwallet-query -w`` writes the real
+       entry: that one is let finish (task 011d, audit N5), so the slot and the
+       entry never disagree.
     """
     _seal_new_slot(keys)
     had_old = _slot_exists(keys)
@@ -1025,8 +1189,8 @@ def _commit_slot(ctx: Context, keys: int, wallet: str) -> None:
     except OSError:
         raise HelperError("wallet-write-failed") from None
     try:
-        walletkey.copy_entry(ctx.wallet_tools, wallet, walletkey.ENTRY_NEW, walletkey.ENTRY)
-    except HelperError:
+        walletkey.copy_entry(ctx.wallet_tools, wallet, walletkey.ENTRY_NEW, walletkey.ENTRY, settling=True)
+    except (HelperError, termination.Stopped):
         try:
             _rename(keys, walletkey.SLOT_FILE, walletkey.SLOT_NEW)
             if had_old:
@@ -1040,6 +1204,12 @@ def _commit_slot(ctx: Context, keys: int, wallet: str) -> None:
         os.fsync(keys)
     except OSError:
         pass
+
+
+def _no_app_wallet(ctx: Context) -> None:
+    """``wallet-disabled`` in app mode: its KDE Wallet slot is the Plasma widget's, never changed there."""
+    if ctx.mode != frontend.PLASMA:
+        raise HelperError("wallet-disabled")
 
 
 def _wallet_tools(ctx: Context, *, keygen: bool) -> None:
@@ -1070,8 +1240,13 @@ def add_key(environ: Optional[Mapping[str, str]] = None) -> dict[str, object]:
        wallet.conf.new``, whose extpass is the current-passphrase dialog.
     4. Every exit status 0: _commit_slot swaps the slot and the entry in.
     5. The staging entry is overwritten and deleted, on success and failure.
+
+    In app mode (task 014) the same steps run with the Secret Service instead.
     """
     ctx = context(environ)
+    if ctx.mode == frontend.APP:
+        return _keyring_add_key(ctx, environ)
+    _no_app_wallet(ctx)
     _require_tools(ctx, "gocryptfs", "kdialog")
     _wallet_tools(ctx, keygen=True)
     _refuse_legacy_data(environ)
@@ -1098,16 +1273,18 @@ def add_key(environ: Optional[Mapping[str, str]] = None) -> dict[str, object]:
                                                       entry=walletkey.ENTRY_NEW)
                 try:
                     argv = wallet_passwd_argv(ctx.tools["gocryptfs"], ctx.tools["kdialog"], ctx.new_slot, ctx.cipher)
-                    code = _run(argv, stdin=reader, config=ctx.new_slot)
+                    code = _run(argv, stdin=reader, config=ctx.new_slot, mode=ctx.mode)
                 finally:
                     _close(reader)
                 if code != 0:
                     raise HelperError(exit_error("wallet-passwd", code))
                 _commit_slot(ctx, keys, wallet)
-            except (HelperError, OSError) as error:
+            except (HelperError, OSError, termination.Stopped) as error:
                 _clear_new_slot(keys)
                 # A wallet that did not answer is not asked again; a leftover
-                # staging entry is removed by the next set-up or removal.
+                # staging entry is removed by the next set-up or removal. After a
+                # stop signal (task 011c) it is deleted too, without the overwrite
+                # (walletkey.remove_entry): those qdbus6 calls need no input.
                 if not (isinstance(error, HelperError) and error.code == "wallet-failed"):
                     _drop_staged_entry(ctx, wallet)
                 raise
@@ -1122,8 +1299,12 @@ def remove_key(environ: Optional[Mapping[str, str]] = None) -> dict[str, object]
     The slot goes first in every case; an error after that means an entry may
     still be in the wallet (the reply says which: missing-tool, wallet-disabled,
     wallet-failed). openssl is not needed: without it the overwrite is skipped.
+    In app mode (task 014) the Secret Service slot and items instead.
     """
     ctx = context(environ)
+    if ctx.mode == frontend.APP:
+        return _keyring_remove_key(ctx)
+    _no_app_wallet(ctx)
     with vault_lock(ctx, wait=True):
         with _keys_dir(ctx, create=False) as keys:
             if keys is not None:
@@ -1158,6 +1339,9 @@ def _unlock_with_wallet(ctx: Context, app: int, *, automatic: bool) -> None:
 
 def auto_unlock(environ: Optional[Mapping[str, str]] = None) -> dict[str, object]:
     ctx = context(environ)
+    if ctx.mode == frontend.APP:
+        return _keyring_auto_unlock(ctx, environ)
+    _no_app_wallet(ctx)
     _require_tools(ctx, "gocryptfs", "fusermount3")
     _wallet_tools(ctx, keygen=False)
     _refuse_legacy_data(environ)
@@ -1280,20 +1464,52 @@ def _drop_mount(ctx: Context, app: int) -> None:
         pass
 
 
-def _mount(ctx: Context, app: int, wallet: Optional[str] = None) -> None:
-    """Mount with the passphrase dialog, or with the wallet slot when ``wallet`` is given."""
+def _mount(ctx: Context, app: int, wallet: Optional[str] = None, *, keyring: bool = False,
+           automatic: bool = False) -> None:
+    """Mount with the passphrase dialog, or with the wallet slot when ``wallet`` is given,
+    or with the Secret Service slot when ``keyring`` (app mode, task 014).
+
+    Task 011c: stopped before gocryptfs reported the mount, whatever came up is
+    unmounted again (its process group is already stopped by then).
+    """
+    try:
+        _mount_attempt(ctx, app, wallet, keyring, automatic)
+    except termination.Stopped:
+        _drop_mount(ctx, app)
+        raise
+
+
+def _mount_attempt(ctx: Context, app: int, wallet: Optional[str], keyring: bool = False,
+                   automatic: bool = False) -> None:
+    # A stop that came while -init finished: no gocryptfs is started just to be stopped.
+    termination.check()
     # Under the vault lock, right before mounting: 0700 (a sealed 0500 one is reset).
     _prepare_mountpoint(app)
-    if wallet is None:
+    if keyring:
+        phase = "wallet-mount"
+        argv = keyring_mount_argv(ctx.tools["gocryptfs"], ctx.keyring_tools[secretkey.TOOL],
+                                  ctx.keyring_slot, ctx.cipher, ctx.mountpoint)
+        try:
+            # secret-tool may wait for the gcr unlock prompt (an encrypted, locked keyring). At
+            # app start it must not: a short bound, and a timeout means "closed", not failed.
+            code = _run(argv, timeout=secretkey.AUTO_LOOKUP_TIMEOUT if automatic else secretkey.PROMPT_TIMEOUT,
+                        config=ctx.keyring_slot,
+                        timeout_error="wallet-closed" if automatic else "wallet-failed", mode=ctx.mode)
+        except HelperError:
+            _drop_mount(ctx, app)
+            raise
+    elif wallet is None:
         phase = "mount"
-        code = _run(mount_argv(ctx.tools["gocryptfs"], ctx.tools["kdialog"], ctx.cipher, ctx.mountpoint))
+        code = _run(mount_argv(ctx.tools["gocryptfs"], ctx.tools["kdialog"], ctx.cipher, ctx.mountpoint),
+                    mode=ctx.mode)
     else:
         phase = "wallet-mount"
         argv = wallet_mount_argv(ctx.tools["gocryptfs"], ctx.wallet_tools["kwallet-query"], wallet,
                                  ctx.slot, ctx.cipher, ctx.mountpoint)
         try:
             # kwallet-query may wait for KWallet's own password prompt.
-            code = _run(argv, timeout=walletkey.PROMPT_TIMEOUT, config=ctx.slot, timeout_error="wallet-failed")
+            code = _run(argv, timeout=walletkey.PROMPT_TIMEOUT, config=ctx.slot, timeout_error="wallet-failed",
+                        mode=ctx.mode)
         except HelperError:
             _drop_mount(ctx, app)
             raise
@@ -1339,6 +1555,71 @@ def _make_cipher_dir(ctx: Context) -> bool:
         return created
 
 
+def _cipher_has_files(ctx: Context) -> bool:
+    """True when -init has started writing the folder (it got the passphrase); task 011c.
+
+    Then a stop lets it finish: cut off, it would leave a half-written folder
+    (``damaged``) instead of either none or a complete one.
+    """
+    try:
+        with _descriptors() as opened:
+            base = open_base(ctx.data_base, create=False)
+            if base is None:
+                return False
+            opened.append(base)
+            app = open_child_dir(base, APP_DIR, create=False)
+            if app is None:
+                return False
+            opened.append(app)
+            cipher = open_child_dir(app, VAULT_DIR, create=False)
+            if cipher is None:
+                return False
+            opened.append(cipher)
+            return bool(os.listdir(cipher))
+    except (HelperError, OSError):
+        return False
+
+
+# What gocryptfs -init writes before the folder is complete: the config goes
+# to this name first and is then renamed to gocryptfs.conf.
+INIT_TEMP_NAMES = frozenset({CONF_FILE + ".tmp"})
+
+
+def _forget_init_leftovers(ctx: Context) -> None:
+    """After a stopped -init (task 011d, audit N2): remove gocryptfs's temp files; best effort.
+
+    Only when the folder holds nothing but INIT_TEMP_NAMES, each a regular
+    file of ours, and no gocryptfs.conf: a stop that cut off the first write
+    leaves an empty folder (``absent``) instead of a ``damaged`` one. The
+    folder is opened without following links and names are removed below it.
+    """
+    try:
+        with _descriptors() as opened:
+            base = open_base(ctx.data_base, create=False)
+            if base is None:
+                return
+            opened.append(base)
+            app = open_child_dir(base, APP_DIR, create=False)
+            if app is None:
+                return
+            opened.append(app)
+            cipher = open_child_dir(app, VAULT_DIR, create=False)
+            if cipher is None:
+                return
+            opened.append(cipher)
+            names = os.listdir(cipher)
+            if not names or not set(names) <= INIT_TEMP_NAMES:
+                return
+            for name in names:
+                info = os.stat(name, dir_fd=cipher, follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                    return
+            for name in names:
+                os.unlink(name, dir_fd=cipher)
+    except (HelperError, OSError):
+        pass
+
+
 def _forget_cipher_dir(ctx: Context) -> None:
     """Remove the cipher dir again after a failed -init, only if still empty."""
     with _descriptors() as opened:
@@ -1369,7 +1650,16 @@ def create(environ: Optional[Mapping[str, str]] = None) -> dict[str, object]:
         # A wallet slot left from an older folder could never open the new one.
         _remove_keys_dir(ctx)
         created = _make_cipher_dir(ctx)
-        code = _run(init_argv(ctx.tools["gocryptfs"], ctx.tools["kdialog"], ctx.cipher))
+        try:
+            code = _run(init_argv(ctx.tools["gocryptfs"], ctx.tools["kdialog"], ctx.cipher), mode=ctx.mode,
+                        settling=lambda: _cipher_has_files(ctx))
+        except termination.Stopped:
+            # Task 011c: stopped before -init finished: the new folder goes (only while empty),
+            # after the temp file of a first write that was cut off (task 011d).
+            _forget_init_leftovers(ctx)
+            if created:
+                _forget_cipher_dir(ctx)
+            raise
         if code != 0:
             if created:
                 _forget_cipher_dir(ctx)
@@ -1382,7 +1672,10 @@ def unlock(environ: Optional[Mapping[str, str]] = None, method: str = "passphras
     if method not in METHODS:
         raise ValueError("Unsupported unlock method.")
     ctx = context(environ)
+    if method == "wallet" and ctx.mode == frontend.APP:
+        return _keyring_unlock(ctx, environ)
     if method == "wallet":
+        _no_app_wallet(ctx)
         _require_tools(ctx, "gocryptfs", "fusermount3")
         _wallet_tools(ctx, keygen=False)
     else:
@@ -1459,20 +1752,36 @@ def _read_marker(app: int) -> Optional[int]:
 
 def _first_dialog_status(app: int, child: subprocess.Popen) -> Optional[int]:
     """Wait for the old-passphrase dialog to exit; None when gocryptfs exited first."""
-    while child.poll() is None:
+    while not termination.exited(child):
         status = _read_marker(app)
         if status is not None:
             return status
-        time.sleep(_POLL_INTERVAL)
+        termination.sleep(_POLL_INTERVAL)
     return None
 
 
 def _exited_within(child: subprocess.Popen, seconds: float) -> bool:
+    return termination.wait(child, seconds) is not None
+
+
+def _passwd_exit(child: subprocess.Popen, dialog: Optional[subprocess.Popen]) -> int:
+    """gocryptfs -passwd's exit code (task 011c).
+
+    A stop signal ends the wait while a dialog may still be open. Once the
+    new-passphrase dialog returned 0, gocryptfs has both passphrases and is
+    re-keying: it gets FINISH_TIMEOUT to finish, so a change that went through
+    is not reported as interrupted (or cut off halfway).
+    """
     try:
-        child.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
-        return False
-    return True
+        code = termination.wait(child)
+    except termination.Stopped:
+        if dialog is None or not termination.exited(dialog) or dialog.wait() != 0:
+            raise
+        code = termination.wait(child, FINISH_TIMEOUT, interruptible=False)
+        if code is None:
+            raise
+    assert code is not None  # No timeout: wait() returned only once gocryptfs exited.
+    return code
 
 
 def _passwd(ctx: Context, app: int) -> int:
@@ -1486,36 +1795,38 @@ def _passwd(ctx: Context, app: int) -> int:
        kdialog --newpassword starts with stdout = the pipe's write end.
     3. This process closes its copy of the write end, so a cancelled second
        dialog gives gocryptfs EOF (exit 9). It never reads the pipe.
+
+    A stop signal (task 011c) ends either wait; the dialog's and gocryptfs's
+    process groups (with the relay and its dialog) are stopped on the way out.
     """
     python = sys.executable
     if not python or not os.path.isabs(python) or not os.path.isfile(RELAY):
         raise HelperError("missing-tool")
     marker = os.path.join(ctx.runtime, APP_DIR, PASSWD_MARKER)
     argv = passwd_argv(ctx.tools["gocryptfs"], python, marker, ctx.tools["kdialog"], ctx.cipher)
-    _check_argv(argv)
+    _check_argv(argv, mode=ctx.mode)
     _clear_marker(app)
     reader, writer = os.pipe()
     child: Optional[subprocess.Popen] = None
     dialog: Optional[subprocess.Popen] = None
     try:
-        child = _spawn(argv, stdin=reader, env=relay_environment())
+        child = _spawn(argv, stdin=reader, env=relay_environment(), mode=ctx.mode)
         os.close(reader)
         reader = -1
         status = _first_dialog_status(app, child)
         if status == 0 and not _exited_within(child, PASSWD_GRACE):
-            dialog = _spawn(new_passphrase_argv(ctx.tools["kdialog"]), stdout=writer)
+            dialog = _spawn(new_passphrase_argv(ctx.tools["kdialog"]), stdout=writer, mode=ctx.mode)
         os.close(writer)
         writer = -1
-        code = child.wait()
+        code = _passwd_exit(child, dialog)
     finally:
         _close(reader)
         _close(writer)
         if dialog is not None:
             # gocryptfs is done (or failed early): a dialog still open is useless.
             _stop(dialog)
-        if child is not None and child.poll() is None:
-            child.kill()
-            child.wait()
+        if child is not None:
+            termination.stop(child)
         _clear_marker(app)
     return code
 
@@ -1535,7 +1846,7 @@ def change_passphrase(environ: Optional[Mapping[str, str]] = None) -> dict[str, 
     return {"ok": True}
 
 
-def _holds_wallet_slot(keys: int) -> bool:
+def _holds_wallet_slot(keys: int, names: SlotNames = WALLET_SLOT) -> bool:
     """``keys`` (an opened vault-keys) holds a wallet slot file of ours: wallet.conf,
     or the wallet.conf.old / wallet.conf.new an interrupted set-up leaves.
 
@@ -1544,7 +1855,7 @@ def _holds_wallet_slot(keys: int) -> bool:
     destroy/purge then leave the wallet alone. Symlinks and files of other
     users do not count.
     """
-    for name in (walletkey.SLOT_FILE, walletkey.SLOT_OLD, walletkey.SLOT_NEW):
+    for name in (names.file, names.old, names.new):
         try:
             info = os.stat(name, dir_fd=keys, follow_symlinks=False)
         except OSError:
@@ -1554,8 +1865,8 @@ def _holds_wallet_slot(keys: int) -> bool:
     return False
 
 
-def _app_holds_wallet_slot(data_app: int) -> bool:
-    """For destroy: vault-keys below ``data_app`` holds a slot (anything odd: no)."""
+def _app_holds_wallet_slot(data_app: int, names: SlotNames = WALLET_SLOT) -> bool:
+    """For destroy: vault-keys below ``data_app`` holds a slot of ``names`` (anything odd: no)."""
     try:
         keys = open_child_dir(data_app, KEYS_DIR, create=False)
     except HelperError:
@@ -1563,7 +1874,7 @@ def _app_holds_wallet_slot(data_app: int) -> bool:
     if keys is None:
         return False
     try:
-        return _holds_wallet_slot(keys)
+        return _holds_wallet_slot(keys, names)
     finally:
         _close(keys)
 
@@ -1583,25 +1894,31 @@ def destroy(environ: Optional[Mapping[str, str]] = None) -> dict[str, object]:
     The wallet entry is removed only when this data folder had a wallet slot
     (checked before anything is deleted). The files go first; wallet-failed
     afterwards means only the wallet entry may remain (remove-key removes it).
+    In app mode the entry is the Plasma widget's and stays, as with purge
+    (task 011b): no wallet tool runs. Instead (task 014), when this folder had
+    a Secret Service slot, the app's keyring items are overwritten and cleared.
     """
     ctx = context(environ)
     _require_safe_rmtree()
     with vault_lock(ctx) as app:
         if settle(ctx, app) == "unlocked":
             raise HelperError("not-locked")
-        had_slot = False
+        had_slot = had_keyring_slot = False
         with _descriptors() as opened:
             base = open_base(ctx.data_base, create=False)
             data_app = None if base is None else open_child_dir(base, APP_DIR, create=False)
             opened.extend(fd for fd in (base, data_app) if fd is not None)
             if data_app is not None:
                 had_slot = _app_holds_wallet_slot(data_app)
+                had_keyring_slot = _app_holds_wallet_slot(data_app, KEYRING_SLOT)
                 remove_entry(data_app, VAULT_DIR)
                 remove_entry(data_app, KEYS_DIR)
         # Not mounted (checked above), so this is the bare tmpfs mountpoint.
         remove_entry(app, VAULT_DIR)
-        if had_slot:
+        if had_slot and ctx.mode == frontend.PLASMA:
             walletkey.forget(ctx.wallet_tools)
+        if had_keyring_slot and ctx.mode == frontend.APP:
+            secretkey.forget(ctx.keyring_tools)
     return {"ok": True}
 
 
@@ -1660,6 +1977,8 @@ def _vault_mounted(cipher_paths: set[str], mountpoints: set[str]) -> bool:
 
 
 def _purge_tree(environ: Optional[Mapping[str, str]], runtimes: list[str]) -> list[str]:
+    # Task 011: asked before anything is deleted (a bad value deletes nothing).
+    app_mode = frontend.mode(environ) == frontend.APP
     base_path = data_base(environ)
     cipher_paths = {
         os.path.join(base, APP_DIR, VAULT_DIR) for base in (base_path, os.path.realpath(base_path))
@@ -1696,6 +2015,10 @@ def _purge_tree(environ: Optional[Mapping[str, str]], runtimes: list[str]) -> li
     # had a wallet slot owns the entry: without one the wallet is not touched.
     if not had_slot:
         return present
+    if app_mode:
+        # Task 011: no wallet tool runs in app mode; the entry is the Plasma
+        # widget's and stays (as with destroy), so the reply has no wallet-entry.
+        return present
     tools, _missing = walletkey.find_tools()
     if walletkey.forget(tools):
         present.append(PURGE_WALLET_ENTRY)
@@ -1708,8 +2031,8 @@ def purge(environ: Optional[Mapping[str, str]] = None) -> dict[str, object]:
     Refuses while anything is mounted at the vault mountpoint or from the
     cipher dir. Runs no tool except, when this folder had a wallet slot,
     kwallet-query and qdbus6 are there and the wallet holds our entry, the ones
-    that overwrite and delete it. The
-    reply names only the deleted categories.
+    that overwrite and delete it; in app mode (task 011) not even those: the
+    wallet entry is left alone. The reply names only the deleted categories.
     """
     try:
         _require_safe_rmtree()
@@ -1726,6 +2049,227 @@ def purge(environ: Optional[Mapping[str, str]] = None) -> dict[str, object]:
         return {"ok": False, "error": error.code}
     except OSError:
         return {"ok": False, "error": "os-error"}
+
+
+# --- Secret Service (app mode, task 014) ------------------------------------------------------------
+#
+# The same slot steps as the KDE Wallet ones above, with secretkey.py's tools
+# and KEYRING_SLOT's files. Only the entry points' app-mode branches come here;
+# nothing below runs in Plasma mode. The key only ever moves between children
+# through pipes (secretkey.py); this module never sees it.
+
+KEYRING = "secret-service"
+
+
+def _keyring_status(ctx: Context, environ: Optional[Mapping[str, str]], slot: bool,
+                    reply: dict[str, object]) -> None:
+    """The app-mode status fields: ``wallet`` (the Secret Service method), ``keyring``,
+    ``keyringStorage`` and ``missing`` (secret-tool, then openssl; never busctl).
+
+    Outside the vault lock: the busctl query may take up to its timeout.
+    """
+    if ctx.keyring_missing:
+        reply["wallet"] = "unavailable"
+    elif secretkey.collection_locked(ctx.keyring_tools[secretkey.BUSCTL]) is None:
+        # No Secret Service, or no default collection (R0 S4: Locked fails).
+        reply["wallet"] = "unavailable"
+    else:
+        reply["wallet"] = "set-up" if slot else "off"
+    reply["keyring"] = KEYRING
+    reply["keyringStorage"] = secretkey.keyring_storage(environ)
+    missing = [name for name in (*secretkey.REPORTED, secretkey.KEYGEN_TOOL) if name not in ctx.keyring_tools]
+    if missing:
+        reply["missing"] = missing
+
+
+def _keyring_tools(ctx: Context, *, keygen: bool) -> None:
+    if ctx.keyring_missing or (keygen and secretkey.KEYGEN_TOOL not in ctx.keyring_tools):
+        raise HelperError("missing-tool")
+
+
+def _keyring_preflight(ctx: Context) -> bool:
+    """The default collection's ``Locked``; wallet-disabled when nothing answers
+    (no Secret Service or no default collection). Never prompts."""
+    locked = secretkey.collection_locked(ctx.keyring_tools[secretkey.BUSCTL])
+    if locked is None:
+        raise HelperError("wallet-disabled")
+    return locked
+
+
+def _drop_staged_item(ctx: Context) -> None:
+    """Overwrite and clear the staging item when it is there (best effort)."""
+    try:
+        if secretkey.item_exists(ctx.keyring_tools[secretkey.BUSCTL], secretkey.ITEM_NEW) is True:
+            secretkey.clear_item(ctx.keyring_tools, secretkey.ITEM_NEW)
+    except HelperError:
+        pass
+
+
+def _commit_keyring_slot(ctx: Context, keys: int) -> None:
+    """``_commit_slot`` for the Secret Service: swap the keyed copy and the staged key in;
+    on failure put the old ones back.
+
+    1. secret-service.conf (if any) becomes .old, .new becomes secret-service.conf.
+    2. The staged key is copied to the real item (lookup into a pipe, then a
+       store from it; never read here). That store is let finish after a stop
+       signal (task 011d), so the slot and the item never disagree.
+    3. Only then .old goes. If step 2 fails or is stopped first, the new slot
+       goes back to .new and .old back to secret-service.conf, so the old slot
+       and item keep working.
+    """
+    names = KEYRING_SLOT
+    _seal_new_slot(keys, names.new)
+    had_old = _slot_exists(keys, names.file)
+    try:
+        if had_old:
+            _rename(keys, names.file, names.old)
+        _rename(keys, names.new, names.file)
+        os.fsync(keys)
+    except OSError:
+        raise HelperError("wallet-write-failed") from None
+    try:
+        secretkey.copy_item(ctx.keyring_tools, secretkey.ITEM_NEW, secretkey.ITEM, settling=True)
+    except (HelperError, termination.Stopped):
+        # Roll back: the old slot and item keep working.
+        try:
+            _rename(keys, names.file, names.new)
+            if had_old:
+                _rename(keys, names.old, names.file)
+            os.fsync(keys)
+        except OSError:
+            pass
+        raise
+    _unlink(keys, names.old)
+    try:
+        os.fsync(keys)
+    except OSError:
+        pass
+
+
+def _keyring_add_key(ctx: Context, environ: Optional[Mapping[str, str]]) -> dict[str, object]:
+    """add-key in app mode: the steps of ``add_key`` with the Secret Service.
+
+    1. Copy gocryptfs.conf to vault-keys/secret-service.conf.new.
+    2. ``openssl rand -hex 32`` -> a pipe; only once openssl exited 0, its 64
+       hex digits (no LF) -> ``secret-tool store ... item encrypted-chat-folder.new``.
+    3. ``secret-tool lookup ... .new`` into a pipe; only after it exited 0 with a
+       key does that pipe become the stdin of ``gocryptfs -passwd -config
+       secret-service.conf.new``, whose extpass is the current-passphrase prompt.
+    4. Every exit status 0: _commit_keyring_slot swaps the slot and the item in.
+    5. The staging item is overwritten and cleared, on success and failure.
+
+    The plain-keyring confirm is the UI's (user decision Q2): no flag here.
+    """
+    _require_tools(ctx, "gocryptfs", "kdialog")
+    _keyring_tools(ctx, keygen=True)
+    _refuse_legacy_data(environ)
+    names = KEYRING_SLOT
+    with vault_lock(ctx, wait=True) as app:
+        state = settle(ctx, app)
+        if state in ("absent", "damaged"):
+            raise HelperError(state)
+        _keyring_preflight(ctx)
+        with _keys_dir(ctx, create=True) as keys:
+            if keys is None:
+                raise HelperError("os-error")
+            _clear_new_slot(keys, names.new)
+            if _slot_exists(keys, names.file):
+                # Left by an interrupted swap: secret-service.conf is the newer one.
+                _unlink(keys, names.old)
+            try:
+                _copy_conf(ctx, keys, names.new)
+            except (HelperError, OSError):
+                _clear_new_slot(keys, names.new)
+                raise
+            try:
+                secretkey.store_new_key(ctx.keyring_tools, secretkey.ITEM_NEW)
+                reader = secretkey.lookup_into_pipe(ctx.keyring_tools[secretkey.TOOL], secretkey.ITEM_NEW)
+                try:
+                    argv = wallet_passwd_argv(ctx.tools["gocryptfs"], ctx.tools["kdialog"], ctx.keyring_new_slot,
+                                              ctx.cipher)
+                    code = _run(argv, stdin=reader, config=ctx.keyring_new_slot, mode=ctx.mode)
+                finally:
+                    _close(reader)
+                if code != 0:
+                    raise HelperError(exit_error("wallet-passwd", code))
+                _commit_keyring_slot(ctx, keys)
+            except (HelperError, OSError, termination.Stopped) as failure:
+                _clear_new_slot(keys, names.new)
+                # A keyring that did not answer a lookup is not asked again (it may
+                # prompt); a leftover staging item is cleared by the next set-up or
+                # removal. After a stop signal it is cleared too, without the overwrite.
+                if not (isinstance(failure, HelperError) and failure.code == "wallet-failed"):
+                    _drop_staged_item(ctx)
+                raise
+            _drop_staged_item(ctx)
+    return {"ok": True}
+
+
+def _keyring_remove_key(ctx: Context) -> dict[str, object]:
+    """remove-key in app mode: the Secret Service slot files go first, then both items
+    are overwritten and cleared. The Plasma widget's wallet.conf is never touched."""
+    with vault_lock(ctx, wait=True):
+        with _keys_dir(ctx, create=False) as keys:
+            if keys is not None:
+                _remove_slot(keys, KEYRING_SLOT)
+        _keyring_tools(ctx, keygen=False)
+        _keyring_preflight(ctx)
+        secretkey.remove_items(ctx.keyring_tools)
+    return {"ok": True}
+
+
+def _unlock_with_keyring(ctx: Context, app: int, environ: Optional[Mapping[str, str]], *,
+                         automatic: bool) -> None:
+    """Pre-flight (non-secret busctl answers only), then mount with the Secret Service slot.
+
+    ``automatic`` (app start): while the default collection is locked, nothing
+    more runs and the reply is wallet-closed, so there is never a prompt at
+    app start. Except for a plain keyring (R0 S5, R0b): a lookup unlocks it
+    silently, with no prompt, and gnome-keyring starts locked after every
+    restart (R0 S4), so the silent unlock at start (user decision Q5) goes on.
+    That shortcut also needs our item to sit in the default collection only
+    (any other collection may be encrypted or another provider's), and its
+    lookup is bounded by AUTO_LOOKUP_TIMEOUT (a timeout is wallet-closed).
+    """
+    locked = _keyring_preflight(ctx)
+    with _keys_dir(ctx, create=False) as keys:
+        if keys is None or not _slot_ready(keys, KEYRING_SLOT.file):
+            raise HelperError("not-set-up")
+    shortcut = automatic and locked is not False
+    name = None
+    if shortcut:
+        name, storage = secretkey.keyring_default(environ)
+        if storage != "plain":
+            raise HelperError("wallet-closed")
+    paths = secretkey.item_paths(ctx.keyring_tools[secretkey.BUSCTL])
+    if paths is None:
+        raise HelperError("wallet-failed")
+    if not paths:
+        raise HelperError("not-set-up")
+    if shortcut:
+        prefix = secretkey.collection_path(name or "") + "/"
+        if not all(path.startswith(prefix) for path in paths):
+            raise HelperError("wallet-closed")
+    _mount(ctx, app, keyring=True, automatic=automatic)
+
+
+def _keyring_unlock(ctx: Context, environ: Optional[Mapping[str, str]], *, automatic: bool = False) -> dict[str, object]:
+    """``unlock --method wallet`` (and auto-unlock) in app mode."""
+    _require_tools(ctx, "gocryptfs", "fusermount3")
+    _keyring_tools(ctx, keygen=False)
+    _refuse_legacy_data(environ)
+    # A manual unlock waits for another one's prompt; auto-unlock never waits long.
+    with vault_lock(ctx, wait=not automatic) as app:
+        state = settle(ctx, app)
+        if state in ("absent", "damaged"):
+            raise HelperError(state)
+        if state == "locked":
+            _unlock_with_keyring(ctx, app, environ, automatic=automatic)
+    return {"ok": True}
+
+
+def _keyring_auto_unlock(ctx: Context, environ: Optional[Mapping[str, str]]) -> dict[str, object]:
+    return _keyring_unlock(ctx, environ, automatic=True)
 
 
 _HANDLERS: dict[str, Callable[[Optional[Mapping[str, str]]], dict[str, object]]] = {
