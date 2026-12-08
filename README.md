@@ -646,7 +646,8 @@ sign-ins and Omarchy extras stay as they are.
    deletes its keyring key). To delete the app's usage history as well, run
    `HEARTHWIRE_FRONTEND=app python3 -P -m hearthwire --usage-history clear
    --applet 2147483648` before the next step.
-3. **Remove the packages:**
+3. **Quit the app first** (tray menu **Quit**, or `pkill -x hearthwire-hyprland`),
+   then remove the packages:
 
    ```bash
    sudo pacman -R hearthwire-hyprland hearthwire-helper
