@@ -2202,7 +2202,7 @@ begin with `HEARTHWIRE_`, so no program the helper starts ever sees them.
 | `name` | `<display name> (Hearthwire)` |
 | `updatedAt` | write time, `YYYY-MM-DDTHH:MM:SSZ` (UTC) |
 | `ready` | true only for status `ok` |
-| `tierLabel` | the plan as a fixed tier: `Free`, `Go`, `Plus`, `Pro`, `Individual`, `Max`, `Ultra`, `Team`, `Business`, `Enterprise`, `Edu` or `SuperGrok` (case, spaces and a `5x`/`20x` suffix ignored); any other plan name is `Other`, no plan is `""` |
+| `tierLabel` | the plan as a fixed tier: `Free`, `Go`, `Plus`, `Pro`, `Individual`, `Max`, `Ultra`, `Team`, `Business`, `Enterprise`, `Edu` or `SuperGrok` (case and spaces ignored, `_` counts as a space, and a trailing 1-3 digit `Nx` suffix such as `5x` or `20x` is dropped; the aliases `hobby` is `Free`, `prolite`, `pro+` and `Individual Pro` are `Pro`, `Teams` is `Team` and `SuperGrok Heavy` is `SuperGrok`); any other plan name is `Other`, no plan is `""` |
 | `limits` | at most 16 entries, each exactly `{"label":S,"percent":F,"resetsAt":S}`. `percent` is the used fraction 0.0 to 1.0 (`used_percent / 100`, clamped, 4 decimals); `label` is the window caption, or `Limit`; `resetsAt` is `YYYY-MM-DDTHH:MM:SSZ` (UTC) or `""`. |
 | `limitsStale` | `false` |
 | `limitsFetchedAt` | the reading's `last_updated` as integer epoch milliseconds, `0` when unknown |
