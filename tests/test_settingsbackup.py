@@ -1591,6 +1591,17 @@ def test_export_refuses_a_symlinked_rc_file_and_writes_nothing(config, tmp_path)
     assert not config.exists()
 
 
+def test_the_confirmed_http_sites_never_reach_a_backup_or_come_back_from_one(config):
+    # Task 017 H2c: the list moved to the helper's private store; the old rc key stays out both ways.
+    write_rc({"usageMode": "used"}, raw_lines=["chatHttpWarnedSites=http://secret-site.lan:80"])
+    assert run("export")["ok"] is True
+    text = (config / "settings-backup.json").read_text(encoding="utf-8")
+    assert "chatHttpWarnedSites" not in text and "secret-site" not in text
+    kept, dropped = backup.validate_settings(dict(GOOD, chatHttpWarnedSites=["http://secret-site.lan:80"]))
+    assert (kept, dropped) == (GOOD_KEPT, 1)
+    assert "chatHttpWarnedSites" not in run("import")["settings"]
+
+
 def test_export_never_changes_the_rc_file(config):
     path = write_rc(GOOD)
     before = (path.read_bytes(), os.stat(path).st_mtime_ns, os.stat(path).st_ino, stat.S_IMODE(os.stat(path).st_mode))
@@ -2587,8 +2598,10 @@ def test_the_module_imports_only_the_standard_library_and_no_network():
         elif isinstance(node, ast.ImportFrom) and not node.level:
             imported.add((node.module or "").split(".")[0])
         elif isinstance(node, ast.ImportFrom):
-            # legacy: only legacy-data; appletconfig: the applied settings; jsondepth: the depth limit.
-            assert node.module in ("appletconfig", "catalog", "jsondepth", "webdata", "legacy"), node.module
+            # legacy: only legacy-data; appletconfig: the applied settings; jsondepth: the depth limit;
+            # appconfig and frontend (task 011): the app's settings file in app mode.
+            assert node.module in ("appletconfig", "appconfig", "catalog", "frontend", "jsondepth", "webdata",
+                                   "legacy"), node.module
     assert imported <= {"__future__", "collections", "datetime", "errno", "json", "math", "os", "pathlib", "re",
                         "stat", "time", "typing", "bisect", "hashlib", "hmac", "secrets", "fcntl"}, imported
     for banned in ("socket", "http", "urllib", "ssl", "subprocess"):

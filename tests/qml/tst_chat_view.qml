@@ -2,6 +2,7 @@ import QtQuick
 import QtTest
 import org.kde.kirigami as Kirigami
 import "../../plasmoid/contents/ui"
+import "../../plasmoid/contents/ui/Host.js" as Host
 
 // ChatView with a stub web view: when the web view starts and with which
 // profile it is built. Qt WebEngine is never loaded here.
@@ -432,6 +433,19 @@ TestCase {
         compare(card.message.indexOf("/"), -1)
     }
 
+    function test_badFrontendCard() {
+        var view = make({
+            current: true,
+            storageMode: "encrypted",
+            card: {view: "unlock", message: "bad-frontend"}
+        })
+        var card = findChild(view, "storageCard")
+        verify(card.visible)
+        compare(card.message, "The helper refused this request. "
+                + "Install hearthwire-helper and hearthwire-hyprland of the same version.")
+        compare(view.storageText("bad-frontend"), card.message)
+    }
+
     // The install card names the distro family's packages and command, or
     // only the tools with generic wording when the family isn't known.
     function test_installCardPerDistro_data() {
@@ -569,6 +583,7 @@ TestCase {
         var open = findChild(view, "externalOpen")
         var cancel = findChild(view, "externalCancel")
         verify(!prompt.visible)
+        prompt.armDelay = 80
         // ChatSites never yields such a host; the label must still show it literally.
         var host = "<b>example.net</b>"
         view.web.externalUrl = "https://example.net/"
@@ -583,6 +598,7 @@ TestCase {
         verify(!prompt.visible)
         view.web.externalUrl = "https://example.net/"
         view.web.externalHost = "example.net"
+        tryVerify(function () { return open.enabled })
         open.clicked()
         compare(view.web.opened, 1)
         verify(!prompt.visible)
@@ -590,6 +606,58 @@ TestCase {
         view.web.externalUrl = "https://example.net/"
         view.web.externalHost = ""
         verify(!prompt.visible)
+    }
+
+    // Open stays off for a moment each time the prompt shows or changes (L1).
+    function test_externalOpenIsDisabledForAMomentEachTime() {
+        var view = make({current: true, siteId: "claude", siteIds: ["claude"]})
+        tryVerify(function () { return view.web !== null })
+        var prompt = findChild(view, "externalPrompt")
+        var open = findChild(view, "externalOpen")
+        var cancel = findChild(view, "externalCancel")
+        compare(prompt.armDelay, 700)
+        prompt.armDelay = 150
+        verify(!open.enabled)
+        view.web.externalUrl = "https://example.net/"
+        view.web.externalHost = "example.net"
+        verify(prompt.visible)
+        verify(!open.enabled)
+        verify(cancel.enabled)
+        wait(60)
+        verify(!open.enabled)
+        tryVerify(function () { return open.enabled }, 2000)
+        // Hiding and showing it again arms it again.
+        view.web.externalUrl = ""
+        verify(!prompt.visible)
+        view.web.externalUrl = "https://example.net/"
+        verify(!open.enabled)
+        tryVerify(function () { return open.enabled }, 2000)
+        // A different address in the visible prompt does too.
+        view.web.externalUrl = "http://example.net/"
+        verify(!open.enabled)
+        tryVerify(function () { return open.enabled }, 2000)
+    }
+
+    function test_insecurePromptSaysSoAndForwardsTheAcknowledgement() {
+        var view = make({current: true, siteId: "claude", siteIds: ["claude"]})
+        tryVerify(function () { return view.web !== null })
+        var label = findChild(view, "externalText")
+        var open = findChild(view, "externalOpen")
+        findChild(view, "externalPrompt").armDelay = 60
+        view.web.externalUrl = "http://example.net/"
+        view.web.externalHost = "example.net"
+        compare(label.text, "Open example.net in your browser?")
+        view.web.externalInsecure = true
+        compare(label.text, "This page uses http, which is not secure. Anyone on the network can read or change it. Open example.net in your browser anyway?")
+        compare(label.textFormat, Text.PlainText)
+        tryVerify(function () { return open.enabled })
+        // Both lists reach the web view and the acknowledgement comes back.
+        var got = []
+        view.httpSiteAcknowledged.connect(function (origin) { got.push(origin) })
+        view.httpWarnedSites = ["http://a.example:80"]
+        compare(view.web.httpWarnedSites, ["http://a.example:80"])
+        view.web.httpSiteAcknowledged("http://example.net:80")
+        compare(got, ["http://example.net:80"])
     }
 
     // --- off-site notice (L2) ------------------------------------------------
@@ -700,7 +768,7 @@ TestCase {
         compare(unlock.text, "Unlock…")
         verify(!passphrase.visible)
         view.unlockMethod = "wallet"
-        compare(unlock.text, "Unlock with KDE Wallet")
+        compare(unlock.text, Host.isApp ? "Unlock with keyring" : "Unlock with KDE Wallet")
         verify(passphrase.visible)
         verify(!setup.visible)
         unlock.clicked()
@@ -715,14 +783,16 @@ TestCase {
         setup.clicked()
         compare(testCase.requests[testCase.requests.length - 1], "wallet-setup")
         compare(findChild(view, "storageCard").message,
-                "The key in KDE Wallet no longer opens the encrypted folder. Set it up again, or use your passphrase.")
+                Host.isApp ? "The key in the keyring no longer opens the encrypted folder. Set it up again, or use your passphrase."
+                           : "The key in KDE Wallet no longer opens the encrypted folder. Set it up again, or use your passphrase.")
         view.card = {view: "unlock", message: "not-set-up"}
         verify(setup.visible)
         view.card = {view: "unlock", message: "wallet-failed"}
         verify(!setup.visible)
         view.card = {view: "busy", message: "unlock-wallet"}
         compare(findChild(view, "storageCard").message,
-                "Unlocking with KDE Wallet… If KDE Wallet asks for its password, answer its window.")
+                Host.isApp ? "Unlocking with the keyring… If it asks for its password, answer its window."
+                           : "Unlocking with KDE Wallet… If KDE Wallet asks for its password, answer its window.")
     }
 
     // M1: a key set up but not applied is said on the card.

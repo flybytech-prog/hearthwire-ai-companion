@@ -303,6 +303,130 @@ function isHttpsUrl(value) {
     return parsed !== null && parsed.scheme === "https" && parsed.host !== ""
 }
 
+function isHttpUrl(value) {
+    var parsed = parseUrl(value)
+    return parsed !== null && parsed.scheme === "http" && parsed.host !== ""
+}
+
+// An address the user may send to the system browser: https, or http after
+// the insecure warning (ChatWebView). Every other scheme is refused.
+function isWebUrl(value) {
+    return isHttpsUrl(value) || isHttpUrl(value)
+}
+
+// At most this many acknowledged http sites are kept (chatHttpWarnedSites).
+var MAX_WARNED_SITES = 200
+
+// The origin "http://host:port" (port always given, 80 when absent) of a
+// valid http address; "" for anything else.
+function httpWarnOrigin(value) {
+    if (!isHttpUrl(value))
+        return ""
+    var parsed = parseUrl(value)
+    return "http://" + parsed.host + ":" + (parsed.port !== "" ? parsed.port : "80")
+}
+
+// The stored list read safely: only canonical http origins, no repeats, the
+// newest MAX_WARNED_SITES.
+function cleanWarnedSites(list) {
+    var result = []
+    if (list === undefined || list === null || typeof list.length !== "number")
+        return result
+    for (var index = 0; index < list.length; index++) {
+        var item = list[index]
+        if (typeof item !== "string" || item.length > 300)
+            continue
+        if (httpWarnOrigin(item) !== item || result.indexOf(item) >= 0)
+            continue
+        result.push(item)
+    }
+    return result.slice(-MAX_WARNED_SITES)
+}
+
+// Whether the user already confirmed the insecure warning for url's site.
+function isWarnedSite(list, url) {
+    var origin = httpWarnOrigin(url)
+    return origin !== "" && cleanWarnedSites(list).indexOf(origin) >= 0
+}
+
+// The list with url's site added (unchanged when url isn't http).
+function addWarnedSite(list, url) {
+    var result = cleanWarnedSites(list)
+    var origin = httpWarnOrigin(url)
+    if (origin !== "" && result.indexOf(origin) < 0)
+        result.push(origin)
+    return result.slice(-MAX_WARNED_SITES)
+}
+
+// --- The helper's private list of confirmed http sites (Plasma widget) ---
+// The widget keeps the list in the helper's 0600 store, not in Plasma's
+// config file (docs/provider-contracts.md, "Confirmed http sites helper").
+
+var WARNED_OPERATIONS = ["list", "add", "import"]
+// The error codes the helper may answer with; any other word is "bad-reply".
+var WARNED_ERRORS = ["bad-origin", "symlink", "not-directory", "not-owned", "busy", "legacy-data",
+                     "applet-not-found", "settings-unreadable", "os-error", "bad-frontend"]
+var WARNED_BAD_REPLY = "bad-reply"
+var WARNED_ORIGIN = /^http:\/\/(\[::1\]|[a-z0-9.-]+):[1-9][0-9]{0,4}$/
+var WARNED_MAX_APPLET = 2147483648
+
+function isWarnedWhole(value) {
+    return typeof value === "number" && isFinite(value) && Math.floor(value) === value && value >= 0
+}
+
+// The helper command, or "" for anything odd. add carries one origin,
+// single-quoted ("[::1]" holds glob characters); import carries the widget's
+// id (the helper reads the old list from Plasma's file itself, so the list
+// never goes on a command line).
+function warnedCommand(op, run, applet, origin) {
+    if (WARNED_OPERATIONS.indexOf(op) < 0 || !isWarnedWhole(run))
+        return ""
+    var command = "env HEARTHWIRE_RUN=" + run + " python3 -P -m hearthwire --chat-http-warned " + op
+    if (op === "list")
+        return command
+    if (op === "import")
+        return isWarnedWhole(applet) && applet >= 1 && applet <= WARNED_MAX_APPLET
+            ? command + " --applet " + applet : ""
+    if (typeof origin !== "string" || origin.length > 300 || !WARNED_ORIGIN.test(origin)
+            || httpWarnOrigin(origin) !== origin)
+        return ""
+    return command + " --origin '" + origin + "'"
+}
+
+// A helper reply: {ok: true, origins} (checked, canonical, at most
+// MAX_WARNED_SITES) or {ok: false, error}. Nothing else is kept.
+function parseWarnedReply(exitCode, stdout) {
+    var bad = { ok: false, error: WARNED_BAD_REPLY }
+    if (exitCode !== 0 || typeof stdout !== "string" || stdout === "" || stdout.length > 100000)
+        return bad
+    var reply = null
+    try {
+        reply = JSON.parse(stdout)
+    } catch (error) {
+        return bad
+    }
+    if (reply === null || typeof reply !== "object" || Array.isArray(reply))
+        return bad
+    var keys = Object.keys(reply)
+    if (reply.ok === false) {
+        if (keys.length === 2 && typeof reply.error === "string" && WARNED_ERRORS.indexOf(reply.error) >= 0)
+            return { ok: false, error: reply.error }
+        return bad
+    }
+    if (reply.ok !== true || keys.length !== 2 || !Array.isArray(reply.origins)
+            || reply.origins.length > MAX_WARNED_SITES)
+        return bad
+    var origins = []
+    for (var index = 0; index < reply.origins.length; index++) {
+        var origin = reply.origins[index]
+        if (typeof origin !== "string" || origin.length > 300 || httpWarnOrigin(origin) !== origin
+                || origins.indexOf(origin) >= 0)
+            return bad
+        origins.push(origin)
+    }
+    return { ok: true, origins: origins }
+}
+
 // "host:port" of a parsed http URL, port 80 when absent.
 function httpOrigin(parsed) {
     return normalizeHost(parsed.host) + ":" + (parsed.port !== "" ? parsed.port : "80")
@@ -447,6 +571,13 @@ function isPageUrl(site, url) {
 // "allow" | "external" | "block" for a WebEngine navigation request.
 // request.customUrls is optional; without it the built-in addresses apply.
 // request.userSites: the added sites (see the top of this file).
+// A link-type navigation off the site (LinkClickedNavigation, which page
+// script can also make; ChatWebView asks only after the user's own input)
+// goes to the browser prompt, for http too (013 F-A; ChatWebView adds the
+// insecure wording); other http stays blocked unless Local's own origin.
+// The prompt never gets a private, link-local or 0/8 IPv4 literal from a
+// built-in site, nor (http or https) this computer or such a literal from
+// Local (013 P1-http-2, -2b); Local's own hosts load in view instead.
 function classifyNavigation(request) {
     var info = request || {}
     // Only an explicit subframe gets the looser rules; missing info is
@@ -469,11 +600,15 @@ function classifyNavigation(request) {
         return "block"
     if (parsed.scheme === "https") {
         if (info.linkClicked && !knownHost(site, parsed.host))
-            return "external"
+            return !isLocalAddress(parsed.host) && !isPrivateLiteral(parsed.host) ? "external" : "block"
         return "allow"
     }
-    if (parsed.scheme === "http")
-        return httpAllowed(site, parsed) ? "allow" : "block"
+    if (parsed.scheme === "http") {
+        if (httpAllowed(site, parsed))
+            return "allow"
+        return info.linkClicked && !knownHost(site, parsed.host) && !isLocalAddress(parsed.host)
+            && !isPrivateLiteral(parsed.host) ? "external" : "block"
+    }
     return "block"
 }
 
@@ -1034,18 +1169,19 @@ function isHomeTarget(host) {
 
 // classifyNavigation's main frame for a home site: its own origin, and
 // public https as for any site; nothing else on this computer or the
-// network, and no other http.
+// network. Other public http only as a clicked link off the site, to the
+// browser prompt (013 F-A).
 function classifyHomeNavigation(site, info) {
     var parsed = parseUserUrl(info.url)
     if (parsed === null || (parsed.scheme !== "http" && parsed.scheme !== "https") || parsed.host === "")
         return "block"
     if (isOwnOrigin(site, parsed))
         return "allow"
-    if (isHomeTarget(parsed.host) || parsed.scheme !== "https")
+    if (isHomeTarget(parsed.host))
         return "block"
     if (info.linkClicked && !knownHost(site, parsed.host))
         return "external"
-    return "allow"
+    return parsed.scheme === "https" ? "allow" : "block"
 }
 
 // classifySubframe for a home site: about:, blob:, data: and srcdoc as for
@@ -1414,6 +1550,19 @@ function shortHost(host) {
     return text.length > MAX_HOST_DISPLAY ? "…" + text.slice(-(MAX_HOST_DISPLAY - 1)) : text
 }
 
+// The host the browser prompt names: shortHost(displayHost(url)), with
+// ":port" when url gives a port other than its scheme's default, so two
+// ports of one host never look alike (013 P1-http-2). The port is kept
+// when the text is shortened.
+function promptHost(url) {
+    var host = displayHost(url)
+    var parsed = parseUrl(url)
+    if (host === "" || parsed === null || parsed.port === ""
+            || parsed.port === (parsed.scheme === "https" ? "443" : "80"))
+        return shortHost(host)
+    return shortHost(host + ":" + parsed.port)
+}
+
 // {off, host} for the page shown in a site's main frame: off when it is an
 // http(s) page on a host outside the site's own, sign-in and custom hosts.
 // host is shortHost(displayHost(url)), "" when unreadable (still off).
@@ -1474,9 +1623,13 @@ function classifySubframe(request) {
 }
 
 // "overlay" | "external" | "block" for a new-window request. Plain http is
-// always blocked here, even for Local. A sign-in window ("overlay") opens
-// only for a click (request.userInitiated === true); a script-opened one is
-// blocked.
+// never an overlay; a clicked http window only asks for the browser
+// (013 F-A), a script-opened one is blocked. A sign-in window ("overlay")
+// opens only for a click (request.userInitiated === true); a script-opened
+// one is blocked. No window of a site but Local reaches a private,
+// link-local or 0/8 IPv4 literal; Local's http windows reach this computer
+// or such a literal only at Local's own origin (013 P1-http-2), and so do
+// its https windows (P1-http-2b).
 function classifyNewWindow(request) {
     var info = request || {}
     var site = effectiveSite(info.siteId, info.customUrls, info.userSites)
@@ -1486,17 +1639,31 @@ function classifyNewWindow(request) {
     var parsed = parseUrl(url)
     if (parsed !== null && parsed.host !== "" && !site.local && isLocalAddress(parsed.host))
         return "block"
-    if (site.user === true && parsed !== null && parsed.host !== "" && isPrivateLiteral(parsed.host))
+    if (!site.local && parsed !== null && parsed.host !== "" && isPrivateLiteral(parsed.host))
         return "block"
     var https = isHttpsUrl(url)
     var clicked = info.userInitiated === true
     if (info.isDialog && (https || url === "" || isAboutBlank(url)))
         return clicked ? "overlay" : "block"
     if (!https)
-        return "block"
+        return clicked && isHttpUrl(url) && (httpAllowed(site, parsed)
+            || (!isLocalAddress(parsed.host) && !isPrivateLiteral(parsed.host))) ? "external" : "block"
     if (hostMatches(parsed.host, site.auth_hosts))
         return clicked ? "overlay" : "block"
+    if (site.local && (isLocalAddress(parsed.host) || isPrivateLiteral(parsed.host))
+            && !isLocalHttpsOrigin(site, parsed))
+        return "block"
     return "external"
+}
+
+// Whether parsed (https) is exactly Local's own https origin: the scheme,
+// host and port (443 when absent) of its address (013 P1-http-2b).
+function isLocalHttpsOrigin(site, parsed) {
+    var own = parseUrl(site.url)
+    return site.local === true && own !== null && own.scheme === "https" && own.host !== ""
+        && parsed !== null && parsed.scheme === "https"
+        && normalizeHost(parsed.host) === normalizeHost(own.host)
+        && (parsed.port !== "" ? parsed.port : "443") === (own.port !== "" ? own.port : "443")
 }
 
 // Drops only the QtWebEngine/x.y.z product token; Chrome/platform stay intact.

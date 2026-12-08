@@ -100,7 +100,7 @@ TestCase {
             else if (typeof object.createObject === "function")
                 notifications.push(object)
         }
-        compare(sources.length, 7, "usage, history, library, dropped, install info, backup and storage sources")
+        compare(sources.length, 8, "usage, history, library, dropped, install info, confirmed sites, backup and storage sources")
         sources.forEach(function (source) { compare(source.isStub, true, "a stub DataSource") })
         compare(notifications.length, 2, "the alert and backup notifications' Components")
         notifications.forEach(function (component) {
@@ -672,6 +672,23 @@ TestCase {
         combo.activated(index)
     }
 
+    // The widget keeps every panel-only row (the app hides them with
+    // `visible: !Host.isApp`; tests/qml/tst_host_rows.qml checks that side):
+    // each one and everything above it up to the page is visible here.
+    function test_settingsPanelRowsAreVisibleInTheWidget() {
+        var general = load(testCase.generalPageFile, {})
+        var usage = load(testCase.usagePageFile, {})
+        var rows = [[general, "keepOpenChoice"], [general, "middleClickChoice"], [usage, "hoverPopupHeading"],
+                    [usage, "panelIconRow"], [usage, "tooltipUsageChoice"], [usage, "usageRingRow"],
+                    [usage, "panelRingChoice"], [usage, "readingsRow"], [usage, "tooltipSameChoice"]]
+        for (var i = 0; i < rows.length; i++) {
+            var item = findChild(rows[i][0], rows[i][1])
+            verify(item !== null, rows[i][1])
+            for (var up = item; up && up !== rows[i][0]; up = up.parent)
+                verify(up.visible, rows[i][1] + " hidden by " + up)
+        }
+    }
+
     function test_settingsRingBoxSaves() {
         var page = load(testCase.usagePageFile, {})
         var combo = choiceBox(page, "panelRingChoice")
@@ -708,6 +725,34 @@ TestCase {
         page.cfg_middleClickOpens = "chat"
         compare(choiceBox(page, "middleClickChoice").currentValue, "refresh")
         compare(page.cfg_middleClickOpens, "chat", "untouched until a pick")
+    }
+
+    // Task 012 R4: the app hides the shortcut row and words the address note
+    // for its own settings file. The widget keeps both as they were; the
+    // app run (tests/qml/tst_host_rows.qml) only checks the app's branch.
+    function textInPage(item, text) {
+        if (item.text === text)
+            return item
+        var kids = item.children || []
+        for (var index = 0; index < kids.length; index++) {
+            var found = textInPage(kids[index], text)
+            if (found)
+                return found
+        }
+        return item.contentItem ? textInPage(item.contentItem, text) : null
+    }
+
+    function test_widgetKeepsTheShortcutRow() {
+        var page = load(testCase.generalPageFile, {})
+        var choice = choiceBox(page, "shortcutOpensChoice")
+        verify(choice.visible, "the shortcut box is visible")
+        verify(choice.parent.visible, "its row is visible")
+    }
+
+    function test_widgetChatAddressNoteIsThePlasmaText() {
+        var chat = load(testCase.chatPageFile, {})
+        verify(textInPage(chat, "Custom and added addresses are saved in your Plasma configuration file: don't put passwords, tokens or other secrets in them.") !== null, "Plasma text")
+        compare(textInPage(chat, "Custom and added addresses are saved in the app's settings file (~/.config/hearthwire-hyprland/settings.json): don't put passwords, tokens or other secrets in them."), null, "no app text")
     }
 
     // --- Usage history ------------------------------------------------------
@@ -1114,7 +1159,7 @@ TestCase {
     function test_settingsDeleteNeverShowsHelperText() {
         var page = generalPage()
         pressDelete(page)
-        answer(page, "/home/soul/.local/share boom <b>secret</b>", 1)
+        answer(page, "/home/user/.local/share boom <b>secret</b>", 1)
         var text = generalPart(page, "usageHistoryStatus").text
         compare(text, "Couldn't delete the usage history. Try again in a moment.")
     }
@@ -1186,7 +1231,7 @@ TestCase {
 
     function test_clearMalformedReplyIsAFailure() {
         var main = mainClearing()
-        answer(main, "/home/soul secret", 1)
+        answer(main, "/home/user secret", 1)
         compare(main.historyNotice, clearNotice)
     }
 
@@ -1738,8 +1783,8 @@ TestCase {
     }
 
     function test_backupNeverShowsHelperText() {
-        checkBackupError("/home/soul/.config boom <b>secret</b>", 1, "Something went wrong with the backup. Nothing was changed.")
-        checkBackupError(JSON.stringify({ok: false, error: "/home/soul secret"}), 0, "Something went wrong with the backup. Nothing was changed.")
+        checkBackupError("/home/user/.config boom <b>secret</b>", 1, "Something went wrong with the backup. Nothing was changed.")
+        checkBackupError(JSON.stringify({ok: false, error: "/home/user secret"}), 0, "Something went wrong with the backup. Nothing was changed.")
     }
 
     // --- Task 007: Automatic backup, the panel menu, the origin line ---------
@@ -1838,8 +1883,8 @@ TestCase {
             {tag: "settings-unreadable", reply: {ok: false, error: "settings-unreadable"}, text: read},
             {tag: "os-error", reply: {ok: false, error: "os-error"}, text: other},
             {tag: "damaged", reply: {ok: false, error: "damaged"}, text: other},
-            {tag: "helper text", reply: {ok: false, error: "/home/soul/.config <b>x</b>"}, text: other},
-            {tag: "bad reply", reply: "not json /home/soul", text: other}
+            {tag: "helper text", reply: {ok: false, error: "/home/user/.config <b>x</b>"}, text: other},
+            {tag: "bad reply", reply: "not json /home/user", text: other}
         ]
     }
 
@@ -2548,6 +2593,56 @@ TestCase {
     readonly property string noAppletBackup: "This widget couldn't be identified, so the backup can't be used. Nothing was changed."
     readonly property string emptyRead: JSON.stringify({ok: true, history_version: 1, bucket_seconds: 3600,
                                                         now: nowSeconds(), series: []})
+
+    // The hearthwire-hyprland app's id, 2**31 (core/frontend.py APP_APPLET_ID),
+    // reaches the chat storage and vault commands exactly: main.qml's
+    // chatAppletId and configGeneral.qml's vaultApplet are doubles, as an int
+    // would wrap it to -2147483648. A Plasma id (small) gives the same
+    // commands as before.
+    function appletIdRows() {
+        return [{tag: "app id", id: 2147483648, text: "2147483648"},
+                {tag: "plasma id", id: 7, text: "7"}]
+    }
+
+    function test_appletIdReachesTheChatCommands_data() {
+        return appletIdRows()
+    }
+
+    function test_appletIdReachesTheChatCommands(data) {
+        Plasmoid.id = data.id
+        var main = loadMain({})
+        compare(main.chatAppletId, data.id)
+        var gen = main.chatGeneration
+        verify(gen >= 0, "generation " + gen)
+        var prefix = "env HEARTHWIRE_RUN=5 HEARTHWIRE_APPLET=" + data.text + " python3 -P -m hearthwire "
+        compare(main.chatCommand("prepare", 5),
+                prefix + "--web-data prepare --store encrypted --applet " + data.text + " --generation " + gen)
+        compare(main.chatCommand("keep", 5),
+                prefix + "--web-data remove --store encrypted --applet " + data.text + " --keep " + gen)
+        compare(main.chatCommand("remove", 5), prefix + "--web-data remove --store encrypted --applet " + data.text)
+        compare(main.chatCommand("status", 5), prefix + "--vault status")
+        compare(main.chatCommand("unlock-wallet", 5), prefix + "--vault unlock --method wallet")
+        compare(main.chatProfileName, "applet-" + data.text + "-g" + gen)
+    }
+
+    function test_appletIdReachesTheVaultPage_data() {
+        return appletIdRows()
+    }
+
+    function test_appletIdReachesTheVaultPage(data) {
+        Plasmoid.id = data.id
+        var page = load(testCase.generalPageFile, {})
+        compare(page.vaultApplet, data.id)
+        // The page asks the vault's status and the install info on opening.
+        tryVerify(function () { return everyCommand(page).length >= 2 }, 2000)
+        var vault = new RegExp("^env HEARTHWIRE_RUN=[0-9]+ HEARTHWIRE_APPLET=" + data.text
+                               + " python3 -P -m hearthwire --vault status$")
+        var info = new RegExp("^env HEARTHWIRE_RUN=[0-9]+ HEARTHWIRE_APPLET=" + data.text
+                              + " python3 -P( -s)? -m hearthwire --install-info$")
+        var commands = everyCommand(page)
+        verify(commands.some(function (c) { return vault.test(c) }), JSON.stringify(commands))
+        verify(commands.some(function (c) { return info.test(c) }), JSON.stringify(commands))
+    }
 
     // L1: each history step is this widget's, whatever its id is.
     function test_historyStepsNameTheWidget() {
@@ -4018,6 +4113,159 @@ TestCase {
         compare(main.chatWantedSites, [])
     }
 
+    // --- Task 017 H2d: the confirmed http sites live in the helper's store ---
+
+    readonly property string warnedRun: "^env HEARTHWIRE_RUN=[0-9]+ python3 -P -m hearthwire --chat-http-warned "
+
+    function warnedCommands(owner) {
+        wait(0)
+        var all = []
+        topSources(owner).forEach(function (source) { all = all.concat(source.commands) })
+        return all.filter(function (command) { return command.indexOf("--chat-http-warned") >= 0 })
+            .map(function (command) {
+                verify(new RegExp(testCase.warnedRun).test(command), command)
+                return command.replace(new RegExp(testCase.warnedRun), "")
+            })
+    }
+
+    function answerWarned(owner, reply, exitCode) {
+        wait(0)
+        var running = null
+        topSources(owner).forEach(function (source) {
+            source.connectedSources.forEach(function (command) {
+                if (command.indexOf("--chat-http-warned") >= 0)
+                    running = {source: source, command: command}
+            })
+        })
+        verify(running, "a confirmed-sites step is running")
+        running.source.newData(running.command,
+            {"exit code": exitCode === undefined ? 0 : exitCode, "stdout": JSON.stringify(reply)})
+        wait(0)
+    }
+
+    function expectWarned(owner, expected) {
+        tryVerify(function () {
+            var all = warnedCommands(owner)
+            return all.length > 0 && all[all.length - 1] === expected
+        }, 3000, "expected `" + expected + "`, got " + JSON.stringify(warnedCommands(owner)))
+    }
+
+    // The list loads at start, through the helper; nothing is confirmed before.
+    function test_warnedSitesLoadFromTheHelper() {
+        var main = loadMain({})
+        expectWarned(main, "list")
+        compare(warnedCommands(main).length, 1)
+        compare(main.chatHttpWarnedSites, [])
+        answerWarned(main, {ok: true, origins: ["http://a.example:80", "http://[::1]:8080"]})
+        compare(main.chatHttpWarnedSites, ["http://a.example:80", "http://[::1]:8080"])
+        compare(Plasmoid.configuration.chatHttpWarnedSites, [])
+    }
+
+    // A bad or failed reply leaves the sites unconfirmed (the warning shows).
+    function test_warnedSitesBadReplyConfirmsNothing() {
+        var replies = [{ok: false, error: "busy"}, {ok: true, origins: ["https://a.example:443"]},
+                       {ok: true, origins: ["http://a.example:80", "http://a.example:80"]},
+                       {ok: true, origins: [], extra: 1}, {ok: true}, {ok: false, error: "secret text"}]
+        replies.forEach(function (reply) {
+            var main = loadMain({})
+            expectWarned(main, "list")
+            answerWarned(main, reply)
+            compare(main.chatHttpWarnedSites, [], JSON.stringify(reply))
+        })
+        var failed = loadMain({})
+        expectWarned(failed, "list")
+        answerWarned(failed, {ok: true, origins: ["http://a.example:80"]}, 1)
+        compare(failed.chatHttpWarnedSites, [])
+    }
+
+    // Open on the insecure-http warning: only a valid origin goes to the
+    // helper, single-quoted, and the reply is the new list.
+    function test_httpSiteAcknowledgedAddsThroughTheHelper() {
+        var main = loadMain({})
+        expectWarned(main, "list")
+        answerWarned(main, {ok: true, origins: ["http://a.example:80"]})
+        ;["", "https://a.example:443", "http://A.example:80", "http://a.example", "javascript:1",
+          "http://a.example:80/x", "http://a.example:80'; id", null, 5].forEach(function (origin) {
+            main.chatHttpSiteAcknowledged(origin)
+        })
+        wait(50)
+        compare(warnedCommands(main), ["list"])
+        main.chatHttpSiteAcknowledged("http://[::1]:8080")
+        expectWarned(main, "add --origin 'http://[::1]:8080'")
+        answerWarned(main, {ok: true, origins: ["http://a.example:80", "http://[::1]:8080"]})
+        compare(main.chatHttpWarnedSites, ["http://a.example:80", "http://[::1]:8080"])
+        // Nothing reaches Plasma's config file.
+        compare(Plasmoid.configuration.chatHttpWarnedSites, [])
+    }
+
+    // An add made while the list is still loading is kept, and runs after it.
+    function test_httpSiteAcknowledgedBeforeTheListLoadedIsKept() {
+        var main = loadMain({})
+        expectWarned(main, "list")
+        main.chatHttpSiteAcknowledged("http://b.example:8080")
+        main.chatHttpSiteAcknowledged("http://c.example:80")
+        wait(50)
+        compare(warnedCommands(main), ["list"])
+        compare(main.chatHttpWarnedSites, [])
+        answerWarned(main, {ok: true, origins: ["http://a.example:80"]})
+        compare(main.chatHttpWarnedSites, ["http://a.example:80"])
+        expectWarned(main, "add --origin 'http://b.example:8080'")
+        answerWarned(main, {ok: true, origins: ["http://a.example:80", "http://b.example:8080"]})
+        expectWarned(main, "add --origin 'http://c.example:80'")
+        answerWarned(main, {ok: true, origins: ["http://a.example:80", "http://b.example:8080", "http://c.example:80"]})
+        compare(main.chatHttpWarnedSites, ["http://a.example:80", "http://b.example:8080", "http://c.example:80"])
+        compare(warnedCommands(main).length, 3)
+        compare(Plasmoid.configuration.chatHttpWarnedSites, [])
+    }
+
+    // An old list in Plasma's file moves over once: import, then the key is
+    // emptied and the reply is the list (no separate load).
+    function test_warnedSitesMigrationMovesTheOldKey() {
+        var main = loadMain({chatHttpWarnedSites: ["http://old.example:80"]})
+        expectWarned(main, "import --applet " + Plasmoid.id)
+        compare(main.chatHttpWarnedSites, [])
+        compare(Plasmoid.configuration.chatHttpWarnedSites, ["http://old.example:80"])
+        answerWarned(main, {ok: true, origins: ["http://old.example:80", "http://new.example:80"]})
+        compare(Plasmoid.configuration.chatHttpWarnedSites, [])
+        compare(main.chatHttpWarnedSites, ["http://old.example:80", "http://new.example:80"])
+        wait(50)
+        compare(warnedCommands(main), ["import --applet " + Plasmoid.id])
+    }
+
+    // A failed import keeps the old key (next start tries again), and the
+    // list still loads; no value is logged or shown.
+    function test_warnedSitesMigrationErrorKeepsTheOldKey() {
+        var main = loadMain({chatHttpWarnedSites: ["http://old.example:80"]})
+        expectWarned(main, "import --applet " + Plasmoid.id)
+        answerWarned(main, {ok: false, error: "settings-unreadable"})
+        compare(Plasmoid.configuration.chatHttpWarnedSites, ["http://old.example:80"])
+        expectWarned(main, "list")
+        answerWarned(main, {ok: true, origins: ["http://kept.example:80"]})
+        compare(main.chatHttpWarnedSites, ["http://kept.example:80"])
+        compare(Plasmoid.configuration.chatHttpWarnedSites, ["http://old.example:80"])
+        var garbled = loadMain({chatHttpWarnedSites: ["http://old.example:80"]})
+        expectWarned(garbled, "import --applet " + Plasmoid.id)
+        answerWarned(garbled, {ok: true, origins: ["https://x.example:443"]})
+        compare(Plasmoid.configuration.chatHttpWarnedSites, ["http://old.example:80"])
+    }
+
+    // The app (Host.isApp) keeps its settings file: no helper call at all.
+    function test_warnedSitesInAppModeStayInTheConfiguration() {
+        var main = loadMain({chatHttpWarnedSites: ["http://old.example:80", "x"]})
+        wait(50)
+        var before = warnedCommands(main).length
+        main.chatWarnedQueue = []
+        main.chatWarnedViaHelper = false
+        main.chatWarnedStart()
+        main.chatHttpSiteAcknowledged("http://b.example:8080")
+        wait(50)
+        compare(warnedCommands(main).length, before)
+        compare(main.chatHttpWarnedSites, ["http://old.example:80", "http://b.example:8080"])
+        compare(Plasmoid.configuration.chatHttpWarnedSites, ["http://old.example:80", "http://b.example:8080"])
+        Plasmoid.configuration.chatHttpWarnedSites = ["x", "http://a.example:80", "https://c.example:443"]
+        compare(main.chatHttpWarnedSites, ["http://a.example:80"])
+    }
+
     // The real Chat tab forwards its web view's request, only with saved
     // sign-ins open.
     function test_chatTabForwardsTheSiteRequest() {
@@ -5191,5 +5439,67 @@ TestCase {
         var sites = ChatSites.parseUserSites(page.cfg_chatUserSites).sites
         verify(sites[1].id !== "user-0000beef" && ChatSites.isUserSiteId(sites[1].id))
         compare(sites[1].url, testCase.pi.url)
+    }
+
+    // 013 build-10 O1: a folder deleted from Settings while the popup stays
+    // open (the app's window never collapses) must reach the Chat tab: the
+    // known state is read again when the Chat tab is shown again.
+    function test_chatTabShownAgainReadsTheFolderState() {
+        var main = loadMain({chatSignInStorage: "encrypted", chatSites: JSON.stringify(["claude"]),
+                             showUsageTab: true, showChatTab: true, popupDefaultTab: "chat"})
+        main.popupTab = "usage"
+        main.chatFinish("status", {ok: true, state: "locked", missing: []})
+        tryCompare(main, "chatOp", "")
+        compare(main.chatVaultState, "locked")
+        compare(main.chatQueue, [])
+        main.popupTab = "chat"
+        tryCompare(main, "chatOp", "status")
+    }
+
+    function test_chatTabShownAgainWithoutAStateAsksNothingExtra() {
+        var main = loadMain({chatSignInStorage: "memory", chatSites: JSON.stringify(["claude"]),
+                             showUsageTab: true, showChatTab: true, popupDefaultTab: "chat"})
+        main.popupTab = "usage"
+        wait(50)
+        main.popupTab = "chat"
+        wait(50)
+        compare(main.chatOp, "")
+        compare(main.chatQueue, [])
+    }
+
+    // 013 build-10 O1 (rest): Settings closing says the folder may have
+    // changed; the known state is read again.
+    function test_vaultMayHaveChangedReadsTheState() {
+        var main = loadMain({chatSignInStorage: "encrypted", chatSites: JSON.stringify(["claude"]),
+                             showUsageTab: true, showChatTab: true, popupDefaultTab: "chat"})
+        main.chatFinish("status", {ok: true, state: "locked", missing: []})
+        tryCompare(main, "chatOp", "")
+        main.vaultMayHaveChanged()
+        tryCompare(main, "chatOp", "status")
+    }
+
+    // 013 review S1: a status already running must not swallow the re-read
+    // after Settings closes (it may carry the pre-delete answer).
+    function test_vaultMayHaveChangedQueuesFreshWhileAStatusRuns() {
+        var main = loadMain({chatSignInStorage: "encrypted", chatSites: JSON.stringify(["claude"]),
+                             showUsageTab: true, showChatTab: true, popupDefaultTab: "chat"})
+        main.chatFinish("status", {ok: true, state: "locked", missing: []})
+        tryCompare(main, "chatOp", "")
+        main.chatEnqueue(["status"], true)
+        tryCompare(main, "chatOp", "status")
+        main.vaultMayHaveChanged()
+        compare(main.chatQueue, ["status"])
+    }
+
+    // An Unlock on a folder deleted meanwhile: the card is Create, quiet.
+    function test_unlockOnAnAbsentFolderShowsTheCreateCard() {
+        var main = loadMain({chatSignInStorage: "encrypted", chatSites: JSON.stringify(["claude"]),
+                             showUsageTab: true, showChatTab: true, popupDefaultTab: "chat"})
+        main.chatFinish("status", {ok: true, state: "locked", missing: []})
+        tryCompare(main, "chatOp", "")
+        main.chatFinish("unlock", {ok: false, error: "absent"})
+        main.chatFinish("status", {ok: true, state: "absent", missing: []})
+        compare(main.chatCard.view, "create")
+        compare(main.chatCard.message, "")
     }
 }

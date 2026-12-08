@@ -165,6 +165,27 @@ TestCase {
         compare(ChatStorage.replyFor(0, "{\"ok\":true}"), {ok: true})
     }
 
+    // The helper refuses a mismatched pair with exit 2 and bad-frontend (M2):
+    // only that exact reply is read at a nonzero exit.
+    function test_replyForReadsOnlyBadFrontendAtExitTwo() {
+        var bad = {ok: false, error: "bad-reply"}
+        var refused = "{\"ok\":false,\"error\":\"bad-frontend\"}\n"
+        compare(ChatStorage.replyFor(2, refused), {ok: false, error: "bad-frontend"})
+        compare(ChatStorage.replyFor(0, refused), {ok: false, error: "bad-frontend"})
+        compare(ChatStorage.replyFor(2, "{\"ok\":false,\"error\":\"legacy-data\"}"), bad)
+        compare(ChatStorage.replyFor(2, "{\"ok\":false,\"error\":\"nonsense\"}"), bad)
+        compare(ChatStorage.replyFor(2, "{\"ok\":false}"), bad)
+        compare(ChatStorage.replyFor(2, "{\"ok\":true,\"error\":\"bad-frontend\"}"), bad)
+        compare(ChatStorage.replyFor(2, "not json"), bad)
+        compare(ChatStorage.replyFor(2, ""), bad)
+        // Other nonzero exits never read it.
+        compare(ChatStorage.replyFor(1, refused), bad)
+        compare(ChatStorage.replyFor(3, refused), bad)
+        compare(ChatStorage.replyFor(-1, refused), bad)
+        compare(ChatStorage.replyFor("2", refused), bad)
+        compare(ChatStorage.replyFor(undefined, refused), bad)
+    }
+
     function test_localPath() {
         compare(ChatStorage.localPath("file:///run/user/1000"), "/run/user/1000")
         compare(ChatStorage.localPath("/run/user/1000/"), "/run/user/1000")
@@ -211,6 +232,16 @@ TestCase {
                 "sudo apt install gocryptfs kdialog fuse3 kwallet6 qdbus-qt6 openssl")
         compare(ChatStorage.installCommand(every, "other"),
                 "gocryptfs kdialog fusermount3 kwallet-query qdbus6 openssl")
+        // The app's passphrase window (hearthwire-hyprland on Arch).
+        compare(ChatStorage.MISSING_TOOLS, ["gocryptfs", "gocryptfs-v2", "kdialog", "hearthwire-askpass", "fusermount3"])
+        var app = ["hearthwire-askpass"]
+        compare(ChatStorage.installCommand(app, "arch"), "sudo pacman -S --needed hearthwire-hyprland")
+        compare(ChatStorage.installCommand(app, "fedora"), "sudo dnf install hearthwire-askpass")
+        compare(ChatStorage.installCommand(app, "debian"), "sudo apt install hearthwire-askpass")
+        compare(ChatStorage.installCommand(app, "other"), "hearthwire-askpass")
+        compare(ChatStorage.parseReply(
+            "{\"ok\":true,\"state\":\"unavailable\",\"missing\":[\"hearthwire-askpass\",\"gocryptfs\"]}"),
+            {ok: true, state: "unavailable", missing: ["gocryptfs", "hearthwire-askpass"]})
         compare(ChatStorage.installCommand(["qdbus6"], "fedora"), "sudo dnf install qt6-qttools")
         compare(ChatStorage.installCommand(["qdbus6"], "debian"), "sudo apt install qdbus-qt6")
         compare(ChatStorage.installCommand([], "fedora"), "sudo dnf install gocryptfs")
@@ -249,6 +280,8 @@ TestCase {
         compare(ChatStorage.messageFor("cancelled"), "")
         compare(ChatStorage.messageFor("empty-passphrase"), "")
         compare(ChatStorage.messageFor(""), "")
+        // A folder that is gone shows its own card, not a failure.
+        compare(ChatStorage.messageFor("absent"), "")
         compare(ChatStorage.messageFor("wrong-passphrase"), "wrong-passphrase")
         compare(ChatStorage.messageFor("busy"), "busy")
         compare(ChatStorage.messageFor("lock-busy"), "lock-busy")
@@ -268,6 +301,11 @@ TestCase {
         compare(ChatStorage.replyFor(0, "{\"ok\":false,\"error\":\"legacy-data\"}\n"),
                 {ok: false, error: "legacy-data"})
         compare(ChatStorage.messageFor("legacy-data"), "legacy-data")
+        // The helper refused the app's frontend request (011).
+        compare(ChatStorage.parseReply("{\"ok\":false,\"error\":\"bad-frontend\"}"),
+                {ok: false, error: "bad-frontend"})
+        compare(ChatStorage.messageFor("bad-frontend"), "bad-frontend")
+        compare(card({state: "locked", error: "bad-frontend"}), {view: "unlock", message: "bad-frontend"})
         compare(card({state: "absent", error: "legacy-data"}), {view: "create", message: "legacy-data"})
         compare(card({state: "locked", error: "legacy-data"}), {view: "unlock", message: "legacy-data"})
         compare(card({state: "unlocked", error: "legacy-data"}), {view: "retry", message: "legacy-data"})
@@ -667,6 +705,76 @@ TestCase {
     }
 
     // M1: Unlock with shows the real slot, and a slot not applied.
+    // --- 014 phase B: the app's keyring (Secret Service) ---------------------
+
+    function test_keyringTool() {
+        compare(ChatStorage.WALLET_TOOLS, ["kwallet-query", "qdbus6", "openssl", "secret-tool"])
+        compare(ChatStorage.TOOL_PACKAGES.arch["secret-tool"], "libsecret")
+        compare(ChatStorage.TOOL_PACKAGES.fedora["secret-tool"], "libsecret")
+        compare(ChatStorage.TOOL_PACKAGES.debian["secret-tool"], "libsecret-tools")
+        compare(ChatStorage.TOOL_PACKAGES.other["secret-tool"], "secret-tool")
+        compare(ChatStorage.installCommand(["secret-tool"], "arch"), "sudo pacman -S --needed libsecret")
+        compare(ChatStorage.installCommand(["secret-tool"], "fedora"), "sudo dnf install libsecret")
+        compare(ChatStorage.installCommand(["secret-tool"], "debian"), "sudo apt install libsecret-tools")
+        compare(ChatStorage.installCommand(["secret-tool"], "other"), "secret-tool")
+        compare(ChatStorage.installCommand(["secret-tool", "openssl"], "arch"), "sudo pacman -S --needed openssl libsecret")
+    }
+
+    function test_keyringStatusReply() {
+        // Missing tools keep the table's order (secret-tool last).
+        compare(ChatStorage.parseReply(
+            "{\"ok\":true,\"state\":\"locked\",\"wallet\":\"off\",\"keyring\":\"secret-service\",\"keyringStorage\":\"plain\",\"missing\":[\"secret-tool\",\"openssl\"]}"),
+            {ok: true, state: "locked", wallet: "off", missing: ["openssl", "secret-tool"],
+             keyring: "secret-service", keyringStorage: "plain"})
+        compare(ChatStorage.parseReply(
+            "{\"ok\":true,\"state\":\"unlocked\",\"wallet\":\"set-up\",\"keyring\":\"secret-service\",\"keyringStorage\":\"encrypted\"}"),
+            {ok: true, state: "unlocked", wallet: "set-up", missing: [],
+             keyring: "secret-service", keyringStorage: "encrypted"})
+        // An odd storage word is "unknown"; an odd keyring word is dropped.
+        compare(ChatStorage.parseReply(
+            "{\"ok\":true,\"state\":\"locked\",\"wallet\":\"off\",\"keyring\":\"secret-service\",\"keyringStorage\":\"evil\"}").keyringStorage,
+            "unknown")
+        compare(ChatStorage.parseReply(
+            "{\"ok\":true,\"state\":\"locked\",\"wallet\":\"off\",\"keyring\":\"kwallet\",\"keyringStorage\":\"plain\"}"),
+            {ok: true, state: "locked", wallet: "off", missing: []})
+        // A Plasma reply has neither field.
+        compare(ChatStorage.parseReply("{\"ok\":true,\"state\":\"locked\",\"wallet\":\"off\"}"),
+                {ok: true, state: "locked", wallet: "off", missing: []})
+    }
+
+    function test_keyringWarning() {
+        compare(ChatStorage.keyringWarning("secret-service", "plain"), "plain")
+        compare(ChatStorage.keyringWarning("secret-service", "unknown"), "unknown")
+        compare(ChatStorage.keyringWarning("secret-service", "encrypted"), "")
+        // Odd, missing or empty storage words warn as unknown (fail closed).
+        compare(ChatStorage.keyringWarning("secret-service", ""), "unknown")
+        compare(ChatStorage.keyringWarning("secret-service", undefined), "unknown")
+        compare(ChatStorage.keyringWarning("secret-service", "Plain"), "unknown")
+        // Anything but the exact keyring word never warns (the widget).
+        compare(ChatStorage.keyringWarning("", "plain"), "")
+        compare(ChatStorage.keyringWarning(undefined, "plain"), "")
+        compare(ChatStorage.keyringWarning(null, "unknown"), "")
+        compare(ChatStorage.keyringWarning("kwallet", "plain"), "")
+        compare(ChatStorage.keyringWarning("Secret-Service", "plain"), "")
+    }
+
+    function test_keyringNeedsConfirm() {
+        compare(ChatStorage.keyringNeedsConfirm("plain"), true)
+        compare(ChatStorage.keyringNeedsConfirm("unknown"), true)
+        compare(ChatStorage.keyringNeedsConfirm(""), true)
+        compare(ChatStorage.keyringNeedsConfirm(undefined), true)
+        compare(ChatStorage.keyringNeedsConfirm("Encrypted"), true)
+        compare(ChatStorage.keyringNeedsConfirm("encrypted"), false)
+    }
+
+    // The keyring changes no unlock word and no error code.
+    function test_keyringKeepsTheUnlockContract() {
+        compare(ChatStorage.UNLOCK_METHODS, ["passphrase", "wallet"])
+        compare(ChatStorage.vaultCommand("add-key", 1, 2, "wallet"),
+                "env HEARTHWIRE_RUN=1 HEARTHWIRE_APPLET=2 python3 -P -m hearthwire --vault add-key --method wallet")
+        compare(ChatStorage.parseReply("{\"ok\":false,\"error\":\"wallet-closed\"}"), {ok: false, error: "wallet-closed"})
+    }
+
     function test_walletChoice() {
         compare(ChatStorage.walletChoice("wallet", "set-up"), { shown: "wallet", notApplied: false })
         compare(ChatStorage.walletChoice("passphrase", "set-up"), { shown: "wallet", notApplied: true })

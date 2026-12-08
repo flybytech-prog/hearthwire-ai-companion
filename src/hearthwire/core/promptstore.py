@@ -10,11 +10,17 @@ Layout below the verified gocryptfs mount (``vault.verified_mount()``)::
 Nothing is ever written outside the mount: while the folder is locked every
 command fails with ``locked`` and the plasmoid keeps prompts in memory only.
 
-New text is typed into a kdialog text box this helper starts with its stdout
-on a new ``O_EXCL`` file inside ``library/``, so the text never passes through
+New text is typed into a text box this helper starts with its stdout on a
+new ``O_EXCL`` file inside ``library/``, so the text never passes through
 argv or the plasmoid's config. There is no initial text (that would be argv):
 editing is Replace. The vault lock is not held while the dialog is open, only
 before and after; the open file keeps the mount busy until the dialog ends.
+The text box is kdialog in Plasma mode. In app mode (``HEARTHWIRE_FRONTEND=app``,
+task 015 A4) it is ``hearthwire-askpass --textinputbox``, only at
+``frontend.ASKPASS_PATH`` and only while ``frontend.askpass_path()`` trusts it;
+otherwise add and replace are ``missing-tool``. kdialog is never looked up in
+app mode, and the askpass never runs in Plasma mode. Both take the same argv,
+end their answer with one newline and exit 1 on cancel.
 
 ``list`` returns the saved text to the plasmoid on stdout. This is the one
 place where library text passes through the helper (plan D53); it is never
@@ -34,7 +40,8 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Optional
 
-from . import vault
+from . import frontend, termination, vault
+from .childenv import child_environment
 from .webdata import HelperError, _close, _descriptors, open_child_dir
 
 OPERATIONS = ("list", "add", "replace", "remove", "set-persona")
@@ -46,7 +53,7 @@ FILE_MODE = 0o600
 # Plan D67: at most 100 items; a prompt holds up to 32000 characters, a persona 8000.
 MAX_ITEMS = 100
 MAX_CHARS = {"prompt": 32000, "persona": 8000}
-# UTF-8 needs at most 4 bytes a character; kdialog adds one newline.
+# UTF-8 needs at most 4 bytes a character; the text box adds one newline.
 MAX_BYTES = {kind: chars * 4 + 1 for kind, chars in MAX_CHARS.items()}
 MAX_PERSONA_MODELS = 200
 MAX_PERSONAS_BYTES = 65536
@@ -56,7 +63,7 @@ MODEL_NAME = re.compile(r"[A-Za-z0-9._:/+-]{1,200}")
 _ITEM_NAME = re.compile(r"(prompt|persona)-([1-9][0-9]{0,9})\.txt")
 _PENDING_NAME = re.compile(r"pending-([1-9][0-9]{0,9})-[0-9a-f]{16}\.tmp")
 
-# Fixed kdialog text box labels (D26); none may start with "-".
+# Fixed text box labels (D26), for kdialog and hearthwire-askpass alike; none may start with "-".
 TITLE = "Hearthwire"
 LABELS = {
     "prompt": "Type or paste the prompt to save in the Hearthwire library.",
@@ -65,7 +72,8 @@ LABELS = {
 
 _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _CREATE_FLAGS = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-_KDIALOG_CANCEL = 1
+# kdialog and hearthwire-askpass alike: 1 is cancel (Escape, close, a signal); anything else not 0 is an error.
+_DIALOG_CANCEL = 1
 
 
 def valid_model(name: object) -> bool:
@@ -76,12 +84,23 @@ def item_name(kind: str, item: int) -> str:
     return f"{kind}-{item}.txt"
 
 
-def dialog_argv(kdialog: str, kind: str) -> list[str]:
-    return [kdialog, "--title", TITLE, "--textinputbox", LABELS[kind]]
+def dialog_argv(program: str, kind: str) -> list[str]:
+    return [program, "--title", TITLE, "--textinputbox", LABELS[kind]]
 
 
 def _check_dialog_argv(argv: list[str]) -> None:
-    if not argv or not os.path.isabs(argv[0]) or os.path.basename(argv[0]) != "kdialog":
+    """The last look before a text box starts: the mode's one program, fixed words only.
+
+    App mode: hearthwire-askpass at exactly ``frontend.ASKPASS_PATH``. Plasma
+    mode: an absolute kdialog. The front end is read from this process's
+    environment, as the child's is built from it.
+    """
+    if not argv:
+        raise HelperError("os-error")
+    if frontend.is_app():
+        if argv[0] != frontend.ASKPASS_PATH:
+            raise HelperError("os-error")
+    elif not os.path.isabs(argv[0]) or os.path.basename(argv[0]) != "kdialog":
         raise HelperError("os-error")
     if argv not in (dialog_argv(argv[0], kind) for kind in KINDS):
         raise HelperError("os-error")
@@ -173,7 +192,7 @@ def decode_text(data: bytes, kind: str) -> str:
     if "\x00" in text:
         raise HelperError("not-text")
     if text.endswith("\n"):
-        text = text[:-1]  # kdialog ends its answer with one newline.
+        text = text[:-1]  # Both text boxes end their answer with one newline.
     if not text.strip():
         raise HelperError("cancelled")
     if len(text) > MAX_CHARS[kind]:
@@ -255,7 +274,14 @@ def _clear_stale_pending(library: int) -> None:
 # --- the dialog --------------------------------------------------------------------------------------
 
 
-def _kdialog() -> str:
+def _dialog_program(environ: Optional[Mapping[str, str]]) -> str:
+    if frontend.is_app(environ):
+        # Task 015 A4: the app's text box is the root-installed askpass at its fixed path,
+        # never one on PATH and never kdialog (Plasma's only).
+        askpass = frontend.askpass_path()
+        if askpass is None:
+            raise HelperError("missing-tool")
+        return askpass
     path = shutil.which("kdialog")
     if not path or not os.path.isabs(path):
         raise HelperError("missing-tool")
@@ -263,20 +289,31 @@ def _kdialog() -> str:
 
 
 def _run_dialog(argv: list[str], stdout: int) -> int:
-    """kdialog with stdout on our file; argv list, no shell, stdin/stderr on /dev/null."""
+    """The text box with stdout on our file; argv list, no shell, stdin/stderr on /dev/null.
+
+    Task 011c: in its own process group; a stop signal closes the text box
+    (termination.Stopped), and _ask's ``finally`` removes the pending file.
+    """
     _check_dialog_argv(argv)
+    termination.check()  # Task 011d: no text box opens after a stop signal.
     try:
-        completed = subprocess.run(
+        child = subprocess.Popen(
             argv,
             stdin=subprocess.DEVNULL,
             stdout=stdout,
             stderr=subprocess.DEVNULL,
             close_fds=True,
-            check=False,
+            env=child_environment(),  # Task 014: no HEARTHWIRE_* (childenv.py).
+            process_group=0,
         )
     except OSError:
         raise HelperError("missing-tool") from None
-    return completed.returncode
+    try:
+        code = termination.wait(child)
+    finally:
+        termination.stop(child)
+    assert code is not None  # No timeout: wait() returned only once the dialog exited.
+    return code
 
 
 def _same_directory(first: int, second: int) -> bool:
@@ -290,7 +327,7 @@ def _ask(environ: Optional[Mapping[str, str]], kind: str, target: Optional[int])
     Returns the item id. The dialog runs without the vault lock; afterwards,
     under the lock again, the library must still be the same directory.
     """
-    kdialog = _kdialog()
+    program = _dialog_program(environ)
     pending = f"pending-{os.getpid()}-{os.urandom(8).hex()}.tmp"
     with _descriptors() as opened:
         with _library(environ, create=True) as library:
@@ -311,8 +348,8 @@ def _ask(environ: Optional[Mapping[str, str]], kind: str, target: Optional[int])
             opened.append(output)
         filed = False
         try:
-            code = _run_dialog(dialog_argv(kdialog, kind), output)
-            if code == _KDIALOG_CANCEL:
+            code = _run_dialog(dialog_argv(program, kind), output)
+            if code == _DIALOG_CANCEL:
                 raise HelperError("cancelled")
             if code != 0:
                 raise HelperError("os-error")

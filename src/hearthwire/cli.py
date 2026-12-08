@@ -3,12 +3,18 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import resource
+import signal
 from collections.abc import Sequence
 
 from . import __version__
-from .core import droppedfile, installinfo, legacy, portowner, promptstore, settingsbackup, usagehistory, vault, webdata
+from .core import (
+    agentspanel, droppedfile, frontend, httpwarned, installinfo, legacy, omarchysetup, portowner, promptstore,
+    settingsbackup, termination, usagehistory, vault, webdata, worker,
+)
 from .core.catalog import PROVIDER_IDS
 from .core.snapshot import catalog_snapshot, collect_snapshot, detect_snapshot
+from .core.webdata import HelperError
 
 # Largest applet id or profile generation the plasmoid may pass.
 MAX_INT_ARGUMENT = 2**31
@@ -68,6 +74,21 @@ def _site_ids(value: str) -> tuple[str, ...]:
         raise argparse.ArgumentTypeError(
             "expected 1 to 207 distinct site ids (built-in or user- plus 8 hex digits), comma-separated"
         ) from None
+
+
+def _provider_list(value: str) -> tuple[str, ...]:
+    """``none`` or catalog ids, comma-joined, each once (the HEARTHWIRE_AGENTS_PANEL grammar)."""
+    ids = agentspanel.parse_list(value)
+    if ids is None:
+        raise argparse.ArgumentTypeError("must be none or catalog provider ids, comma-separated, each once")
+    return ids
+
+
+def _origin(value: str) -> str:
+    """--origin: exactly a canonical http://host:port (ChatSites.js httpWarnOrigin); never echoed."""
+    if not httpwarned.valid_origin(value):
+        raise argparse.ArgumentTypeError("expected an origin http://host:port as the widget writes it")
+    return value
 
 
 def _site_id(value: str) -> str:
@@ -154,7 +175,8 @@ def parser() -> argparse.ArgumentParser:
         "--applet",
         type=_bounded_int,
         metavar="N",
-        help="Applet id (1 or more) for --web-data, --usage-history and --settings-backup.",
+        help="Applet id (1 or more) for --web-data, --usage-history and --settings-backup; "
+        "2147483648 is the hearthwire-hyprland app's, and the only one it may use.",
     )
     result.add_argument(
         "--generation", type=_bounded_int, metavar="G", help="Generation for --web-data prepare/prune/remove-site.",
@@ -175,7 +197,9 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument(
         "--method",
         choices=vault.METHODS,
-        help="Unlock method for --vault unlock (default passphrase); add-key and remove-key take wallet.",
+        help="Unlock method for --vault unlock (default passphrase); add-key and remove-key take wallet. "
+             "wallet is KDE Wallet in the Plasma widget and the Secret Service keyring in the app "
+             "(HEARTHWIRE_FRONTEND=app).",
     )
     result.add_argument(
         "--prompts",
@@ -223,7 +247,7 @@ def parser() -> argparse.ArgumentParser:
         "--all",
         action="store_true",
         dest="all_applets",
-        help="Every widget's history, for --usage-history clear (instead of --applet).",
+        help="Every widget's history, for --usage-history clear (instead of --applet; not in app mode).",
     )
     result.add_argument(
         "--sample",
@@ -234,7 +258,8 @@ def parser() -> argparse.ArgumentParser:
         "--settings-backup",
         choices=settingsbackup.OPERATIONS,
         help="Settings backup file: status, export (the applied settings of widget --applet N, read "
-        "from Plasma's own config) or import (no network, no credentials).",
+        "from Plasma's own config, or from the app's settings file in app mode) or import "
+        "(no network, no credentials).",
     )
     # Settings once came in argv, readable by every local user (audit M1). The
     # option stays only to be refused by name, without echoing its value.
@@ -243,10 +268,74 @@ def parser() -> argparse.ArgumentParser:
         "--migrate",
         choices=legacy.OPERATIONS,
         help="One-time move of the former release's data, wallet key and widgets "
-        "(run by scripts/install.sh only; no network, no credentials).",
+        "(run by scripts/install.sh only, never in app mode; no network, no credentials).",
+    )
+    result.add_argument(
+        "--omarchy-setup",
+        choices=omarchysetup.OPERATIONS,
+        help="Omarchy extras for the hearthwire-hyprland app: status, or add/remove one item "
+        "(--keybind, --autostart or --bar) (no network, no credentials).",
+    )
+    result.add_argument(
+        "--keybind", action="store_true",
+        help="The Hyprland key and window rules, for --omarchy-setup add/remove (add needs --key).",
+    )
+    result.add_argument(
+        "--autostart", action="store_true", help="Start at login, for --omarchy-setup add/remove.",
+    )
+    result.add_argument("--bar", action="store_true", help="The Omarchy bar module, for --omarchy-setup add/remove.")
+    result.add_argument(
+        "--key", metavar="KEY",
+        help="The key for --omarchy-setup add --keybind, exactly as SUPER+CTRL+ALT+SHIFT+K "
+        "(modifiers in that order, at least one of SUPER, CTRL and ALT; K is A-Z, 0-9 or F1-F12).",
+    )
+    result.add_argument(
+        "--agents-panel",
+        choices=agentspanel.OPERATIONS,
+        help="clear: delete Hearthwire's records in Omarchy's Agents panel folder (no network, no credentials).",
+    )
+    result.add_argument(
+        "--keep-providers", type=_provider_list, metavar="IDS",
+        help="Records --agents-panel clear keeps: catalog ids, comma-separated, or none.",
+    )
+    result.add_argument(
+        "--chat-http-warned",
+        choices=httpwarned.OPERATIONS,
+        help="The http sites whose 'not secure' warning you confirmed, kept in a private file: list, "
+        "add one (--origin), import widget --applet N's list from Plasma's config once, or clear "
+        "(no network, no credentials).",
+    )
+    result.add_argument(
+        "--origin", type=_origin, metavar="ORIGIN",
+        help="The site for --chat-http-warned add, exactly http://host:port.",
     )
     result.add_argument("--version", action="version", version=__version__)
     return result
+
+
+def _check_setup_arguments(args: argparse.Namespace, argument_parser: argparse.ArgumentParser) -> None:
+    """--omarchy-setup status takes no item; add and remove take exactly one; --key only with add --keybind.
+
+    The key's own value is checked by the setup itself (bad-key) and never echoed here.
+    """
+    items = [name for name, used in (("--keybind", args.keybind), ("--autostart", args.autostart),
+                                     ("--bar", args.bar)) if used]
+    operation = args.omarchy_setup
+    if operation is None:
+        for name in [*items, *(["--key"] if args.key is not None else [])]:
+            argument_parser.error(f"{name} needs --omarchy-setup")
+        return
+    if operation == "status":
+        if items or args.key is not None:
+            argument_parser.error(f"{(items or ['--key'])[0]} cannot be combined with --omarchy-setup status")
+        return
+    if len(items) != 1:
+        argument_parser.error(f"--omarchy-setup {operation} needs exactly one of --keybind, --autostart and --bar")
+    needs_key = operation == "add" and items == ["--keybind"]
+    if needs_key and args.key is None:
+        argument_parser.error("--omarchy-setup add --keybind needs --key")
+    if not needs_key and args.key is not None:
+        argument_parser.error("--key is only for --omarchy-setup add --keybind")
 
 
 def _check_prompt_arguments(args: argparse.Namespace, argument_parser: argparse.ArgumentParser) -> None:
@@ -273,6 +362,21 @@ def _check_prompt_arguments(args: argparse.Namespace, argument_parser: argparse.
         argument_parser.error("--prompts set-persona needs exactly one of --id and --none")
 
 
+def _check_http_warned_arguments(args: argparse.Namespace, argument_parser: argparse.ArgumentParser) -> None:
+    """--origin only and always with --chat-http-warned add; --applet N (N >= 1) only and always with import."""
+    operation = args.chat_http_warned
+    if (args.origin is not None) != (operation == "add"):
+        argument_parser.error("--chat-http-warned add needs --origin" if operation == "add"
+                              else "--origin is only for --chat-http-warned add")
+    if operation is None:
+        return
+    if (args.applet is not None) != (operation == "import"):
+        argument_parser.error("--chat-http-warned import needs --applet" if operation == "import"
+                              else f"--applet cannot be combined with --chat-http-warned {operation}")
+    if args.applet is not None and args.applet < 1:
+        argument_parser.error(f"--applet must be from 1 to {MAX_INT_ARGUMENT}")
+
+
 def _check_history_and_backup_arguments(args: argparse.Namespace, argument_parser: argparse.ArgumentParser) -> None:
     """--sample only and always with --usage-history record. --usage-history needs --applet N (N >= 1),
     except clear --all, which takes none. --settings-backup export needs --applet N; status and import
@@ -297,7 +401,8 @@ def _check_history_and_backup_arguments(args: argparse.Namespace, argument_parse
 
 def _check_helper_arguments(args: argparse.Namespace, argument_parser: argparse.ArgumentParser) -> None:
     """--web-data, --vault, --prompts, --read-dropped, --port-owner, --install-info,
-    --usage-history, --settings-backup and --migrate stand alone."""
+    --usage-history, --settings-backup, --migrate, --omarchy-setup, --agents-panel and
+    --chat-http-warned stand alone."""
     if args.method is not None and args.vault is None:
         argument_parser.error("--method needs --vault")
     if args.address is not None and args.port_owner is None:
@@ -309,6 +414,10 @@ def _check_helper_arguments(args: argparse.Namespace, argument_parser: argparse.
             argument_parser.error(f"--vault {args.vault} needs --method wallet")
     _check_prompt_arguments(args, argument_parser)
     _check_history_and_backup_arguments(args, argument_parser)
+    _check_setup_arguments(args, argument_parser)
+    _check_http_warned_arguments(args, argument_parser)
+    if args.keep_providers is not None and args.agents_panel is None:
+        argument_parser.error("--keep-providers needs --agents-panel")
     modes = [
         name for name, used in (
             ("--web-data", args.web_data is not None),
@@ -320,6 +429,9 @@ def _check_helper_arguments(args: argparse.Namespace, argument_parser: argparse.
             ("--usage-history", args.usage_history is not None),
             ("--settings-backup", args.settings_backup is not None),
             ("--migrate", args.migrate is not None),
+            ("--omarchy-setup", args.omarchy_setup is not None),
+            ("--agents-panel", args.agents_panel is not None),
+            ("--chat-http-warned", args.chat_http_warned is not None),
         ) if used
     ]
     if len(modes) > 1:
@@ -343,14 +455,15 @@ def _check_helper_arguments(args: argparse.Namespace, argument_parser: argparse.
             ("--site", args.site is not None),
         ) if used
     ]
-    if args.usage_history is not None or args.settings_backup is not None:
+    if args.usage_history is not None or args.settings_backup is not None or args.chat_http_warned is not None:
         # --applet is theirs too (checked above).
         others = snapshot_options + [name for name in web_options if name != "--applet"]
         if others:
             argument_parser.error(f"{others[0]} cannot be combined with {modes[0]}")
         return
     if (args.port_owner is not None or args.prompts is not None or args.read_dropped is not None
-            or args.migrate is not None or args.install_info):
+            or args.migrate is not None or args.install_info or args.omarchy_setup is not None
+            or args.agents_panel is not None):
         others = snapshot_options + web_options
         if others:
             argument_parser.error(f"{others[0]} cannot be combined with {modes[0]}")
@@ -405,11 +518,69 @@ def _provider_ids(value: str | None, argument_parser: argparse.ArgumentParser):
     return list(dict.fromkeys(ids))
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _frontend() -> str | None:
+    """The front end from HEARTHWIRE_FRONTEND (never from argv); None for a bad value (task 011)."""
+    try:
+        return frontend.mode()
+    except HelperError:
+        return None
+
+
+def _default_sigchld() -> None:
+    """SIGCHLD to its default for every command (task 011d, audit N4).
+
+    Inherited as ignored, the kernel reaps exited children itself: their exit
+    codes are lost and a pid could be reused while it is still held.
+    """
+    try:
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    except ValueError:
+        pass  # Not the main thread (an in-process caller): left as it is.
+
+
+def _no_core_dumps() -> None:
+    """RLIMIT_CORE 0/0 for every command (task 017 H2 round 2).
+
+    A run the widget starts inherits plasmashell's limit, and a core file
+    would hold what the helper had in memory (a token, a prompt, a key). Soft
+    and hard are both 0, so no child can raise it again. Lowering a limit
+    cannot normally fail, and a helper that stops over it would be worse than
+    one that runs, so an error is left quiet (the same stance as the worker's
+    PR_SET_DUMPABLE, which "may fail"); nothing is printed (the helper keeps
+    stderr empty).
+    """
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    except (OSError, ValueError):
+        pass
+
+
+def main(argv: Sequence[str] | None = None, *, split: bool | None = None) -> int:
+    """Run one command; its exit status.
+
+    ``split`` (task 011d): --vault and --prompts run in a worker process
+    (core/worker.py). The default is to split only for the real command line
+    (``argv`` None: ``python3 -m hearthwire`` and the console script).
+    """
+    _no_core_dumps()
+    _default_sigchld()
     argument_parser = parser()
     args = argument_parser.parse_args(argv)
     _check_helper_arguments(args, argument_parser)
-    if args.port_owner is not None:
+    current = _frontend()
+    # Task 011: --migrate rewrites Plasma's own files, so the app may never run it.
+    refused = current is None or (current == frontend.APP and args.migrate is not None)
+    stopped = False
+    publish = False
+    if refused:
+        payload = {"ok": False, "error": "bad-frontend"}
+    elif args.applet is not None and not frontend.applet_allowed(args.applet, current):
+        # Task 011: the app's reserved id in app mode only, never in Plasma mode.
+        payload = {"ok": False, "error": "applet-not-found"}
+    elif current == frontend.APP and args.all_applets:
+        # Task 011: --all would clear the widgets' history too; the app clears its own with --applet.
+        payload = {"ok": False, "error": "applet-not-found"}
+    elif args.port_owner is not None:
         payload = _port_owner_reply(args.port_owner, args.address)
     elif args.install_info:
         payload = _helper_reply(installinfo.run)
@@ -420,12 +591,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.web_data, args.store, args.applet, generation=args.generation, keep=args.keep,
             sites=args.sites, known=args.known, site=args.site,
         ))
-    elif args.vault is not None:
-        payload = _helper_reply(lambda: vault.run(args.vault, method=args.method))
-    elif args.prompts is not None:
-        payload = _helper_reply(lambda: promptstore.run(
-            args.prompts, kind=args.kind, item=args.id, model=args.model,
-        ))
+    elif args.vault is not None or args.prompts is not None:
+        if (argv is None) if split is None else split:
+            # Task 011d: the same run, in a worker that a SIGKILL of this process still stops.
+            return worker.run(lambda: main(argv, split=False))
+        if args.vault is not None:
+            payload, stopped = _stoppable_reply(lambda: vault.run(args.vault, method=args.method))
+        else:
+            payload, stopped = _stoppable_reply(lambda: promptstore.run(
+                args.prompts, kind=args.kind, item=args.id, model=args.model,
+            ))
     elif args.read_dropped is not None:
         payload = _dropped_reply(args.read_dropped)
     elif args.usage_history is not None:
@@ -436,15 +611,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         payload = _helper_reply(lambda: settingsbackup.run(args.settings_backup, applet=args.applet))
     elif args.migrate is not None:
         payload = _helper_reply(lambda: legacy.run_operation(args.migrate))
+    elif args.omarchy_setup is not None:
+        item = "keybind" if args.keybind else "autostart" if args.autostart else "bar" if args.bar else None
+        # Review A L4: a stop signal during the configerrors check puts the old bytes back first.
+        payload, stopped = _stoppable_reply(lambda: omarchysetup.run(args.omarchy_setup, item=item, key=args.key))
+    elif args.agents_panel is not None:
+        payload = _helper_reply(lambda: agentspanel.clear(args.keep_providers or ()))
+    elif args.chat_http_warned is not None:
+        payload = _helper_reply(lambda: httpwarned.run(args.chat_http_warned, origin=args.origin, applet=args.applet))
     elif args.catalog:
         payload = catalog_snapshot()
     elif args.detect:
         payload = detect_snapshot()
     else:
+        requested = _provider_ids(args.providers, argument_parser)
         payload = collect_snapshot(
-            provider_ids=_provider_ids(args.providers, argument_parser),
+            provider_ids=requested,
         )
+        # Task 015: the app's usage run (--providers) may ask for Agents-panel records and the bar file.
+        publish = args.providers is not None
     print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+    if publish:
+        agentspanel.publish(payload, requested=requested)  # Flushes the reply first; never raises or prints.
+    if refused:
+        return 2
+    if stopped:
+        return termination.EXIT_CODE
     return 0
 
 
@@ -457,6 +649,20 @@ def _helper_reply(action) -> dict[str, object]:
         return action()
     except Exception:  # noqa: BLE001 - fail closed with a code only
         return {"ok": False, "error": "os-error"}
+
+
+def _stoppable_reply(action) -> tuple[dict[str, object], bool]:
+    """--vault and --prompts, the flows whose children can wait for the user (task 011c).
+
+    SIGTERM, SIGHUP and SIGINT stop the run at its next wait point. By the time
+    Stopped gets here the flow has stopped its own children and undone the
+    unfinished step; the reply is fixed, and so is the exit status (main).
+    """
+    with termination.handling():
+        try:
+            return _helper_reply(action), False
+        except termination.Stopped:
+            return termination.reply(), True
 
 
 def _dropped_reply(value: str) -> dict[str, object]:

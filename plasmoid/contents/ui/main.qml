@@ -20,6 +20,7 @@ import "UsageLogic.js" as UsageLogic
 import "UsageHistory.js" as UsageHistory
 import "InstallInfo.js" as InstallInfo
 import "SettingsBackup.js" as SettingsBackup
+import "Host.js" as Host
 
 PlasmoidItem {
     id: root
@@ -196,7 +197,10 @@ PlasmoidItem {
     // -1 until Component.onCompleted has read the configuration.
     property int chatGeneration: -1
     property string chatModeSeen: "memory"
-    readonly property int chatAppletId: ChatStorage.validInt(Plasmoid.id)
+    // double, not int: the hearthwire-hyprland app's id is 2147483648 (2**31),
+    // which an int would wrap to -2147483648; a whole double prints as plain
+    // digits, so the helper commands and profile names stay exact.
+    readonly property double chatAppletId: ChatStorage.validInt(Plasmoid.id)
     readonly property string chatProfileName:
         ChatStorage.profileName(root.chatAppletId, root.chatGeneration)
     // Same rule as the helper: $XDG_RUNTIME_DIR, else nothing (memory only).
@@ -214,6 +218,10 @@ PlasmoidItem {
     property var chatVaultMissing: []
     // The KDE Wallet key slot as status reports it: "", set-up, off, unavailable.
     property string chatVaultWallet: ""
+    // The app's keyring (Secret Service) as status reports it: "" or
+    // "secret-service", and how it stores secrets: "", plain, encrypted, unknown.
+    property string chatVaultKeyring: ""
+    property string chatVaultKeyringStorage: ""
     // Settings → General → Unlock with; used only when the slot is set up.
     readonly property string chatUnlockSetting:
         ChatStorage.normalizeUnlockMethod(Plasmoid.configuration.chatVaultUnlock)
@@ -1192,6 +1200,8 @@ PlasmoidItem {
                 root.chatVaultState = reply.state
                 root.chatVaultMissing = reply.missing || []
                 root.chatVaultWallet = reply.wallet || ""
+                root.chatVaultKeyring = reply.keyring || ""
+                root.chatVaultKeyringStorage = reply.keyringStorage || ""
             } else {
                 root.chatVaultState = "error"
                 root.chatVaultError = reply.error || "failed"
@@ -1702,6 +1712,86 @@ PlasmoidItem {
         zoomWriteTimer.restart()
     }
 
+    // In the Plasma widget the confirmed list lives in the helper's private
+    // store (--chat-http-warned); the app keeps it in its settings file.
+    property bool chatWarnedViaHelper: !Host.isApp
+    // What the helper last reported; empty until the first list/import reply
+    // (until then no site counts as confirmed, so the warning shows).
+    property var chatWarnedList: []
+    // Helper jobs, one at a time: {op: "import"|"list"|"add", origin}.
+    property var chatWarnedQueue: []
+    property string chatWarnedOp: ""
+    property string chatWarnedSourceName: ""
+    property double chatWarnedRun: 0
+
+    // The http sites whose insecure warning the user confirmed (origins).
+    readonly property var chatHttpWarnedSites: root.chatWarnedViaHelper
+        ? root.chatWarnedList : ChatSites.cleanWarnedSites(Plasmoid.configuration.chatHttpWarnedSites)
+
+    // Open on the insecure-http warning (ChatWebView): remember the site so
+    // it is not asked again. Only a valid http origin is stored, at most 200.
+    function chatHttpSiteAcknowledged(origin) {
+        if (typeof origin !== "string" || ChatSites.httpWarnOrigin(origin) !== origin)
+            return
+        if (root.chatWarnedViaHelper) {
+            // Queued behind a load that is still running, so it is not lost.
+            root.chatWarnedEnqueue({op: "add", origin: origin})
+            return
+        }
+        Plasmoid.configuration.chatHttpWarnedSites = ChatSites.addWarnedSite(root.chatHttpWarnedSites, origin)
+    }
+
+    // Widget start: an old list in Plasma's config file moves into the
+    // helper's store first (the helper reads it itself); then the list loads.
+    function chatWarnedStart() {
+        if (!root.chatWarnedViaHelper)
+            return
+        var old = Plasmoid.configuration.chatHttpWarnedSites
+        if (old !== undefined && old !== null && old.length > 0)
+            root.chatWarnedEnqueue({op: "import", origin: ""})
+        root.chatWarnedEnqueue({op: "list", origin: ""})
+    }
+
+    function chatWarnedEnqueue(job) {
+        root.chatWarnedQueue = root.chatWarnedQueue.concat([job])
+        if (root.chatWarnedOp === "")
+            Qt.callLater(root.chatWarnedNext)
+    }
+
+    function chatWarnedNext() {
+        if (root.chatWarnedOp !== "" || root.chatWarnedQueue.length === 0)
+            return
+        var job = root.chatWarnedQueue[0]
+        root.chatWarnedQueue = root.chatWarnedQueue.slice(1)
+        root.chatWarnedRun = ChatStorage.nextRun(root.chatWarnedRun)
+        var command = ChatSites.warnedCommand(job.op, root.chatWarnedRun, Plasmoid.id, job.origin)
+        if (command === "") {
+            Qt.callLater(root.chatWarnedNext)
+            return
+        }
+        root.chatWarnedOp = job.op
+        root.chatWarnedSourceName = command
+        warnedSource.connectSource(command)
+    }
+
+    // Replies are checked (ChatSites.parseWarnedReply); a failure is dropped
+    // without a word (never a value), and an import that failed leaves the old
+    // key alone to be tried at the next start.
+    function chatWarnedFinish(op, exitCode, stdout) {
+        root.chatWarnedOp = ""
+        root.chatWarnedSourceName = ""
+        var reply = ChatSites.parseWarnedReply(exitCode, stdout)
+        if (reply.ok) {
+            root.chatWarnedList = reply.origins
+            if (op === "import") {
+                Plasmoid.configuration.chatHttpWarnedSites = []
+                // The import's answer is the full list: no separate load.
+                root.chatWarnedQueue = root.chatWarnedQueue.filter(function (job) { return job.op !== "list" })
+            }
+        }
+        Qt.callLater(root.chatWarnedNext)
+    }
+
     // direction: +1 bigger, -1 smaller, 0 back to 100%.
     function stepSiteZoom(siteId, direction) {
         root.setSiteZoom(siteId, SettingsLogic.zoomStep(
@@ -1990,6 +2080,19 @@ PlasmoidItem {
         }
     }
 
+    // The confirmed http sites; only stdout's checked fields are used.
+    Plasma5Support.DataSource {
+        id: warnedSource
+        engine: "executable"
+        connectedSources: []
+        onNewData: (source, data) => {
+            warnedSource.disconnectSource(source)
+            if (source !== root.chatWarnedSourceName)
+                return
+            root.chatWarnedFinish(root.chatWarnedOp, data["exit code"], data["stdout"])
+        }
+    }
+
     // Exports only; only stdout's checked fields are used.
     Plasma5Support.DataSource {
         id: backupSource
@@ -2136,13 +2239,6 @@ PlasmoidItem {
         }
     }
 
-    Timer {
-        id: firstRunSettingsTimer
-        interval: 1200
-        repeat: false
-        onTriggered: Plasmoid.internalAction("configure").trigger()
-    }
-
     // Settings schema 2 -> 3, once: the reading boxes now filter the Usage
     // tab. A choice saved for the hover popup moves to tooltipMetrics (unless
     // it has its own), and the Usage tab shows every reading again.
@@ -2167,7 +2263,6 @@ PlasmoidItem {
             Plasmoid.configuration.configSchemaVersion = 3
         if (!Plasmoid.configuration.initialSetupComplete) {
             Plasmoid.configuration.initialSetupComplete = true
-            firstRunSettingsTimer.start()
         }
         root.syncChatSite()
         root.popupTab = SettingsLogic.normalizeDefaultTab(Plasmoid.configuration.popupDefaultTab)
@@ -2178,6 +2273,8 @@ PlasmoidItem {
         root.libraryRun = ChatStorage.firstRun(Date.now(), Math.random())
         root.droppedRun = ChatStorage.firstRun(Date.now(), Math.random())
         root.historyRun = ChatStorage.firstRun(Date.now(), Math.random())
+        root.chatWarnedRun = ChatStorage.firstRun(Date.now(), Math.random())
+        root.chatWarnedStart()
         root.historyStart()
         root.historyPayOwed()
         root.checkInstall()
@@ -2262,6 +2359,19 @@ PlasmoidItem {
             if (root.chatShown && root.chatStorageMode === "encrypted" && root.chatVaultState !== "")
                 root.chatEnqueue(["status"])
         }
+    }
+    // The folder's state can change while the popup stays open (the app's
+    // window never collapses; the widget's popup may stay open too): Delete
+    // encrypted folder in Settings. Showing the Chat tab again reads it.
+    onShownTabChanged: {
+        if (root.shownTab === "chat" && root.chatShown)
+            root.vaultMayHaveChanged()
+    }
+    // The app calls this when its Settings window closes: the folder may
+    // have been deleted or changed there while the Chat tab stayed shown.
+    function vaultMayHaveChanged() {
+        if (root.chatShown && root.chatStorageMode === "encrypted" && root.chatVaultState !== "")
+            root.chatEnqueue(["status"], true)
     }
     onChatSiteIdsChanged: {
         root.syncChatSite()

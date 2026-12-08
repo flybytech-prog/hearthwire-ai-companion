@@ -6,6 +6,7 @@ import org.kde.plasma.extras as PlasmaExtras
 import org.kde.kirigami as Kirigami
 import "ChatSites.js" as ChatSites
 import "ChatStorage.js" as ChatStorage
+import "Host.js" as Host
 import "OllamaChat.js" as OllamaChat
 
 // Chat tab body. Qt WebEngine is only reached through the Loader below, so
@@ -29,7 +30,7 @@ ColumnLayout {
     // True while the Chat tab is shown in the open popup.
     property bool current: false
     // Only makes the Local owner check's helper source name unique.
-    property int appletId: 0
+    property double appletId: 0
 
     // Saved sign-ins, all runtime state owned by main.qml.
     property string storageMode: "memory"
@@ -40,7 +41,7 @@ ColumnLayout {
     // What the web view builds each site's folder and name from, and the
     // sites whose folder is prepared (main.qml).
     property string runtimeDir: ""
-    property int storageApplet: -1
+    property double storageApplet: -1
     property int storageGeneration: -1
     property var preparedSites: []
     // Sites whose saved folder a Clear <site> data still has to delete
@@ -71,6 +72,10 @@ ColumnLayout {
     property url webSource: Qt.resolvedUrl("ChatWebView.qml")
     // Per-site zoom {siteId: factor}, owned by main.qml.
     property var zoomMap: ({})
+    // Origins whose insecure (http) warning was confirmed before, and the
+    // signal that stores one more (main.qml's chatHttpWarnedSites).
+    property var httpWarnedSites: []
+    signal httpSiteAcknowledged(string origin)
     // Split view (runtime only): a second pane shows siteIdB.
     property bool splitActive: false
     property string siteIdB: ""
@@ -386,21 +391,21 @@ ColumnLayout {
         case "unlock":
             return i18n("Unlocking… Answer the passphrase window.")
         case "unlock-wallet":
-            return i18n("Unlocking with KDE Wallet… If KDE Wallet asks for its password, answer its window.")
+            return Host.isApp ? i18n("Unlocking with the keyring… If it asks for its password, answer its window.") : i18n("Unlocking with KDE Wallet… If KDE Wallet asks for its password, answer its window.")
         case "auto-unlock":
-            return i18n("Unlocking with KDE Wallet…")
+            return Host.isApp ? i18n("Unlocking with the keyring…") : i18n("Unlocking with KDE Wallet…")
         case "add-key":
-            return i18n("Setting up KDE Wallet… Answer the passphrase window.")
+            return Host.isApp ? i18n("Setting up the keyring… Answer the passphrase window.") : i18n("Setting up KDE Wallet… Answer the passphrase window.")
         case "not-set-up":
-            return i18n("KDE Wallet has no key for the encrypted folder. Set it up again, or use your passphrase.")
+            return Host.isApp ? i18n("The keyring has no key for the encrypted folder. Set it up again, or use your passphrase.") : i18n("KDE Wallet has no key for the encrypted folder. Set it up again, or use your passphrase.")
         case "wallet-mismatch":
-            return i18n("The key in KDE Wallet no longer opens the encrypted folder. Set it up again, or use your passphrase.")
+            return Host.isApp ? i18n("The key in the keyring no longer opens the encrypted folder. Set it up again, or use your passphrase.") : i18n("The key in KDE Wallet no longer opens the encrypted folder. Set it up again, or use your passphrase.")
         case "wallet-disabled":
-            return i18n("KDE Wallet is turned off. Use your passphrase instead.")
+            return Host.isApp ? i18n("No keyring is running. Use your passphrase instead.") : i18n("KDE Wallet is turned off. Use your passphrase instead.")
         case "wallet-failed":
-            return i18n("Couldn't get the key from KDE Wallet. Use your passphrase instead.")
+            return Host.isApp ? i18n("Couldn't get the key from the keyring. Use your passphrase instead.") : i18n("Couldn't get the key from KDE Wallet. Use your passphrase instead.")
         case "wallet-write-failed":
-            return i18n("Couldn't save the key in KDE Wallet. Use your passphrase.")
+            return Host.isApp ? i18n("Couldn't save the key in the keyring. Use your passphrase.") : i18n("Couldn't save the key in KDE Wallet. Use your passphrase.")
         case "wait":
         case "lock":
             return i18n("Locking the encrypted folder…")
@@ -438,6 +443,8 @@ ColumnLayout {
             return i18n("The encrypted folder is damaged and can't be opened.")
         case "legacy-data":
             return i18n("Saved sign-ins from the previous version haven't been moved yet. Run the installer again with --restart-plasma.")
+        case "bad-frontend":
+            return i18n("The helper refused this request. Install hearthwire-helper and hearthwire-hyprland of the same version.")
         case "delete-failed":
             return i18n("Couldn't delete the encrypted folder because it is still in use. Close Chat in other Hearthwire widgets, then delete it in Settings → General → Encrypted folder → Show folder actions.")
         case "":
@@ -784,13 +791,35 @@ ColumnLayout {
         }
     }
 
-    // A page asked to open an address in the system browser. Nothing opens
-    // until Open is clicked; the host is ASCII and plain text.
+    // A page (or the toolbar, for an http page) asked to open an address in
+    // the system browser. Nothing opens until Open is clicked, and Open
+    // stays off for a moment each time the prompt appears or changes, so a
+    // click already on its way can't confirm it. The host is ASCII and plain
+    // text.
     Rectangle {
         id: externalPrompt
         objectName: "externalPrompt"
         Layout.fillWidth: true
         readonly property string host: chatView.web ? chatView.web.externalHost : ""
+        readonly property string url: chatView.web ? chatView.web.externalUrl : ""
+        readonly property bool insecure: !!chatView.web && chatView.web.externalInsecure === true
+        // How long Open stays off (ms); overridable by tests only.
+        property int armDelay: 700
+        property bool armed: false
+        function rearm() {
+            externalPrompt.armed = false
+            if (externalPrompt.visible)
+                armTimer.restart()
+            else
+                armTimer.stop()
+        }
+        onVisibleChanged: externalPrompt.rearm()
+        onUrlChanged: externalPrompt.rearm()
+        Timer {
+            id: armTimer
+            interval: externalPrompt.armDelay
+            onTriggered: externalPrompt.armed = true
+        }
         visible: !!chatView.web && chatView.web.externalUrl !== "" && host !== ""
         implicitHeight: externalRow.implicitHeight + Kirigami.Units.smallSpacing * 2
         color: Kirigami.Theme.neutralBackgroundColor
@@ -819,12 +848,15 @@ ColumnLayout {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
-                text: i18n("Open %1 in your browser?", externalPrompt.host)
+                text: externalPrompt.insecure
+                    ? i18n("This page uses http, which is not secure. Anyone on the network can read or change it. Open %1 in your browser anyway?", externalPrompt.host)
+                    : i18n("Open %1 in your browser?", externalPrompt.host)
             }
             PlasmaComponents.ToolButton {
                 objectName: "externalOpen"
                 icon.name: "internet-web-browser"
                 text: i18n("Open")
+                enabled: externalPrompt.armed
                 onClicked: chatView.web.acceptExternal()
             }
             PlasmaComponents.ToolButton {
@@ -931,6 +963,8 @@ ColumnLayout {
                 webLoader.item.customUrls = Qt.binding(function () { return chatView.customUrls })
                 webLoader.item.userSites = Qt.binding(function () { return chatView.userSites })
                 webLoader.item.zoomMap = Qt.binding(function () { return chatView.zoomMap })
+                webLoader.item.httpWarnedSites = Qt.binding(function () { return chatView.httpWarnedSites })
+                webLoader.item.httpSiteAcknowledged.connect(chatView.httpSiteAcknowledged)
                 webLoader.item.siteIds = Qt.binding(function () { return chatView.siteIds })
                 webLoader.item.siteId = Qt.binding(function () { return chatView.siteId })
                 webLoader.item.siteIdB = Qt.binding(function () { return chatView.siteIdB })
@@ -1008,11 +1042,13 @@ ColumnLayout {
                     case "busy":
                         return storageCard.message
                     case "create":
-                        return i18n("Your sign-ins are kept in an encrypted folder. You choose its passphrase now and enter it once per Plasma session. If you forget it, the saved data can't be recovered.")
+                        return Host.isApp
+                            ? i18n("Your sign-ins are kept in an encrypted folder. You choose its passphrase now and enter it once per sign-in. If you forget it, the saved data can't be recovered.")
+                            : i18n("Your sign-ins are kept in an encrypted folder. You choose its passphrase now and enter it once per Plasma session. If you forget it, the saved data can't be recovered.")
                     case "unlock":
                         return chatView.unlockMethod === "wallet"
-                            ? i18n("Open them with KDE Wallet for this Plasma session.")
-                            : i18n("Enter your passphrase to open them for this Plasma session.")
+                            ? (Host.isApp ? i18n("Open them with the keyring.") : i18n("Open them with KDE Wallet for this Plasma session."))
+                            : (Host.isApp ? i18n("Enter your passphrase to open them for this session.") : i18n("Enter your passphrase to open them for this Plasma session."))
                     case "install":
                         return ChatStorage.hasInstallCommand(chatView.installDistro)
                             ? i18n("The encrypted folder for saved sign-ins needs some tools that aren't installed. Install them with this command, then check again:")
@@ -1063,14 +1099,14 @@ ColumnLayout {
                     textFormat: Text.PlainText
                     horizontalAlignment: Text.AlignHCenter
                     opacity: 0.72
-                    text: i18n("A KDE Wallet key is set up but not applied. Apply KDE Wallet under Settings → General → Privacy to use it, or remove the key there.")
+                    text: Host.isApp ? i18n("A keyring key is set up but not applied. Apply the keyring under Settings → General → Privacy to use it, or remove the key there.") : i18n("A KDE Wallet key is set up but not applied. Apply KDE Wallet under Settings → General → Privacy to use it, or remove the key there.")
                 }
                 PlasmaComponents.Button {
                     objectName: "unlockButton"
                     Layout.fillWidth: true
                     visible: storageCard.view === "unlock"
                     icon.name: "unlock"
-                    text: chatView.unlockMethod === "wallet" ? i18n("Unlock with KDE Wallet")
+                    text: chatView.unlockMethod === "wallet" ? (Host.isApp ? i18n("Unlock with keyring") : i18n("Unlock with KDE Wallet"))
                         : chatView.card.message === "wrong-passphrase" ? i18n("Try again…") : i18n("Unlock…")
                     onClicked: chatView.storageRequest("unlock")
                 }
@@ -1089,7 +1125,7 @@ ColumnLayout {
                     visible: storageCard.view === "unlock" && chatView.walletChosen
                         && (chatView.card.message === "wallet-mismatch" || chatView.card.message === "not-set-up")
                     icon.name: "configure"
-                    text: i18n("Set up KDE Wallet again…")
+                    text: Host.isApp ? i18n("Set up keyring again…") : i18n("Set up KDE Wallet again…")
                     onClicked: chatView.storageRequest("wallet-setup")
                 }
                 PlasmaComponents.Button {
