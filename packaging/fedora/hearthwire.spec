@@ -106,10 +106,12 @@ install -Dpm 0644 assets/hearthwire.notifyrc %{buildroot}%{_datadir}/knotificati
 
 %changelog
 * Tue Dec 08 2026 flybytech-prog <104578369+flybytech-prog@users.noreply.github.com> - 1.2.1-1
-- Same changes as 1.2.0, which was never published (the v1.2.0 tag could not be released on GitHub)
+- Same changes as 1.2.0, which was never published (the v1.2.0 tag could not
+  be released on GitHub)
 
 * Tue Dec 08 2026 flybytech-prog <104578369+flybytech-prog@users.noreply.github.com> - 1.2.0-1
-- The helper also serves the new Hyprland/Omarchy app (hearthwire-hyprland, Arch)
+- The helper also serves the new Hyprland/Omarchy app (hearthwire-hyprland,
+  Arch)
 - Helper options for the app's keyring unlock and Omarchy extras
 
 * Mon Nov 16 2026 flybytech-prog <104578369+flybytech-prog@users.noreply.github.com> - 1.1.0-1
