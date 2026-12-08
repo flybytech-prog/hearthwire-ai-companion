@@ -24,6 +24,7 @@
   from it), all in SHA256SUMS and the attestation, never the app package.
 """
 
+import email.utils
 import hashlib
 import io
 import json
@@ -36,6 +37,7 @@ import sys
 import tarfile
 import textwrap
 import tomllib
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -277,6 +279,49 @@ def test_proof_a_version_mismatch_is_caught():
     bumped = re.sub(r"(?m)^pkgrel=\S+", "pkgrel=2", pkgbuild)
     assert version_problems(version, recipe_versions(bumped, spec, changelog, metadata)) == [
         "package releases differ: ['1', '2']"]
+
+
+def changelog_problems(debian, spec, version):
+    """Order, width and top version of the Debian changelog and the RPM %changelog."""
+    problems = []
+    versions = re.findall(r"(?m)^hearthwire \(([^)]+)\) ", debian)
+    dates = re.findall(r"(?m)^ -- .*>  (.+)$", debian)
+    entries = list(zip(versions, dates))
+    stamps = [email.utils.parsedate_to_datetime(date) for _, date in entries]
+    if not entries or entries[0][0].split("-")[0] != version:
+        problems.append(f"debian top entry is not {version}")
+    problems += [f"debian entry {entries[i + 1][0]} is not older than {entries[i][0]}"
+                 for i in range(len(stamps) - 1) if not stamps[i] > stamps[i + 1]]
+    problems += [f"debian line {n} is over 80 columns" for n, line in enumerate(debian.splitlines(), 1)
+                 if len(line) > 80 and not line.startswith(" -- ")]
+    log = spec.split("%changelog", 1)[1].strip().splitlines()
+    heads = [line for line in log if line.startswith("* ")]
+    days = [datetime.strptime(" ".join(h.split()[1:5]), "%a %b %d %Y") for h in heads]
+    if not heads or not heads[0].endswith(f" - {version}-1"):
+        problems.append(f"spec top entry is not {version}")
+    problems += [f"spec entry {i + 1} is older than entry {i + 2}"
+                 for i in range(len(days) - 1) if days[i] < days[i + 1]]
+    problems += [f"spec line {n} is over 80 columns" for n, line in enumerate(log, 1)
+                 if len(line) > 80 and not line.startswith("* ")]
+    return problems
+
+
+def test_the_changelogs_are_ordered_narrow_and_start_at_the_project_version():
+    _, spec, changelog, _ = _texts()
+    assert changelog_problems(changelog, spec, _pyproject_version()) == []
+
+
+def test_proof_a_flat_date_a_wide_line_or_a_stale_top_is_caught():
+    _, spec, changelog, _ = _texts()
+    version = _pyproject_version()
+    flat = changelog.replace("18:00:00", "12:00:00")
+    assert "debian entry 1.2.0-1 is not older than 1.2.1-1" in changelog_problems(flat, spec, version)
+    wide = changelog.replace("  * Same changes", "  * " + "x" * 80 + " Same changes", 1)
+    assert any("over 80" in p for p in changelog_problems(wide, spec, version))
+    assert changelog_problems(changelog, spec, "9.9.9") == [
+        "debian top entry is not 9.9.9", "spec top entry is not 9.9.9"]
+    swapped = spec.replace("Tue Dec 08 2026", "Mon Nov 02 2026", 1)
+    assert "spec entry 1 is older than entry 2" in changelog_problems(changelog, swapped, version)
 
 
 def test_the_download_names_in_the_readme_and_notes_match_the_packages():
