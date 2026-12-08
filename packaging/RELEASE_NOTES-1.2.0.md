@@ -13,7 +13,9 @@ its own package, `hearthwire-helper`, which the widget and the app both use.
   and the built-in Ollama chat, in Qt WebEngine with Chromium's sandbox on.
   The same privacy rules as in the widget: in-memory profiles by default,
   every permission denied, links open in your browser only after you
-  confirm.
+  confirm. Qt WebEngine gets Chrome's security fixes a few weeks late, so
+  keep `qt6-webengine` updated (6.140.1 is due) and use Chat only with
+  sites you trust.
 - **A passphrase window of its own.** For Stay signed in the app uses
   `hearthwire-askpass`, a small hardened window installed under
   `/usr/lib/hearthwire-hyprland/`. The helper runs it only while the file and
