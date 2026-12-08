@@ -23,7 +23,7 @@
 # share/applications/hearthwire-hyprland.desktop. The icon "hearthwire" ships
 # with hearthwire-helper, not here; tests and planted plugins never install.
 cmake_minimum_required(VERSION 3.21)
-project(hearthwire-hyprland VERSION 1.2.0 LANGUAGES CXX)
+project(hearthwire-hyprland VERSION 1.2.1 LANGUAGES CXX)
 include(GNUInstallDirs)
 
 if(CMAKE_BINARY_DIR STREQUAL CMAKE_SOURCE_DIR)

@@ -547,8 +547,8 @@ unlock that folder with your keyring, and Ollama for the Ollama chat.
 
 Download these files from the
 [latest release](https://github.com/flybytech-prog/hearthwire-ai-companion/releases/latest)
-into one empty folder: `SHA256SUMS`, `hearthwire-helper-1.2.0-1-any.pkg.tar.zst`
-(the helper), `hearthwire-1.2.0.tar.gz` (the source) and
+into one empty folder: `SHA256SUMS`, `hearthwire-helper-1.2.1-1-any.pkg.tar.zst`
+(the helper), `hearthwire-1.2.1.tar.gz` (the source) and
 `PKGBUILD-hearthwire-hyprland`. Then check them, install the helper, and build
 and install the app:
 
@@ -556,31 +556,31 @@ and install the app:
 # 1. Required: the release workflow signed SHA256SUMS (needs the GitHub CLI)
 gh attestation verify ./SHA256SUMS --repo flybytech-prog/hearthwire-ai-companion \
   --signer-workflow flybytech-prog/hearthwire-ai-companion/.github/workflows/release.yml \
-  --source-ref refs/tags/v1.2.0 --deny-self-hosted-runners
+  --source-ref refs/tags/v1.2.1 --deny-self-hosted-runners
 
 # 2. Required: every file you downloaded matches the checked SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 
 # 3. The helper, then the app
-sudo pacman -U ./hearthwire-helper-1.2.0-1-any.pkg.tar.zst
+sudo pacman -U ./hearthwire-helper-1.2.1-1-any.pkg.tar.zst
 mv PKGBUILD-hearthwire-hyprland PKGBUILD
 makepkg -si
 ```
 
 Both checks are needed, in this order. Step 1 proves that `SHA256SUMS` was
-made by this repository's release workflow for the tag `v1.2.0` on GitHub's
+made by this repository's release workflow for the tag `v1.2.1` on GitHub's
 own runners; step 2 then ties every other file to it. `sha256sum` alone only
 catches a broken download: anyone who can swap the files can swap
 `SHA256SUMS` too. The release's PKGBUILD also carries the source file's
-sha256, so `makepkg` refuses any other `hearthwire-1.2.0.tar.gz`.
+sha256, so `makepkg` refuses any other `hearthwire-1.2.1.tar.gz`.
 
 If the 1.1.0 Plasma widget is installed on the same computer, install the
-helper together with the 1.2.0 widget in step 3, in one command (pacman
+helper together with the 1.2.1 widget in step 3, in one command (pacman
 refuses the helper alone, because it takes over files of the old widget
 package):
 
 ```bash
-sudo pacman -U ./hearthwire-helper-1.2.0-1-any.pkg.tar.zst ./hearthwire-1.2.0-1-any.pkg.tar.zst
+sudo pacman -U ./hearthwire-helper-1.2.1-1-any.pkg.tar.zst ./hearthwire-1.2.1-1-any.pkg.tar.zst
 ```
 
 `makepkg -si` builds the app from the checked source file next to the
@@ -593,12 +593,12 @@ Plasma widget on the same computer, install `hearthwire` from the release too
 
 ### Upgrading
 
-**Later app versions (1.2.0 and on).** The app and the widget each need the
+**Later app versions (1.2.1 and on).** The app and the widget each need the
 helper of exactly their own version, so pacman can only move all of them at
 once: build the new app first, then install the new helper, the new widget
 (only if you have the widget) and the new app in **one** `pacman -U`. In an
 empty folder with the new release's files, checked as in steps 1 and 2 above
-(`VERSION` is the new version, for example `1.2.1`):
+(`VERSION` is the new version, for example `1.2.2`):
 
 ```bash
 mv PKGBUILD-hearthwire-hyprland PKGBUILD
@@ -619,8 +619,8 @@ sign-ins and Omarchy extras stay as they are.
 
 **From 1.1.0:**
 
-- **The Plasma widget (Arch).** 1.1.0 was one `hearthwire` package; 1.2.0
-  moves the helper into `hearthwire-helper`. Install both 1.2.0 files in one
+- **The Plasma widget (Arch).** 1.1.0 was one `hearthwire` package; 1.2.1
+  moves the helper into `hearthwire-helper`. Install both 1.2.1 files in one
   `pacman -U` command (see below). The new helper package takes over files the
   old widget package owned, and pacman only allows that when both are in the
   same transaction. Restart Plasma afterwards.
@@ -629,7 +629,7 @@ sign-ins and Omarchy extras stay as they are.
   install the app with `makepkg -si` as in [Install](#install).
 - **Fedora and Ubuntu** keep one `hearthwire` package; install the new file as
   usual.
-- **Going back to 1.1.0** on Arch: remove the 1.2.0 packages first
+- **Going back to 1.1.0** on Arch: remove the 1.2.1 packages first
   (`sudo pacman -R hearthwire-hyprland hearthwire hearthwire-helper`, leaving
   out the ones you don't have), then install the 1.1.0 package. Your data
   stays.
@@ -679,19 +679,19 @@ together with `SHA256SUMS`, check it, and install it:
 # 1. Required: the release workflow signed SHA256SUMS (needs the GitHub CLI)
 gh attestation verify ./SHA256SUMS --repo flybytech-prog/hearthwire-ai-companion \
   --signer-workflow flybytech-prog/hearthwire-ai-companion/.github/workflows/release.yml \
-  --source-ref refs/tags/v1.2.0 --deny-self-hosted-runners
+  --source-ref refs/tags/v1.2.1 --deny-self-hosted-runners
 
 # 2. Required: your download matches the checked SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 
 # Arch Linux, CachyOS, Manjaro: the helper and the widget, together (one command)
-sudo pacman -U ./hearthwire-helper-1.2.0-1-any.pkg.tar.zst ./hearthwire-1.2.0-1-any.pkg.tar.zst
+sudo pacman -U ./hearthwire-helper-1.2.1-1-any.pkg.tar.zst ./hearthwire-1.2.1-1-any.pkg.tar.zst
 
 # Fedora KDE (Fedora 43 and 44)
-sudo dnf install ./hearthwire-1.2.0-1.fc44.noarch.rpm
+sudo dnf install ./hearthwire-1.2.1-1.fc44.noarch.rpm
 
 # Kubuntu / Ubuntu 26.04 LTS (the first Ubuntu LTS with Plasma 6)
-sudo apt install ./hearthwire_1.2.0-1_all.deb
+sudo apt install ./hearthwire_1.2.1-1_all.deb
 ```
 
 Then right-click the panel, choose **Add Widgets…**, search for

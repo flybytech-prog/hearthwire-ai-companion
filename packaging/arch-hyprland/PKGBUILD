@@ -4,10 +4,10 @@
 # desktop shell, no bar needed). Built from the same source tarball as the
 # helper and the widget (packaging/arch/PKGBUILD). It needs hearthwire-helper
 # of the same version: install the release's prebuilt helper package with
-# `sudo pacman -U` first (with the 1.2.0 widget package in the same command
+# `sudo pacman -U` first (with the 1.2.1 widget package in the same command
 # if the 1.1.0 widget is installed), then build and install the app:
 #
-#   packaging/source-archive.sh v1.2.0 packaging/arch-hyprland
+#   packaging/source-archive.sh v1.2.1 packaging/arch-hyprland
 #   cd packaging/arch-hyprland && makepkg -si
 #
 # Upgrading later: build first, then install the new helper, the new widget
@@ -18,7 +18,7 @@
 # on in Settings have their own Remove).
 
 pkgname=hearthwire-hyprland
-pkgver=1.2.0
+pkgver=1.2.1
 pkgrel=1
 pkgdesc="AI companion app for Hyprland and Omarchy: AI subscription usage meters and chats with AI sites"
 arch=('x86_64')

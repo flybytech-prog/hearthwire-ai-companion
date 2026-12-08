@@ -22,7 +22,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "packaging" / "check-install-app.sh"
 BAR = ROOT / "app" / "omarchy-bar" / "hearthwire-usage"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 APP = "usr/bin/hearthwire-hyprland"
 ASKPASS = "usr/lib/hearthwire-hyprland/hearthwire-askpass"
 
@@ -83,7 +83,7 @@ EXPECTED_LIST = """/usr/
 /usr/share/licenses/hearthwire-hyprland/
 /usr/share/licenses/hearthwire-hyprland/LICENSE
 """
-INSTALLED = "hearthwire-hyprland 1.2.0-1\nhearthwire-helper 1.2.0-1\n"
+INSTALLED = "hearthwire-hyprland 1.2.1-1\nhearthwire-helper 1.2.1-1\n"
 
 STAT_STAND_IN = """#!/bin/sh
 # Test stand-in: the real stat, with the owner shown as root (0) unless the
@@ -345,9 +345,9 @@ def test_a_plasma_package_alongside_fails(system, package):
 
 
 @pytest.mark.parametrize(("installed", "expected"), [
-    ("hearthwire-hyprland 1.2.0-1\n", "hearthwire-helper is not installed"),
-    ("hearthwire-hyprland 1.2.0-1\nhearthwire-helper 1.1.0-1\n", "hearthwire-helper is 'hearthwire-helper 1.1.0-1'"),
-    ("hearthwire-helper 1.2.0-1\n", "hearthwire-hyprland is not installed"),
+    ("hearthwire-hyprland 1.2.1-1\n", "hearthwire-helper is not installed"),
+    ("hearthwire-hyprland 1.2.1-1\nhearthwire-helper 1.1.0-1\n", "hearthwire-helper is 'hearthwire-helper 1.1.0-1'"),
+    ("hearthwire-helper 1.2.1-1\n", "hearthwire-hyprland is not installed"),
 ])
 def test_the_packages_must_be_this_version(system, installed, expected):
     _, packages, _, run = system
@@ -394,7 +394,7 @@ def test_the_helpers_icon_must_be_there(system):
 
 
 def test_usage_errors_exit_2():
-    for arguments in ([], ["--root"], ["1.2.0", "extra"], ["--root", "/x"]):
+    for arguments in ([], ["--root"], ["1.2.1", "extra"], ["--root", "/x"]):
         completed = subprocess.run(["sh", str(SCRIPT), *arguments], capture_output=True, text=True, timeout=30,
                                    env={"PATH": "/usr/bin:/bin"}, check=False)
         assert completed.returncode == 2, arguments
