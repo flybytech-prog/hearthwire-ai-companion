@@ -1,3 +1,9 @@
+hearthwire (1.2.1-1) resolute; urgency=medium
+
+  * Same changes as 1.2.0, which was never published (the v1.2.0 tag could not be released on GitHub).
+
+ -- flybytech-prog <104578369+flybytech-prog@users.noreply.github.com>  Tue, 08 Dec 2026 12:00:00 +0000
+
 hearthwire (1.2.0-1) resolute; urgency=medium
 
   * The helper also serves the new Hyprland/Omarchy app (hearthwire-hyprland, Arch).
