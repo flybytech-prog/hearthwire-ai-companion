@@ -446,8 +446,8 @@ def test_the_shell_scripts_parse():
     assert (DEBIAN / "rules").read_text(encoding="utf-8").startswith("#!/usr/bin/make -f\n")
 
 
-@pytest.mark.parametrize("arguments", [[], ["--helper-only"], ["--widget-only", "1.2.0"], ["1.2.0", "--helper-only"],
-                                       ["--helper-only", "1.2.0", "x"]])
+@pytest.mark.parametrize("arguments", [[], ["--helper-only"], ["--widget-only", "1.2.1"], ["1.2.1", "--helper-only"],
+                                       ["--helper-only", "1.2.1", "x"]])
 def test_check_install_usage_errors_exit_2_before_checking_anything(arguments):
     # Only usage: the real checks need an installed package (CI, the lab VM).
     completed = subprocess.run(["sh", str(PACKAGING / "check-install.sh"), *arguments], capture_output=True,
@@ -510,7 +510,7 @@ def _shared_problems(parsed, version):
 
 
 def _bare(depend):
-    """A depends entry without its version ("hearthwire-helper=1.2.0-1" -> "hearthwire-helper")."""
+    """A depends entry without its version ("hearthwire-helper=1.2.1-1" -> "hearthwire-helper")."""
     return re.split(r"[<>=]", depend, maxsplit=1)[0]
 
 
@@ -1946,23 +1946,23 @@ def _sha256(data):
 
 ARCH_RECORD = "Record the packages and their sha256"
 APP_RECORD = "Record the package and its sha256"
-HELPER_PKG = "hearthwire-helper-1.2.0-1-any.pkg.tar.zst"
-WIDGET_PKG = "hearthwire-1.2.0-1-any.pkg.tar.zst"
-APP_PKG = "hearthwire-hyprland-1.2.0-1-x86_64.pkg.tar.zst"
+HELPER_PKG = "hearthwire-helper-1.2.1-1-any.pkg.tar.zst"
+WIDGET_PKG = "hearthwire-1.2.1-1-any.pkg.tar.zst"
+APP_PKG = "hearthwire-hyprland-1.2.1-1-x86_64.pkg.tar.zst"
 
 
 def _record(tmp_path, job, step, files, pkgrel="1"):
     """Run a build job's record step on a staged /build holding FILES {name: bytes or None for a symlink}."""
     build = tmp_path / "build"
     build.mkdir()
-    (build / "PKGBUILD").write_text(f"pkgname=x\npkgver=1.2.0\npkgrel={pkgrel}\n", encoding="utf-8")
+    (build / "PKGBUILD").write_text(f"pkgname=x\npkgver=1.2.1\npkgrel={pkgrel}\n", encoding="utf-8")
     for name, data in files.items():
         if data is None:
             (build / name).symlink_to(build / "PKGBUILD")
         else:
             (build / name).write_bytes(data)
     output = tmp_path / "output"
-    completed = _run_script(_run_block(_step(job, step)), {"VERSION": "1.2.0", "GITHUB_OUTPUT": str(output)},
+    completed = _run_script(_run_block(_step(job, step)), {"VERSION": "1.2.1", "GITHUB_OUTPUT": str(output)},
                             replace=[("/build", str(build))])
     return completed.returncode, _outputs(output)
 
@@ -1975,7 +1975,7 @@ def test_the_arch_build_keeps_exactly_the_two_split_packages_by_name(tmp_path):
 
 
 def test_the_arch_build_names_follow_the_pkgbuilds_pkgrel(tmp_path):
-    files = {"hearthwire-helper-1.2.0-3-any.pkg.tar.zst": b"h", "hearthwire-1.2.0-3-any.pkg.tar.zst": b"w"}
+    files = {"hearthwire-helper-1.2.1-3-any.pkg.tar.zst": b"h", "hearthwire-1.2.1-3-any.pkg.tar.zst": b"w"}
     status, outputs = _record(tmp_path, "arch-build", ARCH_RECORD, files, pkgrel="3")
     assert status == 0
     assert (outputs["helper-file"], outputs["file"]) == tuple(files)
@@ -1984,10 +1984,10 @@ def test_the_arch_build_names_follow_the_pkgbuilds_pkgrel(tmp_path):
 @pytest.mark.parametrize("files, pkgrel", [
     ({WIDGET_PKG: b"w"}, "1"),  # the 1.1.0 shape: one package
     ({HELPER_PKG: b"h"}, "1"),
-    ({HELPER_PKG: b"h", WIDGET_PKG: b"w", "hearthwire-helper-debug-1.2.0-1-any.pkg.tar.zst": b"d"}, "1"),
-    ({HELPER_PKG: b"h", "hearthwire-1.2.0-2-any.pkg.tar.zst": b"w"}, "1"),  # a stray build
+    ({HELPER_PKG: b"h", WIDGET_PKG: b"w", "hearthwire-helper-debug-1.2.1-1-any.pkg.tar.zst": b"d"}, "1"),
+    ({HELPER_PKG: b"h", "hearthwire-1.2.1-2-any.pkg.tar.zst": b"w"}, "1"),  # a stray build
     ({HELPER_PKG: b"h", "hearthwire-1.1.0-1-any.pkg.tar.zst": b"w"}, "1"),
-    ({HELPER_PKG: b"h", "hearthwire-1.2.0-1-x86_64.pkg.tar.zst": b"w"}, "1"),
+    ({HELPER_PKG: b"h", "hearthwire-1.2.1-1-x86_64.pkg.tar.zst": b"w"}, "1"),
     ({HELPER_PKG: None, WIDGET_PKG: b"w"}, "1"),  # a symlink, not a package
     ({HELPER_PKG: b"h", WIDGET_PKG: b"w"}, "1$(id)"),
     ({HELPER_PKG: b"h", WIDGET_PKG: b"w"}, ""),
@@ -2006,9 +2006,9 @@ def test_the_app_build_keeps_exactly_its_one_package_by_name(tmp_path):
 
 @pytest.mark.parametrize("files", [
     {},
-    {APP_PKG: b"a", "hearthwire-hyprland-debug-1.2.0-1-x86_64.pkg.tar.zst": b"d"},  # makepkg's debug split
-    {"hearthwire-hyprland-1.2.0-1-any.pkg.tar.zst": b"a"},
-    {"hearthwire-hyprland-1.2.0-2-x86_64.pkg.tar.zst": b"a"},
+    {APP_PKG: b"a", "hearthwire-hyprland-debug-1.2.1-1-x86_64.pkg.tar.zst": b"d"},  # makepkg's debug split
+    {"hearthwire-hyprland-1.2.1-1-any.pkg.tar.zst": b"a"},
+    {"hearthwire-hyprland-1.2.1-2-x86_64.pkg.tar.zst": b"a"},
     {APP_PKG: None},
 ])
 def test_proof_the_app_build_refuses_any_other_set_of_files(tmp_path, files):
@@ -2250,17 +2250,17 @@ PUBLISH_ASSEMBLE = ("publish", "Check every file against the build outputs and w
 SKIP_LINE = b"sha256sums=('SKIP')\n"
 SPLIT_RECIPE = b"# the split PKGBUILD\npkgbase=hearthwire\nsource=(\"$pkgbase-$pkgver.tar.gz\")\n" + SKIP_LINE
 APP_RECIPE = b"# the app PKGBUILD\npkgname=hearthwire-hyprland\nsource=(\"hearthwire-$pkgver.tar.gz\")\n" + SKIP_LINE + b"\nbuild() {\n  :\n}\n"
-PACKAGES = {"helper": ("HELPER", "hearthwire-helper-1.2.0-1-any.pkg.tar.zst", b"helper package"),
-            "arch": ("ARCH", "hearthwire-1.2.0-1-any.pkg.tar.zst", b"widget package"),
-            "fedora": ("FEDORA", "hearthwire-1.2.0-1.fc44.noarch.rpm", b"rpm"),
-            "ubuntu": ("UBUNTU", "hearthwire_1.2.0-1_all.deb", b"deb")}
+PACKAGES = {"helper": ("HELPER", "hearthwire-helper-1.2.1-1-any.pkg.tar.zst", b"helper package"),
+            "arch": ("ARCH", "hearthwire-1.2.1-1-any.pkg.tar.zst", b"widget package"),
+            "fedora": ("FEDORA", "hearthwire-1.2.1-1.fc44.noarch.rpm", b"rpm"),
+            "ubuntu": ("UBUNTU", "hearthwire_1.2.1-1_all.deb", b"deb")}
 
 
 def _source_tarball(path, members):
-    """A hearthwire-1.2.0.tar.gz with MEMBERS {name under the top folder: bytes, or a str for a symlink target}."""
+    """A hearthwire-1.2.1.tar.gz with MEMBERS {name under the top folder: bytes, or a str for a symlink target}."""
     with tarfile.open(path, "w:gz") as archive:
         for name, data in members.items():
-            info = tarfile.TarInfo(f"hearthwire-1.2.0/{name}")
+            info = tarfile.TarInfo(f"hearthwire-1.2.1/{name}")
             if isinstance(data, str):
                 info.type, info.linkname = tarfile.SYMTYPE, data
                 archive.addfile(info)
@@ -2272,17 +2272,17 @@ def _source_tarball(path, members):
 def _assemble(tmp_path, job_step, members=None, extra=None, wrong=None, stray=False):
     """Stage $RUNNER_TEMP as the downloads leave it and run verify's or publish's assembly step."""
     temp = tmp_path / "runner"
-    env = {"RUNNER_TEMP": str(temp), "VERSION": "1.2.0"}
+    env = {"RUNNER_TEMP": str(temp), "VERSION": "1.2.1"}
     for folder, (prefix, name, data) in PACKAGES.items():
         (temp / folder).mkdir(parents=True)
         (temp / folder / name).write_bytes(data)
         env[f"{prefix}_FILE"] = name
         env[f"{prefix}_SHA256"] = _sha256(b"not it" if wrong == folder else data)
     (temp / "source").mkdir()
-    tarball = temp / "source" / "hearthwire-1.2.0.tar.gz"
+    tarball = temp / "source" / "hearthwire-1.2.1.tar.gz"
     _source_tarball(tarball, members if members is not None else {
         "packaging/arch/PKGBUILD": SPLIT_RECIPE, "packaging/arch-hyprland/PKGBUILD": APP_RECIPE,
-        "packaging/RELEASE_NOTES-1.2.0.md": b"notes\n"})
+        "packaging/RELEASE_NOTES-1.2.1.md": b"notes\n"})
     env["SOURCE_SHA256"] = _sha256(tarball.read_bytes())
     for folder, name in (extra or {}).items():
         (temp / folder / name).write_bytes(b"extra")
@@ -2297,13 +2297,13 @@ def _assemble(tmp_path, job_step, members=None, extra=None, wrong=None, stray=Fa
 def test_the_release_folder_holds_exactly_the_assets_and_their_sums(tmp_path, job_step):
     status, release, _ = _assemble(tmp_path, job_step)
     assert status == 0
-    tarball = (release / "hearthwire-1.2.0.tar.gz").read_bytes()
+    tarball = (release / "hearthwire-1.2.1.tar.gz").read_bytes()
     # The asset PKGBUILDs: the SKIP line, and only it, now holds the tarball's sha256.
     pinned = f"sha256sums=('{hashlib.sha256(tarball).hexdigest()}')\n".encode()
-    expected = {"hearthwire-helper-1.2.0-1-any.pkg.tar.zst": b"helper package",
-                "hearthwire-1.2.0-1-any.pkg.tar.zst": b"widget package",
-                "hearthwire-1.2.0-1.fc44.noarch.rpm": b"rpm", "hearthwire_1.2.0-1_all.deb": b"deb",
-                "hearthwire-1.2.0.tar.gz": tarball,
+    expected = {"hearthwire-helper-1.2.1-1-any.pkg.tar.zst": b"helper package",
+                "hearthwire-1.2.1-1-any.pkg.tar.zst": b"widget package",
+                "hearthwire-1.2.1-1.fc44.noarch.rpm": b"rpm", "hearthwire_1.2.1-1_all.deb": b"deb",
+                "hearthwire-1.2.1.tar.gz": tarball,
                 "PKGBUILD-hearthwire": b"# the split PKGBUILD\npkgbase=hearthwire\n"
                                        b"source=(\"$pkgbase-$pkgver.tar.gz\")\n" + pinned,
                 "PKGBUILD-hearthwire-hyprland": b"# the app PKGBUILD\npkgname=hearthwire-hyprland\n"
@@ -2316,34 +2316,34 @@ def test_the_release_folder_holds_exactly_the_assets_and_their_sums(tmp_path, jo
     assert sorted(sums) == sorted(f"{_sha256(data)}  {name}" for name, data in expected.items())
     assert (release / "PKGBUILD-hearthwire").stat().st_mode & 0o777 == 0o644
     if job_step is PUBLISH_ASSEMBLE:
-        notes = tmp_path / "runner" / "source" / "hearthwire-1.2.0" / "packaging" / "RELEASE_NOTES-1.2.0.md"
+        notes = tmp_path / "runner" / "source" / "hearthwire-1.2.1" / "packaging" / "RELEASE_NOTES-1.2.1.md"
         assert notes.read_bytes() == b"notes\n"
 
 
 ASSEMBLY_FAILURES = {
-    "the app package next to the widget": {"extra": {"arch": "hearthwire-hyprland-1.2.0-1-x86_64.pkg.tar.zst"}},
-    "a second helper package": {"extra": {"helper": "hearthwire-helper-1.2.0-2-any.pkg.tar.zst"}},
+    "the app package next to the widget": {"extra": {"arch": "hearthwire-hyprland-1.2.1-1-x86_64.pkg.tar.zst"}},
+    "a second helper package": {"extra": {"helper": "hearthwire-helper-1.2.1-2-any.pkg.tar.zst"}},
     "a wrong helper sha256": {"wrong": "helper"},
     "a wrong deb sha256": {"wrong": "ubuntu"},
     "a stray file in the release folder": {"stray": True},
     "no app PKGBUILD in the tarball": {"members": {"packaging/arch/PKGBUILD": SPLIT_RECIPE,
-                                                    "packaging/RELEASE_NOTES-1.2.0.md": b"n"}},
+                                                    "packaging/RELEASE_NOTES-1.2.1.md": b"n"}},
     "the app PKGBUILD a symlink": {"members": {"packaging/arch/PKGBUILD": SPLIT_RECIPE,
                                                "packaging/arch-hyprland/PKGBUILD": "../arch/PKGBUILD",
-                                               "packaging/RELEASE_NOTES-1.2.0.md": b"n"}},
+                                               "packaging/RELEASE_NOTES-1.2.1.md": b"n"}},
     # S-L1: the SKIP line must be there exactly once, as a whole line, to be pinned.
     "no SKIP line in the app PKGBUILD": {"members": {
         "packaging/arch/PKGBUILD": SPLIT_RECIPE,
         "packaging/arch-hyprland/PKGBUILD": APP_RECIPE.replace(SKIP_LINE, b""),
-        "packaging/RELEASE_NOTES-1.2.0.md": b"n"}},
+        "packaging/RELEASE_NOTES-1.2.1.md": b"n"}},
     "two SKIP lines in the split PKGBUILD": {"members": {
         "packaging/arch/PKGBUILD": SPLIT_RECIPE + SKIP_LINE,
         "packaging/arch-hyprland/PKGBUILD": APP_RECIPE,
-        "packaging/RELEASE_NOTES-1.2.0.md": b"n"}},
+        "packaging/RELEASE_NOTES-1.2.1.md": b"n"}},
     "an indented SKIP line only": {"members": {
         "packaging/arch/PKGBUILD": SPLIT_RECIPE.replace(SKIP_LINE, b"  " + SKIP_LINE),
         "packaging/arch-hyprland/PKGBUILD": APP_RECIPE,
-        "packaging/RELEASE_NOTES-1.2.0.md": b"n"}},
+        "packaging/RELEASE_NOTES-1.2.1.md": b"n"}},
 }
 
 
@@ -2367,12 +2367,12 @@ def test_the_pinned_asset_rejects_another_tarball_sum(tmp_path):
     _, release, _ = _assemble(tmp_path / "one", VERIFY_ASSEMBLE)
     _, release_two, _ = _assemble(tmp_path / "two", VERIFY_ASSEMBLE, members={
         "packaging/arch/PKGBUILD": SPLIT_RECIPE, "packaging/arch-hyprland/PKGBUILD": APP_RECIPE,
-        "packaging/RELEASE_NOTES-1.2.0.md": b"other notes\n"})
+        "packaging/RELEASE_NOTES-1.2.1.md": b"other notes\n"})
     for name in ("PKGBUILD-hearthwire", "PKGBUILD-hearthwire-hyprland"):
         one, two = (release / name).read_bytes(), (release_two / name).read_bytes()
         assert one != two
         for folder, data in ((release, one), (release_two, two)):
-            tarball = (folder / "hearthwire-1.2.0.tar.gz").read_bytes()
+            tarball = (folder / "hearthwire-1.2.1.tar.gz").read_bytes()
             assert f"sha256sums=('{hashlib.sha256(tarball).hexdigest()}')".encode() in data
             assert b"'SKIP'" not in data
 

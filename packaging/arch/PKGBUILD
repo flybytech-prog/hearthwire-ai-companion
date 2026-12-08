@@ -3,7 +3,7 @@
 # Arch Linux, CachyOS, Manjaro. The source is `git archive` of the release
 # tag, made by packaging/source-archive.sh next to this file:
 #
-#   packaging/source-archive.sh v1.2.0 packaging/arch
+#   packaging/source-archive.sh v1.2.1 packaging/arch
 #   cd packaging/arch && makepkg -si
 #
 # Two packages from one build:
@@ -19,7 +19,7 @@
 
 pkgbase=hearthwire
 pkgname=('hearthwire-helper' 'hearthwire')
-pkgver=1.2.0
+pkgver=1.2.1
 pkgrel=1
 pkgdesc="AI companion for KDE Plasma 6: AI subscription usage meters and chats with AI sites"
 arch=('any')
