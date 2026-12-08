@@ -18,39 +18,56 @@ SRC = Path(cli.__file__).resolve().parents[1]
 # Runs one command with its output discarded, then reports the limit the kernel holds.
 PROGRAM = (
     "import contextlib, io, sys\n"
+    "def core():\n"
+    "    for line in open('/proc/self/limits'):\n"
+    "        if line.startswith('Max core file size'):\n"
+    "            return line.split()[4:6]\n"
+    "print(core())\n"
     "from hearthwire import cli\n"
     "with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):\n"
     "    try:\n"
     "        cli.main(sys.argv[1:])\n"
     "    except SystemExit:\n"
     "        pass\n"
-    "for line in open('/proc/self/limits'):\n"
-    "    if line.startswith('Max core file size'):\n"
-    "        print(line.split()[4:6])\n"
+    "print(core())\n"
 )
 
 
-def _inherit_a_core_limit() -> None:
-    resource.setrlimit(resource.RLIMIT_CORE, (1 << 20, 1 << 20))
+# The limit the child inherits: never above the hard limit this process holds right now.
+HANDED_DOWN = 1 << 20
 
 
-def _can_inherit_a_core_limit() -> bool:
-    """False where the hard limit is already below what the test hands down (a container with 0)."""
+def _handed_down_limit() -> int:
+    """HANDED_DOWN, or less when the hard limit is lower; 0 when none above zero can be set.
+
+    Read when the test runs, not at import: the in-process tests of cli.main
+    lower this process's own hard limit to 0 (that is the behaviour under test).
+    """
     hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
-    return hard == resource.RLIM_INFINITY or hard >= 1 << 20
+    return HANDED_DOWN if hard == resource.RLIM_INFINITY else min(HANDED_DOWN, hard)
 
 
-@pytest.mark.skipif(not os.path.exists("/proc/self/limits") or not _can_inherit_a_core_limit(),
-                    reason="needs /proc and a core hard limit of at least 1 MiB to lower")
 @pytest.mark.parametrize("argv", [["--catalog"], ["--chat-http-warned", "list"], ["--no-such-option"]])
 def test_the_helper_lowers_an_inherited_core_limit_to_zero_in_every_mode(argv, tmp_path):
+    handed = _handed_down_limit()
+    if handed == 0:
+        pytest.skip("this process's core hard limit is 0, so no non-zero limit can be handed down")
+
+    def inherit() -> None:
+        try:
+            resource.setrlimit(resource.RLIMIT_CORE, (handed, handed))
+        except (OSError, ValueError):
+            pass  # The child then reports what it has; the assertion below stays honest.
+
     environment = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(SRC), "HOME": str(tmp_path),
                    "XDG_DATA_HOME": str(tmp_path / "data")}
     completed = subprocess.run([sys.executable, "-P", "-c", PROGRAM, *argv], env=environment, cwd=tmp_path,
-                               preexec_fn=_inherit_a_core_limit, capture_output=True, text=True, timeout=60,
+                               preexec_fn=inherit, capture_output=True, text=True, timeout=60,
                                check=False)
     assert completed.returncode == 0, completed.stderr
-    assert completed.stdout.strip() == "['0', '0']"
+    before, after = completed.stdout.splitlines()
+    assert before == str([str(handed)] * 2)  # The limit really was handed down.
+    assert after == "['0', '0']"
 
 
 def test_main_asks_the_kernel_for_zero_zero_before_anything_else(monkeypatch):

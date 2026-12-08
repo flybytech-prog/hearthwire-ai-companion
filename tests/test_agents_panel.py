@@ -40,12 +40,12 @@ def expected(provider_id):
                    "limits": [{"label": "Session", "percent": 0.42, "resetsAt": "2026-12-01T03:00:00Z"},
                               {"label": "Weekly", "percent": 0.885, "resetsAt": "2026-12-05T08:30:00Z"}],
                    "limitsFetchedAt": 1796040000123, "retryAdvised": False, "usageStatusText": ""},
-        "codex": {"name": "Codex (Hearthwire)", "ready": False, "tierLabel": "",
+        "codex": {"name": "Codex (Hearthwire)", "ready": False, "tierLabel": "Other",
                   "limits": [{"label": "Limit", "percent": 1.0, "resetsAt": ""}],
                   "limitsFetchedAt": 1796030100000, "retryAdvised": True, "usageStatusText": "Codex limits unavailable"},
         "cursor": {"name": "Cursor (Hearthwire)", "ready": False, "tierLabel": "", "limits": [],
                    "limitsFetchedAt": 0, "retryAdvised": False, "usageStatusText": "Waiting for auth"},
-        "copilot": {"name": "GitHub Copilot (Hearthwire)", "ready": False, "tierLabel": "", "limits": [],
+        "copilot": {"name": "GitHub Copilot (Hearthwire)", "ready": False, "tierLabel": "Other", "limits": [],
                     "limitsFetchedAt": 0, "retryAdvised": False, "usageStatusText": "Sign-in expired"},
         "devin": {"name": "Devin (Hearthwire)", "ready": False, "tierLabel": "Team",
                   "limits": [{"label": "Daily", "percent": 0.0, "resetsAt": ""},
@@ -690,3 +690,16 @@ def test_a_provider_outside_this_run_is_never_written(panel):
     panel.monkeypatch.setenv("HEARTHWIRE_AGENTS_PANEL", "cursor")
     panel.usage_run("--json", "--providers=claude")  # The fixture snapshot still holds cursor.
     assert panel.records() == {}
+
+
+@pytest.mark.parametrize("plan, tier", [
+    ("Max 20x", "Max"), ("Max", "Max"), ("Pro 5x", "Pro"), ("Pro 20x", "Pro"), ("Pro", "Pro"),
+    ("  pro   ", "Pro"), ("Individual Pro", "Pro"), ("Free", "Free"), ("Plus", "Plus"), ("Go", "Go"),
+    ("Team", "Team"), ("Teams", "Team"), ("Business", "Business"), ("Enterprise", "Enterprise"),
+    ("Edu", "Edu"), ("Ultra", "Ultra"), ("SuperGrok", "SuperGrok"),
+    ("Acme Corp", "Other"), ("Team Acme Corp", "Other"), ("Pro & Co", "Other"), ("x" * 200, "Other"),
+    ("", ""), ("   ", ""), (None, ""), (7, ""),
+])
+def test_tier_label_is_a_fixed_tier_or_other(plan, tier):
+    provider = {"provider_id": "claude", "display_name": "Claude Code", "status": "ok", "plan": plan}
+    assert agentspanel.record(provider, NOW)["tierLabel"] == tier
