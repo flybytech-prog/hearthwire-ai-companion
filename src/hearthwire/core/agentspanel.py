@@ -131,6 +131,26 @@ def _plain(value: object, charset: re.Pattern[str], fallback: str) -> str:
     return fallback
 
 
+# Plan names the providers send (claude subscriptionType + "20x"; codex free/go/plus/pro/prolite/team/
+# business/enterprise/edu; copilot individual_pro etc.; cursor and devin planName; grok SuperGrok),
+# lower case, a trailing "5x"/"20x" removed. Anything else is "Other" (task 017 S6).
+_TIERS = {
+    "free": "Free", "hobby": "Free", "go": "Go", "plus": "Plus", "pro": "Pro", "prolite": "Pro",
+    "pro+": "Pro", "individual": "Individual", "individual pro": "Pro", "max": "Max", "ultra": "Ultra",
+    "team": "Team", "teams": "Team", "business": "Business", "enterprise": "Enterprise", "edu": "Edu",
+    "supergrok": "SuperGrok", "supergrok heavy": "SuperGrok",
+}
+_MULTIPLIER = re.compile(r" \d{1,3}x$")
+
+
+def _tier(value: object) -> str:
+    """A short fixed tier label for the provider's plan: ``""`` when empty, ``Other`` when unknown."""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    plan = _MULTIPLIER.sub("", " ".join(value.replace("_", " ").lower().split()))
+    return _TIERS.get(plan, "Other")
+
+
 def _used(value: object) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -195,7 +215,7 @@ def record(provider: Mapping[str, object], now: datetime) -> dict[str, object]:
         "name": f"{display} (Hearthwire)",
         "updatedAt": _iso_z(now),
         "ready": provider.get("status") == "ok",
-        "tierLabel": _plain(provider.get("plan"), RECORD_CHARSET, ""),
+        "tierLabel": _tier(provider.get("plan")),
         "limits": limits,
         "limitsStale": False,
         "limitsFetchedAt": int(fetched.timestamp() * 1000) if fetched else 0,
