@@ -20,6 +20,7 @@
     "That text is too long.": "That text is too long. A personality can have at most 8000 characters; a prompt 32000.",
     "The encrypted folder is busy, perhaps used by another Hearthwire widget. Try again in a moment.": "The encrypted folder is busy, perhaps used by another copy of Hearthwire. Try again in a moment.",
     "The encrypted folder is still in use, perhaps by another Hearthwire widget. It was not locked.": "The encrypted folder is still in use, perhaps by another copy of Hearthwire. It was not locked.",
+    "The helper refused this request. Reinstall Hearthwire so the app or widget and its helper are of the same version.": "The helper refused this request. Reinstall hearthwire-hyprland so the app and its helper are of the same version.",
     "Turn off Stay signed in? When you apply this, the encrypted folder and every sign-in saved in it are deleted, for all Hearthwire widgets. This can't be undone.": "Turn off Stay signed in? When you apply this, the encrypted folder and every sign-in saved in it are deleted. This can't be undone.",
     "Your sign-ins are kept in an encrypted folder. You choose its passphrase now and enter it once per Plasma session. If you forget it, the saved data can't be recovered.": "Your sign-ins are kept in an encrypted folder. You choose its passphrase now and enter it once per session. If you forget it, the saved data can't be recovered.",
     "kdialog is missing. Install it to add prompts.": "The prompt window (hearthwire-askpass) is missing. Reinstall Hearthwire."

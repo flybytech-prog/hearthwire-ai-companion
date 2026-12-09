@@ -9,9 +9,10 @@ packaging/fedora/hearthwire.spec (Suggests) and packaging/debian/control
 (Suggests), apart from the ones for features the widget never reports as a
 missing tool. A difference in either direction fails.
 
-The app's packaging/arch-hyprland/PKGBUILD (with hearthwire-helper) may
-suggest only packages an Arch hint names (or a non-hint one), and its
-package name is the one the askpass hint gives for Arch.
+The app's packaging/arch-hyprland/PKGBUILD (the helper inside since task
+025) may suggest only packages an Arch hint names (or a non-hint one), must
+suggest every one hearthwire-helper suggests, and its package name is the
+one the askpass hint gives for Arch.
 """
 
 import json
