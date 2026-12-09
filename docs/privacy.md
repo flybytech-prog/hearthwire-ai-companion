@@ -771,8 +771,10 @@ chat sign-ins and the usage history, use the helper commands in the
 README's "Install from a package" section before you remove the package.
 
 On Arch the helper is its own package (`hearthwire-helper`), next to the
-widget (`hearthwire`) and the Hyprland/Omarchy app (`hearthwire-hyprland`).
-None of the three has an install script or a hook, none writes outside
+widget (`hearthwire`). The Hyprland/Omarchy app (`hearthwire-hyprland`) has
+the same helper inside and takes the place of `hearthwire-helper` (it
+provides it, so the widget can use the app's helper). None of the three has
+an install script or a hook, none writes outside
 `/usr`, and none touches your home folder, when installed or removed. The
 app's passphrase window, `hearthwire-askpass`, is installed under
 `/usr/lib/hearthwire-hyprland/` with root as owner, which is what lets the

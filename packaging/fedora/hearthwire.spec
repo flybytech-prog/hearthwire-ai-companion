@@ -6,7 +6,7 @@
 %global plugin io.github.flybytechprog.hearthwire
 
 Name:           hearthwire
-Version:        1.2.1
+Version:        1.2.2
 Release:        1%{?dist}
 Summary:        AI companion for KDE Plasma 6 with AI usage meters and AI chats
 
@@ -105,6 +105,10 @@ install -Dpm 0644 assets/hearthwire.notifyrc %{buildroot}%{_datadir}/knotificati
 %{_datadir}/knotifications6/hearthwire.notifyrc
 
 %changelog
+* Wed Dec 09 2026 flybytech-prog <104578369+flybytech-prog@users.noreply.github.com> - 1.2.2-1
+- No change for the widget; on Arch the Hyprland/Omarchy app now ships
+  prebuilt, as one package with the helper inside
+
 * Tue Dec 08 2026 flybytech-prog <104578369+flybytech-prog@users.noreply.github.com> - 1.2.1-1
 - Same changes as 1.2.0, which was never published (the v1.2.0 tag could not
   be released on GitHub)

@@ -1,49 +1,69 @@
 # Maintainer: flybytech-prog <104578369+flybytech-prog@users.noreply.github.com>
 #
 # hearthwire-hyprland: Hearthwire as a Qt app for Hyprland and Omarchy (no
-# desktop shell, no bar needed). Built from the same source tarball as the
-# helper and the widget (packaging/arch/PKGBUILD). It needs hearthwire-helper
-# of the same version: install the release's prebuilt helper package with
-# `sudo pacman -U` first (with the 1.2.1 widget package in the same command
-# if the 1.1.0 widget is installed), then build and install the app:
+# desktop shell, no bar needed), with its helper inside: one package. The
+# release attaches it prebuilt (`sudo pacman -U` the one file). To build it
+# yourself from the same source tarball as the widget's packages
+# (packaging/arch/PKGBUILD):
 #
-#   packaging/source-archive.sh v1.2.1 packaging/arch-hyprland
+#   packaging/source-archive.sh v1.2.2 packaging/arch-hyprland
 #   cd packaging/arch-hyprland && makepkg -si
 #
-# Upgrading later: build first, then install the new helper, the new widget
-# (if installed) and the app in one `sudo pacman -U` (README, "Upgrading").
+# The helper is the same as in the hearthwire-helper package, so this package
+# provides hearthwire-helper of its own version (the Plasma widget's
+# dependency) and conflicts with the separate one: pacman offers to remove an
+# installed hearthwire-helper when this package comes in.
 #
 # The package installs files only: no install scriptlet runs, and removing
 # it never touches anything in a home folder (the Omarchy extras you turned
 # on in Settings have their own Remove).
 
 pkgname=hearthwire-hyprland
-pkgver=1.2.1
+pkgver=1.2.2
 pkgrel=1
 pkgdesc="AI companion app for Hyprland and Omarchy: AI subscription usage meters and chats with AI sites"
 arch=('x86_64')
 url="https://github.com/flybytech-prog/hearthwire-ai-companion"
 license=('MIT')
+# The Qt minor the release workflow builds with (Arch's Qt at release time).
+# A Qt program needs at least the Qt minor it was built against (its
+# qt_version_tag@Qt_6.N), so pacman must refuse an older Qt: the binary would
+# install and then not start. The release workflow stops when its build
+# needs a newer Qt than this; raise it then.
+_qtmin=6.12
+# The helper lives in /usr/lib/python3.14/site-packages: an older Python
+# would not find it. No upper bound, which would hold back `pacman -Syu`
+# when Arch moves to the next Python; the release workflow checks the folder.
+_pymin=3.14
+# python and hicolor-icon-theme: the helper and the app icon's folder.
 depends=(
-  "hearthwire-helper=$pkgver"
-  'qt6-base'
-  'qt6-declarative'
-  'qt6-wayland'
-  'qt6-svg'
-  'qt6-webengine'
+  "python>=$_pymin"
+  'hicolor-icon-theme'
+  "qt6-base>=$_qtmin"
+  "qt6-declarative>=$_qtmin"
+  "qt6-wayland>=$_qtmin"
+  "qt6-svg>=$_qtmin"
+  "qt6-webengine>=$_qtmin"
 )
 makedepends=(
   'cmake'
   'ninja'
-  'python'
+  'python-build'
+  'python-installer'
+  'python-setuptools'
+  'python-wheel'
 )
 optdepends=(
   'gocryptfs: Stay signed in (encrypted chat sign-ins)'
   'fuse3: Stay signed in (encrypted chat sign-ins)'
-  'libsecret: unlock the encrypted chat folder with the keyring (secret-tool)'
+  'libsecret: unlock the encrypted chat folder with the keyring, and providers that keep their sign-in in Secret Service (secret-tool)'
   'openssl: setting up the keyring unlock'
   'ollama: built-in Ollama chat (or ollama-cuda / ollama-rocm)'
 )
+# The Plasma widget's dependency, exactly this version: the widget of the
+# same release installs next to this package without hearthwire-helper.
+provides=("hearthwire-helper=$pkgver-$pkgrel")
+conflicts=('hearthwire-helper')
 # No separate -debug package: the release ships this one file per build.
 options=('!debug')
 source=("hearthwire-$pkgver.tar.gz")
@@ -54,6 +74,8 @@ sha256sums=('SKIP')
 
 build() {
   cd "hearthwire-$pkgver"
+  # The helper's wheel, as packaging/arch/PKGBUILD builds it.
+  python -m build --wheel --no-isolation
   # Release: CMake adds the app's hardening (app/CMakeLists.txt) to
   # makepkg's flags. No tests, no fixture build; the helper runs as
   # /usr/bin/python3 -P -m hearthwire.
@@ -68,6 +90,11 @@ build() {
 
 package() {
   cd "hearthwire-$pkgver"
+  # The helper and the app icon, as package_hearthwire-helper installs them.
+  python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm0644 assets/hearthwire.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/hearthwire.svg"
+
+  # The app.
   DESTDIR="$pkgdir" cmake --install build
 
   install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

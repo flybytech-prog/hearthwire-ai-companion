@@ -21,9 +21,10 @@
 # lib/hearthwire-hyprland/hearthwire-askpass (0755; the helper takes it only
 # at that literal path, root-owned) and
 # share/applications/hearthwire-hyprland.desktop. The icon "hearthwire" ships
-# with hearthwire-helper, not here; tests and planted plugins never install.
+# with the helper (packaging/arch-hyprland/PKGBUILD installs it next to the
+# app), not here; tests and planted plugins never install.
 cmake_minimum_required(VERSION 3.21)
-project(hearthwire-hyprland VERSION 1.2.1 LANGUAGES CXX)
+project(hearthwire-hyprland VERSION 1.2.2 LANGUAGES CXX)
 include(GNUInstallDirs)
 
 if(CMAKE_BINARY_DIR STREQUAL CMAKE_SOURCE_DIR)
