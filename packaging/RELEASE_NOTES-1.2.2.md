@@ -25,7 +25,8 @@ Pick the package for your system:
   `hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst`. Update your system
   first: it needs Qt 6.12 or newer (see Compatibility).
   ```bash
-  sudo pacman -Syu
+  omarchy update          # on Omarchy (it refuses a direct pacman -Syu)
+  sudo pacman -Syu        # on other Arch-based systems, instead
   sudo pacman -U ./hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst
   ```
   With the Plasma widget on the same computer, install both in one command
@@ -86,7 +87,8 @@ Each package is built for its system's Python version:
   so a later Python update there doesn't need a rebuild.
 
 The app package is built against Arch's Qt 6.12 and needs Qt 6.12 or newer:
-pacman refuses it on an older Qt, so run `sudo pacman -Syu` first. It uses no
+pacman refuses it on an older Qt, so update first (`omarchy update` on Omarchy,
+`sudo pacman -Syu` on other Arch-based systems). It uses no
 private Qt interfaces, so later Qt updates don't need a new package.
 Building the app from source still works with Qt 6.8 or newer.
 
@@ -94,11 +96,13 @@ Building the app from source still works with Qt 6.8 or newer.
 
 - **From 1.2.1 with the app** (the `hearthwire-helper` package and an app
   you built yourself, or only the widget and you now add the app):
-  `sudo pacman -Syu`, then `sudo pacman -U` the new app file. pacman asks
+  `omarchy update` (Omarchy) or `sudo pacman -Syu` (other Arch-based
+  systems), then `sudo pacman -U` the new app file. pacman asks
   whether to remove `hearthwire-helper`, because the helper is now inside
   the app ("… are in conflict. Remove hearthwire-helper? [y/N]"): answer
-  **y**. If the widget is installed too, put the 1.2.2 widget file in the
-  same command.
+  **y** (a second question, "Proceed with installation? [Y/n]", follows).
+  If the widget is installed too, put the 1.2.2 widget file in the same
+  command.
 - **From 1.1.0** (one `hearthwire` widget package): install the 1.2.2
   widget together with the helper package, or with the app package if you
   want the app, in one `pacman -U`. pacman moves the helper's files from

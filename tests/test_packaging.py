@@ -2833,7 +2833,10 @@ def test_the_docs_name_the_qt_floor_and_update_before_installing():
     assert "Hyprland, Qt 6.8 or newer" not in readme
     assert f"Hyprland, Qt {qtmin} or newer" in app and f"Qt {qtmin} or newer" in notes
     install = app[app.index("### Install"):app.index("### Check the download")]
-    assert install.index("sudo pacman -Syu\n") < install.index("sudo pacman -U ")
+    # Omarchy's pacman guard refuses a direct -Syu, so Omarchy gets
+    # `omarchy update` and the other Arch systems get -Syu, both before -U.
+    assert install.index("omarchy update") < install.index("sudo pacman -Syu") < install.index("sudo pacman -U ")
+    assert "OMARCHY_ALLOW_DIRECT_PACMAN" not in readme
     # Security review L1/M1: the optional check is pointed to before the
     # install command, and says what skipping it means.
     assert install.index("(#check-the-download-recommended)") < install.index("sudo pacman -U ")
@@ -2842,7 +2845,10 @@ def test_the_docs_name_the_qt_floor_and_update_before_installing():
     for text in (check, notes):
         assert "checks no signature on a file you install with `pacman -U`" in " ".join(text.split())
     upgrading = app[app.index("### Upgrading"):]
-    assert upgrading.index("sudo pacman -Syu") < upgrading.index("sudo pacman -U ")
+    assert upgrading.index("omarchy update") < upgrading.index("sudo pacman -Syu") < upgrading.index("sudo pacman -U ")
+    assert "pkill -x hearthwire-hyprland" not in readme + notes  # comm is cut to 15 characters
+    assert "pkill -f '^/usr/bin/hearthwire-hyprland'" in readme
+    assert "Proceed with installation? [Y/n]" in readme and "Proceed with installation? [Y/n]" in notes
     assert readme.count(f"Hyprland, Qt {qtmin} or newer") == 2
 
 
