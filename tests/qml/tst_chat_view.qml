@@ -442,7 +442,7 @@ TestCase {
         var card = findChild(view, "storageCard")
         verify(card.visible)
         compare(card.message, "The helper refused this request. "
-                + "Install hearthwire-helper and hearthwire-hyprland of the same version.")
+                + "Reinstall Hearthwire so the app or widget and its helper are of the same version.")
         compare(view.storageText("bad-frontend"), card.message)
     }
 

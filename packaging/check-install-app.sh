@@ -1,14 +1,16 @@
 #!/bin/sh
-# After hearthwire-hyprland and hearthwire-helper are installed in a fresh
-# Arch container: check every file the app package installs (path, type,
-# mode, owner root), the folders above hearthwire-askpass (the helper takes
-# askpass only from a root-owned path no one else can write to), the
+# After hearthwire-hyprland alone is installed in a fresh Arch container:
+# check every file the app package installs (path, type, mode, owner root),
+# the helper inside it (it provides hearthwire-helper of exactly its own
+# version and conflicts with the separate package, so no hearthwire-helper
+# package is installed), the folders above hearthwire-askpass (the helper
+# takes askpass only from a root-owned path no one else can write to), the
 # hardening the linker left in both binaries (RELRO, immediate binding,
 # PIE, no RPATH/RUNPATH, fortified libc calls, and the app build's full
 # check, app/tests/check_install.py --hardened, from the same source tree),
 # that no Plasma package came along, and that the app answers --version
-# without a display. The helper itself is checked by check-install.sh
-# --helper-only.
+# without a display. The helper's own run (python3 -P -m hearthwire) is
+# checked by check-install.sh --helper-only --helper-package hearthwire-hyprland.
 #
 # Usage: packaging/check-install-app.sh [--root DIR] VERSION
 # --root DIR reads the files under DIR instead of / (tests/test_check_install_app.py
@@ -161,7 +163,30 @@ installed() {
 }
 if command -v pacman >/dev/null 2>&1; then
     installed "$app"
-    installed hearthwire-helper
+    # The helper is inside: pacman answers the name hearthwire-helper with the
+    # package that provides it, the app (a separate hearthwire-helper package
+    # would answer with its own name).
+    provider=$(pacman -Qq hearthwire-helper 2>/dev/null || true)
+    if [ "$provider" = "$app" ]; then
+        pass "hearthwire-helper is provided by $app"
+    else
+        fail "hearthwire-helper is '$provider', expected $app (the helper inside it, no separate package)"
+    fi
+    # Exactly the provides and conflicts the Plasma widget of the same release
+    # relies on: hearthwire-helper of the app's own VERSION-RELEASE.
+    release=$(pacman -Q "$app" 2>/dev/null || true)
+    release=${release#"$app "}
+    info=$(LC_ALL=C pacman -Qi "$app" 2>/dev/null || true)
+    for pair in "Provides|hearthwire-helper=$release" "Conflicts With|hearthwire-helper"; do
+        field=${pair%%|*}
+        want=${pair#*|}
+        found=$(printf '%s\n' "$info" | sed -n "s/^$field *: *//p" | sed 's/[[:space:]]*$//')
+        if [ "$found" = "$want" ]; then
+            pass "$field: $found"
+        else
+            fail "$field is '$found', expected '$want'"
+        fi
+    done
     # The app needs no Plasma: none of it may come along as a dependency.
     for package in plasma-workspace libplasma kirigami; do
         if pacman -Q "$package" >/dev/null 2>&1; then
@@ -171,9 +196,10 @@ if command -v pacman >/dev/null 2>&1; then
         fi
     done
     # Exactly these files and folders, nothing more (no tests, no planted
-    # plugins, no fixture build).
+    # plugins, no fixture build), besides the helper's Python package below.
     expected="/usr/
 /usr/bin/
+/usr/bin/hearthwire
 /usr/bin/hearthwire-hyprland
 /usr/lib/
 /usr/lib/hearthwire-hyprland/
@@ -190,11 +216,52 @@ if command -v pacman >/dev/null 2>&1; then
 /usr/share/hearthwire-hyprland/omarchy-bar/hearthwire-usage/BarLogic.js
 /usr/share/hearthwire-hyprland/omarchy-bar/hearthwire-usage/BarWidget.qml
 /usr/share/hearthwire-hyprland/omarchy-bar/hearthwire-usage/manifest.json
+/usr/share/icons/
+/usr/share/icons/hicolor/
+/usr/share/icons/hicolor/scalable/
+/usr/share/icons/hicolor/scalable/apps/
+/usr/share/icons/hicolor/scalable/apps/hearthwire.svg
 /usr/share/licenses/
 /usr/share/licenses/hearthwire-hyprland/
 /usr/share/licenses/hearthwire-hyprland/LICENSE"
     printf '%s\n' "$expected" | LC_ALL=C sort > "$scratch/expected"
-    (pacman -Qlq "$app" 2>/dev/null || true) | LC_ALL=C sort > "$scratch/listed"
+    (pacman -Qlq "$app" 2>/dev/null || true) | LC_ALL=C sort > "$scratch/all"
+    # The helper's Python package: one /usr/lib/python3.N/ folder holding only
+    # site-packages/hearthwire/ and its hearthwire-VERSION.dist-info/, with
+    # the files the helper can't run without.
+    python_lines='^/usr/lib/python3\.[0-9]+/'
+    LC_ALL=C grep -Ev "$python_lines" "$scratch/all" > "$scratch/listed" || true
+    LC_ALL=C grep -E "$python_lines" "$scratch/all" > "$scratch/python" || true
+    python_dirs=$(sed -n 's#^\(/usr/lib/python3\.[0-9]*/\).*#\1#p' "$scratch/python" | LC_ALL=C sort -u)
+    python_dir=
+    case "$python_dirs" in
+        "") fail "no helper Python package in the file list" ;;
+        *"
+"*) fail "the helper is in more than one Python folder: $(printf '%s' "$python_dirs" | tr '\n' ' ')" ;;
+        *) python_dir=$python_dirs ;;
+    esac
+    if [ -n "$python_dir" ]; then
+        # The folder and the version as regular expressions (their dots literal).
+        folder_re=$(printf '%s' "$python_dir" | sed 's/\./\\./g')
+        version_re=$(printf '%s' "$version" | sed 's/\./\\./g')
+        stray=$(LC_ALL=C grep -Ev "^${folder_re}(site-packages/((hearthwire|hearthwire-${version_re}\.dist-info)/.*)?)?\$" \
+            "$scratch/python" || true)
+        if [ -n "$stray" ]; then
+            printf '%s\n' "$stray" | while IFS= read -r line; do
+                echo "FAIL: file list (+ extra, - missing): +$line" >&2
+            done
+            failures=$((failures + 1))
+        fi
+        for needed in site-packages/hearthwire/__init__.py site-packages/hearthwire/__main__.py \
+            site-packages/hearthwire/cli.py "site-packages/hearthwire-$version.dist-info/METADATA" \
+            "site-packages/hearthwire-$version.dist-info/RECORD"; do
+            if LC_ALL=C grep -Fqx -- "$python_dir$needed" "$scratch/python"; then
+                pass "$python_dir$needed"
+            else
+                fail "file list (+ extra, - missing): -$python_dir$needed"
+            fi
+        done
+    fi
     differences=$(LC_ALL=C comm -3 "$scratch/expected" "$scratch/listed" \
         | sed -e 's/^\t/+/' -e 's/^\([^+]\)/-\1/')
     if [ -z "$differences" ]; then
@@ -227,12 +294,9 @@ for name in BarLogic.js BarWidget.qml manifest.json; do
 done
 node /usr/share/licenses/hearthwire-hyprland/LICENSE "regular file" 644
 node /usr/share/doc/hearthwire-hyprland/README.md "regular file" 644
-# The app's icon ships with hearthwire-helper.
-if [ -f "$(at /usr/share/icons/hicolor/scalable/apps/hearthwire.svg)" ]; then
-    pass "hearthwire.svg (hearthwire-helper)"
-else
-    fail "missing /usr/share/icons/hicolor/scalable/apps/hearthwire.svg (hearthwire-helper)"
-fi
+# The helper's command and the app icon (the helper's run is check-install.sh's).
+node /usr/bin/hearthwire "regular file" 755
+node /usr/share/icons/hicolor/scalable/apps/hearthwire.svg "regular file" 644
 
 # --- the binaries -----------------------------------------------------------------------------
 if readelf=$(command -v readelf 2>/dev/null); then

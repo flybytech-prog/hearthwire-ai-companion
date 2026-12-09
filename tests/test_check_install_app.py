@@ -6,8 +6,13 @@ compiled per case with the system C compiler, so the hardening checks read
 what a linker really wrote: each case leaves out one flag and the script
 must fail on it. Two system boundaries are stood in for, on PATH: ``stat``
 reports the owner as root (the tree belongs to the test user), except for
-the paths a case names, and ``pacman`` answers from a list (which packages
-are installed, which files the app package owns).
+the paths a case names, and ``pacman`` answers from lists (which packages
+are installed, which names they provide, their -Qi fields, which files the
+app package owns).
+
+Task 025: the helper is inside hearthwire-hyprland, which provides
+hearthwire-helper of exactly its own version and conflicts with the
+separate package; the file list holds the helper's Python package too.
 """
 
 import os
@@ -22,7 +27,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "packaging" / "check-install-app.sh"
 BAR = ROOT / "app" / "omarchy-bar" / "hearthwire-usage"
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 APP = "usr/bin/hearthwire-hyprland"
 ASKPASS = "usr/lib/hearthwire-hyprland/hearthwire-askpass"
 
@@ -63,6 +68,7 @@ VARIANTS = {
 
 EXPECTED_LIST = """/usr/
 /usr/bin/
+/usr/bin/hearthwire
 /usr/bin/hearthwire-hyprland
 /usr/lib/
 /usr/lib/hearthwire-hyprland/
@@ -79,11 +85,33 @@ EXPECTED_LIST = """/usr/
 /usr/share/hearthwire-hyprland/omarchy-bar/hearthwire-usage/BarLogic.js
 /usr/share/hearthwire-hyprland/omarchy-bar/hearthwire-usage/BarWidget.qml
 /usr/share/hearthwire-hyprland/omarchy-bar/hearthwire-usage/manifest.json
+/usr/share/icons/
+/usr/share/icons/hicolor/
+/usr/share/icons/hicolor/scalable/
+/usr/share/icons/hicolor/scalable/apps/
+/usr/share/icons/hicolor/scalable/apps/hearthwire.svg
 /usr/share/licenses/
 /usr/share/licenses/hearthwire-hyprland/
 /usr/share/licenses/hearthwire-hyprland/LICENSE
 """
-INSTALLED = "hearthwire-hyprland 1.2.1-1\nhearthwire-helper 1.2.1-1\n"
+# The helper's Python package, as python -m installer lays it out (a sample of its modules).
+PYTHON = "/usr/lib/python3.14/"
+PYTHON_LIST = "".join(PYTHON + line + "\n" for line in (
+    "", "site-packages/", "site-packages/hearthwire/", "site-packages/hearthwire/__init__.py",
+    "site-packages/hearthwire/__main__.py", "site-packages/hearthwire/cli.py", "site-packages/hearthwire/core/",
+    "site-packages/hearthwire/core/__init__.py", "site-packages/hearthwire/__pycache__/",
+    "site-packages/hearthwire/__pycache__/cli.cpython-314.pyc", f"site-packages/hearthwire-{VERSION}.dist-info/",
+    f"site-packages/hearthwire-{VERSION}.dist-info/METADATA", f"site-packages/hearthwire-{VERSION}.dist-info/RECORD",
+    f"site-packages/hearthwire-{VERSION}.dist-info/entry_points.txt"))
+INSTALLED = f"hearthwire-hyprland {VERSION}-1\n"
+PROVIDES = "hearthwire-helper hearthwire-hyprland\n"
+INFO = f"""Name            : hearthwire-hyprland
+Version         : {VERSION}-1
+Provides        : hearthwire-helper={VERSION}-1
+Depends On      : python>=3.14  hicolor-icon-theme  qt6-base>=6.12  qt6-declarative>=6.12  qt6-wayland>=6.12  qt6-svg>=6.12  qt6-webengine>=6.12
+Conflicts With  : hearthwire-helper
+Replaces        : None
+"""
 
 STAT_STAND_IN = """#!/bin/sh
 # Test stand-in: the real stat, with the owner shown as root (0) unless the
@@ -97,12 +125,24 @@ else
 fi
 """
 PACMAN_STAND_IN = """#!/bin/sh
-# Test stand-in for pacman's queries: -Q NAME and -Qlq NAME.
+# Test stand-in for pacman's queries: -Q NAME, -Qq NAME, -Qi NAME and -Qlq NAME.
+# As pacman does, a name no package has answers with the package providing it.
+line() {
+    /usr/bin/grep "^$1 " "$HW_TEST_PACKAGES" && return 0
+    provider=$(/usr/bin/sed -n "s/^$1 //p" "$HW_TEST_PROVIDES")
+    [ -n "$provider" ] && /usr/bin/grep "^$provider " "$HW_TEST_PACKAGES"
+}
 case "$1" in
-    -Q)
-        /usr/bin/grep "^$2 " "$HW_TEST_PACKAGES" && exit 0
-        echo "error: package '$2' was not found" >&2
-        exit 1
+    -Q | -Qq)
+        found=$(line "$2") || {
+            echo "error: package '$2' was not found" >&2
+            exit 1
+        }
+        if [ "$1" = -Qq ]; then printf '%s\\n' "${found%% *}"; else printf '%s\\n' "$found"; fi
+        ;;
+    -Qi)
+        [ "$2" = hearthwire-hyprland ] && line "$2" >/dev/null || exit 1
+        /usr/bin/cat "$HW_TEST_INFO"
         ;;
     -Qlq)
         [ "$2" = hearthwire-hyprland ] || exit 1
@@ -166,6 +206,7 @@ def system(tmp_path, binaries):
     _file(root, "usr/share/licenses/hearthwire-hyprland/LICENSE", 0o644)
     _file(root, "usr/share/doc/hearthwire-hyprland/README.md", 0o644)
     _file(root, "usr/share/icons/hicolor/scalable/apps/hearthwire.svg", 0o644)
+    _file(root, "usr/bin/hearthwire", 0o755)
     for folder in [root, *root.rglob("*")]:
         if folder.is_dir():
             folder.chmod(0o755)
@@ -176,12 +217,17 @@ def system(tmp_path, binaries):
         (bin_folder / name).chmod(0o755)
     packages = tmp_path / "packages"
     packages.write_text(INSTALLED, encoding="utf-8")
+    provides = tmp_path / "provides"
+    provides.write_text(PROVIDES, encoding="utf-8")
+    info = tmp_path / "info"
+    info.write_text(INFO, encoding="utf-8")
     filelist = tmp_path / "filelist"
-    filelist.write_text(EXPECTED_LIST, encoding="utf-8")
+    filelist.write_text(EXPECTED_LIST + PYTHON_LIST, encoding="utf-8")
 
     def run(not_root=()):
         env = {"PATH": f"{bin_folder}:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(tmp_path), "TMPDIR": str(tmp_path),
                "HW_TEST_PACKAGES": str(packages), "HW_TEST_FILELIST": str(filelist),
+               "HW_TEST_PROVIDES": str(provides), "HW_TEST_INFO": str(info),
                "HW_TEST_NOT_ROOT": "\n".join(str(root / relative) if relative else str(root)
                                              for relative in not_root)}
         return subprocess.run(["sh", str(SCRIPT), "--root", str(root), VERSION], capture_output=True, text=True,
@@ -328,6 +374,7 @@ def test_a_missing_hardening_checker_fails(tmp_path, system):
     shutil.copyfile(SCRIPT, copy / SCRIPT.name)
     env = {"PATH": f"{tmp_path / 'stand-ins'}:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(tmp_path),
            "TMPDIR": str(tmp_path), "HW_TEST_PACKAGES": str(packages), "HW_TEST_FILELIST": str(filelist),
+           "HW_TEST_PROVIDES": str(tmp_path / "provides"), "HW_TEST_INFO": str(tmp_path / "info"),
            "HW_TEST_NOT_ROOT": ""}
     completed = subprocess.run(["sh", str(copy / SCRIPT.name), "--root", str(root), VERSION], capture_output=True,
                                text=True, timeout=120, env=env, check=False)
@@ -345,9 +392,11 @@ def test_a_plasma_package_alongside_fails(system, package):
 
 
 @pytest.mark.parametrize(("installed", "expected"), [
-    ("hearthwire-hyprland 1.2.1-1\n", "hearthwire-helper is not installed"),
-    ("hearthwire-hyprland 1.2.1-1\nhearthwire-helper 1.1.0-1\n", "hearthwire-helper is 'hearthwire-helper 1.1.0-1'"),
-    ("hearthwire-helper 1.2.1-1\n", "hearthwire-hyprland is not installed"),
+    # A separate helper package next to the app (the conflict should never allow it).
+    ("hearthwire-hyprland 1.2.2-1\nhearthwire-helper 1.2.2-1\n",
+     "hearthwire-helper is 'hearthwire-helper', expected hearthwire-hyprland"),
+    ("hearthwire-hyprland 1.1.0-1\n", "hearthwire-hyprland is 'hearthwire-hyprland 1.1.0-1'"),
+    ("hearthwire-helper 1.2.2-1\n", "hearthwire-hyprland is not installed"),
 ])
 def test_the_packages_must_be_this_version(system, installed, expected):
     _, packages, _, run = system
@@ -365,10 +414,90 @@ def test_the_packages_must_be_this_version(system, installed, expected):
 ])
 def test_a_file_list_other_than_the_contract_fails(system, change, expected):
     _, _, filelist, run = system
-    filelist.write_text(change(EXPECTED_LIST), encoding="utf-8")
+    filelist.write_text(change(EXPECTED_LIST + PYTHON_LIST), encoding="utf-8")
     completed = run()
     assert completed.returncode == 1
     assert any(expected in line for line in _failures(completed)), completed.stderr
+
+
+# --- task 025: the helper inside the app package ---------------------------------------------------
+
+
+@pytest.mark.parametrize(("field", "value", "expected"), [
+    ("Provides", "hearthwire-helper", "Provides is 'hearthwire-helper', expected 'hearthwire-helper=1.2.2-1'"),
+    ("Provides", "hearthwire-helper=1.2.2", "Provides is 'hearthwire-helper=1.2.2', expected"),
+    ("Provides", "hearthwire-helper=1.2.1-1", "Provides is 'hearthwire-helper=1.2.1-1', expected"),
+    ("Provides", "None", "Provides is 'None', expected"),
+    ("Conflicts With", "None", "Conflicts With is 'None', expected 'hearthwire-helper'"),
+    ("Conflicts With", "hearthwire-helper  hearthwire", "Conflicts With is 'hearthwire-helper  hearthwire'"),
+])
+def test_the_provides_and_conflicts_must_be_exactly_the_helpers(system, tmp_path, field, value, expected):
+    run = system[3]
+    lines = [f"{field:<16}: {value}" if line.startswith(field + " ") else line for line in INFO.splitlines()]
+    (tmp_path / "info").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    completed = run()
+    assert completed.returncode == 1
+    assert any(expected in line for line in _failures(completed)), completed.stderr
+
+
+def test_the_helper_name_must_resolve_to_the_app(system, tmp_path):
+    # No provides at all: pacman finds no hearthwire-helper.
+    (tmp_path / "provides").write_text("", encoding="utf-8")
+    completed = system[3]()
+    assert completed.returncode == 1
+    assert any("hearthwire-helper is '', expected hearthwire-hyprland" in line
+               for line in _failures(completed)), completed.stderr
+
+
+@pytest.mark.parametrize(("change", "expected"), [
+    # Something next to the helper in site-packages, or a file outside it in the Python folder.
+    (lambda text: text + PYTHON + "site-packages/evil.pth\n", "+/usr/lib/python3.14/site-packages/evil.pth"),
+    (lambda text: text + PYTHON + "site-packages/hearthwire_extra/x.py\n",
+     "+/usr/lib/python3.14/site-packages/hearthwire_extra/x.py"),
+    (lambda text: text + PYTHON + "x.py\n", "+/usr/lib/python3.14/x.py"),
+    # The dist-info of another version.
+    (lambda text: text.replace(f"hearthwire-{VERSION}.dist-info", "hearthwire-1.2.1.dist-info"),
+     "+/usr/lib/python3.14/site-packages/hearthwire-1.2.1.dist-info/"),
+    # The modules the helper can't run without.
+    (lambda text: text.replace(PYTHON + "site-packages/hearthwire/__init__.py\n", ""),
+     "-/usr/lib/python3.14/site-packages/hearthwire/__init__.py"),
+    (lambda text: text.replace(PYTHON + "site-packages/hearthwire/__main__.py\n", ""),
+     "-/usr/lib/python3.14/site-packages/hearthwire/__main__.py"),
+    (lambda text: text.replace(PYTHON_LIST, ""), "no helper Python package in the file list"),
+    (lambda text: text + PYTHON_LIST.replace("python3.14", "python3.13"), "more than one Python folder"),
+    # The helper's command or the icon left out of the package.
+    (lambda text: text.replace("/usr/bin/hearthwire\n", ""), "-/usr/bin/hearthwire"),
+    (lambda text: text.replace("/usr/share/icons/hicolor/scalable/apps/hearthwire.svg\n", ""),
+     "-/usr/share/icons/hicolor/scalable/apps/hearthwire.svg"),
+])
+def test_a_helper_file_list_other_than_the_contract_fails(system, change, expected):
+    _, _, filelist, run = system
+    text = change(EXPECTED_LIST + PYTHON_LIST)
+    assert text != EXPECTED_LIST + PYTHON_LIST
+    filelist.write_text(text, encoding="utf-8")
+    completed = run()
+    assert completed.returncode == 1
+    assert any(expected in line for line in _failures(completed)), completed.stderr
+
+
+@pytest.mark.parametrize(("relative", "mode", "expected"), [
+    ("usr/bin/hearthwire", 0o775, "/usr/bin/hearthwire: mode 775"),
+    ("usr/share/icons/hicolor/scalable/apps/hearthwire.svg", 0o666, "hearthwire.svg: mode 666"),
+])
+def test_a_wrong_helper_mode_fails(system, relative, mode, expected):
+    root, _, _, run = system
+    (root / relative).chmod(mode)
+    completed = run()
+    assert completed.returncode == 1
+    assert any(expected in line for line in _failures(completed)), completed.stderr
+
+
+def test_a_missing_helper_command_fails(system):
+    root, _, _, run = system
+    (root / "usr/bin/hearthwire").unlink()
+    completed = run()
+    assert completed.returncode == 1
+    assert any("missing /usr/bin/hearthwire" == line.removeprefix("FAIL: ") for line in _failures(completed))
 
 
 def test_a_wrong_version_answer_fails(system, binaries, tmp_path):

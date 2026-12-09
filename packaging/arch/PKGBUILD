@@ -3,12 +3,13 @@
 # Arch Linux, CachyOS, Manjaro. The source is `git archive` of the release
 # tag, made by packaging/source-archive.sh next to this file:
 #
-#   packaging/source-archive.sh v1.2.1 packaging/arch
+#   packaging/source-archive.sh v1.2.2 packaging/arch
 #   cd packaging/arch && makepkg -si
 #
 # Two packages from one build:
 # - hearthwire-helper: the helper (python3 -P -m hearthwire) and the app
-#   icon, for every front end (this widget and hearthwire-hyprland);
+#   icon, for this widget (hearthwire-hyprland has the same helper inside
+#   and provides hearthwire-helper in its place);
 # - hearthwire: the Plasma widget, its settings icons and alert events.
 # Upgrading from 1.1.0 (one hearthwire package) needs both in one
 # transaction: makepkg -si does that, or `pacman -U` with both files.
@@ -19,7 +20,7 @@
 
 pkgbase=hearthwire
 pkgname=('hearthwire-helper' 'hearthwire')
-pkgver=1.2.1
+pkgver=1.2.2
 pkgrel=1
 pkgdesc="AI companion for KDE Plasma 6: AI subscription usage meters and chats with AI sites"
 arch=('any')
@@ -72,7 +73,7 @@ package_hearthwire-helper() {
   cd "$pkgbase-$pkgver"
   python -m installer --destdir="$pkgdir" dist/*.whl
 
-  # The app icon: the widget and hearthwire-hyprland both show it.
+  # The app icon, which the widget shows (hearthwire-hyprland has its own).
   install -Dm0644 assets/hearthwire.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/hearthwire.svg"
 
   install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
