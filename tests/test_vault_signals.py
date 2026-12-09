@@ -1020,7 +1020,12 @@ def test_wait_raises_stopped_only_while_the_child_runs():
         running = subprocess.Popen(SLEEPER, process_group=0)
         done = subprocess.Popen([sys.executable, "-I", "-c", "raise SystemExit(3)"], process_group=0)
         try:
-            assert _gone(done.pid)
+            # Until waitid sees the child exited, not just /proc's PF_EXITING
+            # (_gone): in between, wait() still finds it running (review I2).
+            deadline = time.monotonic() + 10.0
+            while not termination.exited(done) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert termination.exited(done)
             signal.raise_signal(signal.SIGTERM)
             assert termination.requested()
             # The finished step reports its code even after the signal.

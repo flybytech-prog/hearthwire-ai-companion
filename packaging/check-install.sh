@@ -5,9 +5,13 @@
 # with an empty environment and a throwaway HOME, only with options that use
 # no network and read no credentials (--help, --version, --catalog).
 #
-# Usage: packaging/check-install.sh [--helper-only] VERSION
-# --helper-only: only the helper and its icon (an Arch system with
-# hearthwire-helper but not the widget, e.g. next to hearthwire-hyprland).
+# Usage: packaging/check-install.sh [--helper-only] [--helper-package NAME] VERSION
+# --helper-only: only the helper and its icon (an Arch system without the
+# widget, e.g. with hearthwire-hyprland alone).
+# --helper-package NAME (Arch): the package that holds the helper, by default
+# hearthwire-helper. hearthwire-hyprland has the helper inside and provides
+# hearthwire-helper; with it the name hearthwire-helper must resolve to NAME
+# (no separate hearthwire-helper package).
 # Optional features (Chat tab, Stay signed in, KDE Wallet unlock) are reported
 # as warnings only, since a package only recommends or suggests them.
 #
@@ -16,21 +20,30 @@
 # packages must be this version.
 set -eu
 
-helper_only=0
-if [ "$#" -eq 2 ] && [ "$1" = --helper-only ]; then
-    helper_only=1
-    shift
-fi
-if [ "$#" -ne 1 ]; then
-    echo "Usage: $0 [--helper-only] VERSION" >&2
+usage() {
+    echo "Usage: $0 [--helper-only] [--helper-package NAME] VERSION" >&2
     exit 2
-fi
+}
+helper_only=0
+helper_package=hearthwire-helper
+while [ "$#" -gt 1 ]; do
+    case "$1" in
+        --helper-only) helper_only=1; shift ;;
+        --helper-package)
+            [ "$#" -ge 3 ] || usage
+            helper_package=$2
+            shift 2
+            ;;
+        *) usage ;;
+    esac
+done
+[ "$#" -eq 1 ] || usage
+case "$helper_package" in
+    "" | -* | *[!a-z0-9-]*) usage ;;
+esac
 version=$1
 case "$version" in
-    "" | *[!0-9.]*)
-        echo "Usage: $0 [--helper-only] VERSION" >&2
-        exit 2
-        ;;
+    "" | *[!0-9.]*) usage ;;
 esac
 plugin=io.github.flybytechprog.hearthwire
 plasmoid=/usr/share/plasma/plasmoids/$plugin
@@ -64,7 +77,7 @@ owned_by() {
     fi
 }
 if [ "$arch_split" -eq 1 ]; then
-    packages="hearthwire-helper"
+    packages="$helper_package"
     if [ "$helper_only" -eq 0 ]; then
         packages="$packages hearthwire"
     fi
@@ -75,11 +88,20 @@ if [ "$arch_split" -eq 1 ]; then
             *) fail "$package $version is not installed ('$line')" ;;
         esac
     done
+    # pacman -Qq answers a provided name with the package that provides it.
+    if [ "$helper_package" != hearthwire-helper ]; then
+        provider=$(pacman -Qq hearthwire-helper 2>/dev/null || true)
+        if [ "$provider" = "$helper_package" ]; then
+            pass "hearthwire-helper is provided by $helper_package"
+        else
+            fail "hearthwire-helper is '$provider', expected $helper_package's (no separate helper package)"
+        fi
+    fi
 fi
 
 icon=/usr/share/icons/hicolor/scalable/apps/hearthwire.svg
 if [ -f "$icon" ]; then pass "$icon"; else fail "missing $icon"; fi
-owned_by "$icon" hearthwire-helper
+owned_by "$icon" "$helper_package"
 
 if [ "$helper_only" -eq 0 ]; then
     for file in metadata.json contents/ui/main.qml contents/config/main.xml contents/images/hearthwire.svg; do
@@ -129,7 +151,7 @@ case "$location" in
     *) fail "helper module at '$location', expected under /usr/lib" ;;
 esac
 case "$location" in
-    /*) owned_by "$location" hearthwire-helper ;;
+    /*) owned_by "$location" "$helper_package" ;;
 esac
 catalog=$(run_helper -m hearthwire --catalog || true)
 if printf '%s' "$catalog" | run_python -c 'import json, sys
@@ -141,7 +163,7 @@ else
 fi
 entry_version=$(cd "$scratch" && env -i HOME="$scratch/home" PATH=/usr/bin:/bin hearthwire --version </dev/null || true)
 if [ "$entry_version" = "$version" ]; then pass "/usr/bin/hearthwire"; else fail "hearthwire command: '$entry_version'"; fi
-owned_by /usr/bin/hearthwire hearthwire-helper
+owned_by /usr/bin/hearthwire "$helper_package"
 
 if [ "$helper_only" -eq 1 ]; then
     if [ "$failures" -ne 0 ]; then

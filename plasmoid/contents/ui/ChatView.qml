@@ -444,7 +444,7 @@ ColumnLayout {
         case "legacy-data":
             return i18n("Saved sign-ins from the previous version haven't been moved yet. Run the installer again with --restart-plasma.")
         case "bad-frontend":
-            return i18n("The helper refused this request. Install hearthwire-helper and hearthwire-hyprland of the same version.")
+            return i18n("The helper refused this request. Reinstall Hearthwire so the app or widget and its helper are of the same version.")
         case "delete-failed":
             return i18n("Couldn't delete the encrypted folder because it is still in use. Close Chat in other Hearthwire widgets, then delete it in Settings → General → Encrypted folder → Show folder actions.")
         case "":
