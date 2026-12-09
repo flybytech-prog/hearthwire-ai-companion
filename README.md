@@ -558,7 +558,8 @@ current Arch Qt and needs at least that version.
 Optional, recommended first: [Check the download](#check-the-download-recommended).
 
 ```bash
-sudo pacman -Syu
+omarchy update          # on Omarchy (it refuses a direct pacman -Syu)
+sudo pacman -Syu        # on other Arch-based systems, instead of the line above
 sudo pacman -U ./hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst
 ```
 
@@ -581,8 +582,9 @@ helper is now inside the app:
 :: hearthwire-hyprland-1.2.2-1 and hearthwire-helper-1.2.2-1 are in conflict. Remove hearthwire-helper? [y/N]
 ```
 
-Answer **y** (the default is No, which cancels). The widget then uses the
-app's helper.
+Answer **y** (the default is No, which cancels). pacman then asks
+`:: Proceed with installation? [Y/n]`; Enter is fine there. The widget
+then uses the app's helper.
 
 If the 1.1.0 Plasma widget is installed, use that same command: the app
 takes over the helper files of the old widget package, and pacman only
@@ -635,7 +637,8 @@ place of the package's).
 first (the new package may need a newer Qt) and install it:
 
 ```bash
-sudo pacman -Syu
+omarchy update          # on Omarchy (it refuses a direct pacman -Syu)
+sudo pacman -Syu        # on other Arch-based systems, instead of the line above
 sudo pacman -U ./hearthwire-hyprland-VERSION-1-x86_64.pkg.tar.zst
 ```
 
@@ -651,8 +654,9 @@ pacman offers to remove the separate helper package:
 :: hearthwire-hyprland-1.2.2-1 and hearthwire-helper-1.2.1-1 are in conflict. Remove hearthwire-helper? [y/N]
 ```
 
-Answer **y** (the default is No, which cancels). If the 1.2.1 widget is
-installed too, put the 1.2.2 widget file in the same command and answer
+Answer **y** (the default is No, which cancels). pacman then asks
+`:: Proceed with installation? [Y/n]`; Enter is fine there. If the 1.2.1
+widget is installed too, put the 1.2.2 widget file in the same command and answer
 **y** the same way:
 
 ```bash
@@ -683,7 +687,7 @@ Your settings, sign-ins and Omarchy extras stay as they are.
    deletes its keyring key). To delete the app's usage history as well, run
    `HEARTHWIRE_FRONTEND=app python3 -P -m hearthwire --usage-history clear
    --applet 2147483648` before the next step.
-3. **Quit the app first** (tray menu **Quit**, or `pkill -x hearthwire-hyprland`),
+3. **Quit the app first** (tray menu **Quit**, or `pkill -f '^/usr/bin/hearthwire-hyprland'`),
    then remove the package:
 
    ```bash
