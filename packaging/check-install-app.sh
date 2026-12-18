@@ -1,16 +1,20 @@
 #!/bin/sh
 # After hearthwire-hyprland alone is installed in a fresh Arch container:
 # check every file the app package installs (path, type, mode, owner root),
-# the helper inside it (it provides hearthwire-helper of exactly its own
-# version and conflicts with the separate package, so no hearthwire-helper
-# package is installed), the folders above hearthwire-askpass (the helper
+# the helper and the Plasma widget's files inside it (task 027: one package
+# per computer; it provides hearthwire and hearthwire-helper of exactly its
+# own version, conflicts with both and replaces hearthwire-helper, so neither
+# is installed as a package of its own; the plasmoid's file list is the
+# source tree's plasmoid/ next to this script), the folders above
+# hearthwire-askpass (the helper
 # takes askpass only from a root-owned path no one else can write to), the
 # hardening the linker left in both binaries (RELRO, immediate binding,
 # PIE, no RPATH/RUNPATH, fortified libc calls, and the app build's full
 # check, app/tests/check_install.py --hardened, from the same source tree),
 # that no Plasma package came along, and that the app answers --version
 # without a display. The helper's own run (python3 -P -m hearthwire) is
-# checked by check-install.sh --helper-only --helper-package hearthwire-hyprland.
+# checked by check-install.sh --helper-only --package hearthwire-hyprland, the
+# widget's (with Plasma) by check-install.sh --package hearthwire-hyprland.
 #
 # Usage: packaging/check-install-app.sh [--root DIR] VERSION
 # --root DIR reads the files under DIR instead of / (tests/test_check_install_app.py
@@ -38,6 +42,10 @@ case "$version" in
     "" | *[!0-9.]*) usage ;;
 esac
 app=hearthwire-hyprland
+plugin=io.github.flybytechprog.hearthwire
+plasmoid=/usr/share/plasma/plasmoids/$plugin
+# The source tree this script comes from (the package was built from it).
+source_tree="$(dirname -- "$0")/.."
 failures=0
 
 fail() {
@@ -163,21 +171,25 @@ installed() {
 }
 if command -v pacman >/dev/null 2>&1; then
     installed "$app"
-    # The helper is inside: pacman answers the name hearthwire-helper with the
-    # package that provides it, the app (a separate hearthwire-helper package
-    # would answer with its own name).
-    provider=$(pacman -Qq hearthwire-helper 2>/dev/null || true)
-    if [ "$provider" = "$app" ]; then
-        pass "hearthwire-helper is provided by $app"
-    else
-        fail "hearthwire-helper is '$provider', expected $app (the helper inside it, no separate package)"
-    fi
-    # Exactly the provides and conflicts the Plasma widget of the same release
-    # relies on: hearthwire-helper of the app's own VERSION-RELEASE.
+    # The helper and the widget are inside: pacman answers the names
+    # hearthwire-helper and hearthwire with the package that provides them, the
+    # app (a separate package would answer with its own name).
+    for name in hearthwire-helper hearthwire; do
+        provider=$(pacman -Qq "$name" 2>/dev/null || true)
+        if [ "$provider" = "$app" ]; then
+            pass "$name is provided by $app"
+        else
+            fail "$name is '$provider', expected $app (inside it, no separate package)"
+        fi
+    done
+    # Exactly the relations of plan 027 section 1: the widget and the 1.2
+    # helper package of the app's own VERSION-RELEASE (pacman -Qi joins the
+    # values with two spaces, in the PKGBUILD's order).
     release=$(pacman -Q "$app" 2>/dev/null || true)
     release=${release#"$app "}
     info=$(LC_ALL=C pacman -Qi "$app" 2>/dev/null || true)
-    for pair in "Provides|hearthwire-helper=$release" "Conflicts With|hearthwire-helper"; do
+    for pair in "Provides|hearthwire=$release  hearthwire-helper=$release" \
+        "Conflicts With|hearthwire  hearthwire-helper" "Replaces|hearthwire-helper"; do
         field=${pair%%|*}
         want=${pair#*|}
         found=$(printf '%s\n' "$info" | sed -n "s/^$field *: *//p" | sed 's/[[:space:]]*$//')
@@ -220,11 +232,26 @@ if command -v pacman >/dev/null 2>&1; then
 /usr/share/icons/hicolor/
 /usr/share/icons/hicolor/scalable/
 /usr/share/icons/hicolor/scalable/apps/
+/usr/share/icons/hicolor/scalable/apps/hearthwire-settings-ai.svg
+/usr/share/icons/hicolor/scalable/apps/hearthwire-settings-chat.svg
+/usr/share/icons/hicolor/scalable/apps/hearthwire-settings-general.svg
 /usr/share/icons/hicolor/scalable/apps/hearthwire.svg
+/usr/share/knotifications6/
+/usr/share/knotifications6/hearthwire.notifyrc
 /usr/share/licenses/
 /usr/share/licenses/hearthwire-hyprland/
-/usr/share/licenses/hearthwire-hyprland/LICENSE"
-    printf '%s\n' "$expected" | LC_ALL=C sort > "$scratch/expected"
+/usr/share/licenses/hearthwire-hyprland/LICENSE
+/usr/share/plasma/
+/usr/share/plasma/plasmoids/"
+    printf '%s\n' "$expected" > "$scratch/expected-unsorted"
+    # The plasmoid: exactly the source tree's plasmoid/ (the PKGBUILD copies
+    # all of it), folders with a trailing slash as pacman lists them.
+    if [ -d "$source_tree/plasmoid" ]; then
+        printf '%s/\n' "$plasmoid" >> "$scratch/expected-unsorted"
+        (cd "$source_tree/plasmoid" && find . -mindepth 1 \( -type d -printf "$plasmoid/%P/\n" \) \
+            -o -printf "$plasmoid/%P\n") >> "$scratch/expected-unsorted"
+    fi
+    LC_ALL=C sort "$scratch/expected-unsorted" > "$scratch/expected"
     (pacman -Qlq "$app" 2>/dev/null || true) | LC_ALL=C sort > "$scratch/all"
     # The helper's Python package: one /usr/lib/python3.N/ folder holding only
     # site-packages/hearthwire/ and its hearthwire-VERSION.dist-info/, with
@@ -277,6 +304,10 @@ else
 fi
 
 # --- the files --------------------------------------------------------------------------------
+# The plasmoid's file list comes from the source tree next to this script.
+if [ ! -d "$source_tree/plasmoid" ]; then
+    fail "plasmoid/ not found next to this script"
+fi
 node /usr/bin/hearthwire-hyprland "regular file" 755
 node /usr/lib/hearthwire-hyprland/hearthwire-askpass "regular file" 755
 node /usr/lib/hearthwire-hyprland directory 755
@@ -297,6 +328,23 @@ node /usr/share/doc/hearthwire-hyprland/README.md "regular file" 644
 # The helper's command and the app icon (the helper's run is check-install.sh's).
 node /usr/bin/hearthwire "regular file" 755
 node /usr/share/icons/hicolor/scalable/apps/hearthwire.svg "regular file" 644
+# The widget package's files: the settings icons, the alert events and every
+# folder and file of the plasmoid (0755 and 0644, root's).
+for icon in hearthwire-settings-general hearthwire-settings-ai hearthwire-settings-chat; do
+    node "/usr/share/icons/hicolor/scalable/apps/$icon.svg" "regular file" 644
+done
+node /usr/share/knotifications6/hearthwire.notifyrc "regular file" 644
+if [ -d "$source_tree/plasmoid" ]; then
+    node "$plasmoid" directory 755
+    (cd "$source_tree/plasmoid" && find . -mindepth 1 \( -type d -printf 'directory %P\n' \) \
+        -o -printf 'file %P\n') > "$scratch/plasmoid"
+    while IFS= read -r line; do
+        case "$line" in
+            "directory "*) node "$plasmoid/${line#directory }" directory 755 ;;
+            *) node "$plasmoid/${line#file }" "regular file" 644 ;;
+        esac
+    done < "$scratch/plasmoid"
+fi
 
 # --- the binaries -----------------------------------------------------------------------------
 if readelf=$(command -v readelf 2>/dev/null); then

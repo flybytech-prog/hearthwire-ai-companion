@@ -1,11 +1,12 @@
 name: Release packages
 
-# A pushed v* tag builds, lints and install-tests the Arch (hearthwire-helper
-# + hearthwire), Fedora and Ubuntu packages and the Hyprland app
-# (hearthwire-hyprland, with the helper inside), then attaches all five
-# packages, the source tarball and both Arch PKGBUILDs (as PKGBUILD-hearthwire
-# and PKGBUILD-hearthwire-hyprland, taken from the checked tarball, so either
-# can still be built from source) with SHA256SUMS and build provenance to a
+# A pushed v* tag builds, lints and install-tests the Arch (hearthwire), Fedora
+# and Ubuntu packages and the Hyprland app (hearthwire-hyprland, which carries
+# the widget's files too: one package per computer), tests the move from the
+# published 1.2.2 Arch packages, then attaches all four packages, the source
+# tarball and both Arch PKGBUILDs (as PKGBUILD-hearthwire and
+# PKGBUILD-hearthwire-hyprland, taken from the checked tarball, so either can
+# still be built from source) with SHA256SUMS and build provenance to a
 # draft GitHub Release for the tag. The draft is visible only to people with
 # write access, on the repository's Releases page; the maintainer reviews and
 # publishes it by hand. Run by hand (workflow_dispatch) it is a dry run: every
@@ -157,20 +158,18 @@ jobs:
   # --- Arch Linux, CachyOS, Manjaro -------------------------------------------------------------
 
   arch-build:
-    name: Build the Arch packages (hearthwire-helper, hearthwire)
+    name: Build the Arch package (hearthwire)
     needs: [source, tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Artifacts of this run need no token permission.
     permissions: {}
     container: archlinux@sha256:fa2d4ce3310ddd90a4208e5168be8ad367da5129af1245f38fd2d803bcbe3239 # archlinux:base-devel
-    # The widget package keeps 1.1.0's artifact and output names (file,
-    # sha256); the helper package has its own.
+    # One package, the widget with the helper inside (plan 027); 1.2's
+    # separate hearthwire-helper package is gone.
     outputs:
       file: ${{ steps.package.outputs.file }}
       sha256: ${{ steps.package.outputs.sha256 }}
-      helper-file: ${{ steps.package.outputs.helper-file }}
-      helper-sha256: ${{ steps.package.outputs.helper-sha256 }}
     env:
       VERSION: ${{ needs.source.outputs.version }}
       SOURCE_SHA256: ${{ needs.source.outputs.sha256 }}
@@ -211,20 +210,16 @@ jobs:
       - name: Record the packages and their sha256
         id: package
         run: |
-          # Exactly the two split packages, by name: no third file (a -debug
-          # package, a stray build) and no other version or pkgrel.
+          # Exactly the one package, by name: no second file (a -debug
+          # package, a stray build, 1.2's helper package) and no other
+          # version or pkgrel.
           release=$(sed -n 's/^pkgrel=//p' /build/PKGBUILD)
           case "$release" in *[!0-9]* | "") exit 1 ;; esac
-          helper="hearthwire-helper-$VERSION-$release-any.pkg.tar.zst"
           widget="hearthwire-$VERSION-$release-any.pkg.tar.zst"
           set -- /build/*.pkg.tar.zst
-          [ "$#" -eq 2 ] || exit 1
-          for file in "$helper" "$widget"; do
-            [ ! -L "/build/$file" ] || exit 1
-            [ -f "/build/$file" ] || exit 1
-          done
-          echo "helper-file=$helper" >> "$GITHUB_OUTPUT"
-          echo "helper-sha256=$(sha256sum "/build/$helper" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          [ "$#" -eq 1 ] || exit 1
+          [ ! -L "/build/$widget" ] || exit 1
+          [ -f "/build/$widget" ] || exit 1
           echo "file=$widget" >> "$GITHUB_OUTPUT"
           echo "sha256=$(sha256sum "/build/$widget" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
@@ -245,14 +240,6 @@ jobs:
               END { exit bad }'
           done
 
-      - name: Keep the helper package
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: package-arch-helper
-          path: /build/${{ steps.package.outputs.helper-file }}
-          if-no-files-found: error
-          retention-days: 7
-
       - name: Keep the widget package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -262,7 +249,7 @@ jobs:
           retention-days: 7
 
   arch-test:
-    name: Install-test the Arch packages
+    name: Install-test the Arch package
     needs: [source, arch-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -272,8 +259,6 @@ jobs:
     env:
       VERSION: ${{ needs.source.outputs.version }}
       SOURCE_SHA256: ${{ needs.source.outputs.sha256 }}
-      HELPER_FILE: ${{ needs.arch-build.outputs.helper-file }}
-      HELPER_SHA256: ${{ needs.arch-build.outputs.helper-sha256 }}
       PACKAGE_FILE: ${{ needs.arch-build.outputs.file }}
       PACKAGE_SHA256: ${{ needs.arch-build.outputs.sha256 }}
     steps:
@@ -283,12 +268,6 @@ jobs:
           name: source
           path: /tmp/source
 
-      - name: Get the helper package
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: package-arch-helper
-          path: /tmp/helper
-
       - name: Get the widget package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -297,25 +276,21 @@ jobs:
 
       - name: Check the downloads against the build outputs
         run: |
-          for value in "$SOURCE_SHA256" "$HELPER_SHA256" "$PACKAGE_SHA256"; do
+          for value in "$SOURCE_SHA256" "$PACKAGE_SHA256"; do
             case "$value" in *[!0-9a-f]* | "") exit 1 ;; esac
             [ "${#value}" -eq 64 ] || exit 1
           done
-          for value in "$HELPER_FILE" "$PACKAGE_FILE"; do
-            case "$value" in */* | *[!A-Za-z0-9._+~-]* | "") exit 1 ;; esac
-          done
+          case "$PACKAGE_FILE" in */* | *[!A-Za-z0-9._+~-]* | "") exit 1 ;; esac
           [ "$(ls -A /tmp/source)" = "hearthwire-$VERSION.tar.gz" ] || exit 1
-          [ "$(ls -A /tmp/helper)" = "$HELPER_FILE" ] || exit 1
           [ "$(ls -A /tmp/package)" = "$PACKAGE_FILE" ] || exit 1
           printf '%s  %s\n' "$SOURCE_SHA256" "/tmp/source/hearthwire-$VERSION.tar.gz" | sha256sum --check --strict -
-          printf '%s  %s\n' "$HELPER_SHA256" "/tmp/helper/$HELPER_FILE" | sha256sum --check --strict -
           printf '%s  %s\n' "$PACKAGE_SHA256" "/tmp/package/$PACKAGE_FILE" | sha256sum --check --strict -
 
-      - name: Install both packages in one transaction
+      - name: Install the package
         run: |
           pacman -Syu --noconfirm
-          # One transaction, as the upgrade from 1.1.0 (one package) needs.
-          pacman -U --noconfirm "/tmp/helper/$HELPER_FILE" "/tmp/package/$PACKAGE_FILE"
+          # The one file, as the README installs it: the helper is inside.
+          pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE"
 
       - name: Check what landed
         run: |
@@ -330,7 +305,7 @@ jobs:
       - name: Lint the packages (namcap)
         run: |
           pacman -S --noconfirm --needed namcap
-          namcap "/tmp/helper/$HELPER_FILE" "/tmp/package/$PACKAGE_FILE" | tee /tmp/namcap.txt
+          namcap "/tmp/package/$PACKAGE_FILE" | tee /tmp/namcap.txt
           if grep -q ' E: ' /tmp/namcap.txt; then exit 1; fi
 
   # --- Fedora KDE ---------------------------------------------------------------------------------
@@ -825,8 +800,8 @@ jobs:
       - name: Install the app package alone
         run: |
           pacman -Syu --noconfirm
-          # The one file, as the README installs it: the helper is inside, so
-          # no hearthwire-helper package and nothing from Plasma may come along.
+          # The one file, as the README installs it: the helper and the
+          # widget's files are inside, and nothing from Plasma may come along.
           pacman -U --noconfirm "/tmp/app/$APP_FILE"
           # readelf, for the hardening checks.
           pacman -S --noconfirm --needed binutils
@@ -834,13 +809,13 @@ jobs:
       - name: Check what landed
         run: |
           tar -xzf "/tmp/source/hearthwire-$VERSION.tar.gz" -C /tmp/source
-          sh "/tmp/source/hearthwire-$VERSION/packaging/check-install.sh" --helper-only --helper-package hearthwire-hyprland "$VERSION"
+          sh "/tmp/source/hearthwire-$VERSION/packaging/check-install.sh" --helper-only --package hearthwire-hyprland "$VERSION"
           sh "/tmp/source/hearthwire-$VERSION/packaging/check-install-app.sh" "$VERSION"
 
       - name: Check again with the optional dependencies
         run: |
           pacman -S --noconfirm --needed --asdeps gocryptfs fuse3 libsecret openssl
-          sh "/tmp/source/hearthwire-$VERSION/packaging/check-install.sh" --helper-only --helper-package hearthwire-hyprland "$VERSION"
+          sh "/tmp/source/hearthwire-$VERSION/packaging/check-install.sh" --helper-only --package hearthwire-hyprland "$VERSION"
           sh "/tmp/source/hearthwire-$VERSION/packaging/check-install-app.sh" "$VERSION"
 
       - name: Lint the package (namcap)
@@ -850,7 +825,7 @@ jobs:
           if grep -q ' E: ' /tmp/namcap.txt; then exit 1; fi
 
   hyprland-widget-test:
-    name: Install-test the app package with the widget package
+    name: Install-test the app package as the Plasma widget too
     needs: [source, arch-build, hyprland-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -899,30 +874,41 @@ jobs:
           printf '%s  %s\n' "$PACKAGE_SHA256" "/tmp/package/$PACKAGE_FILE" | sha256sum --check --strict -
           printf '%s  %s\n' "$APP_SHA256" "/tmp/app/$APP_FILE" | sha256sum --check --strict -
 
-      - name: Install the widget and the app in one transaction
+      - name: Refuse the widget package next to the app
         run: |
           pacman -Syu --noconfirm
-          # No hearthwire-helper package: the app provides it, at exactly the
-          # version the widget depends on.
-          pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE" "/tmp/app/$APP_FILE"
-
-      - name: Check what landed
-        run: |
-          tar -xzf "/tmp/source/hearthwire-$VERSION.tar.gz" -C /tmp/source
-          sh "/tmp/source/hearthwire-$VERSION/packaging/check-install.sh" --helper-package hearthwire-hyprland "$VERSION"
-
-      - name: Remove the app only together with the widget
-        run: |
-          # The widget needs a helper, so pacman must refuse the app alone.
-          if pacman -R --noconfirm hearthwire-hyprland; then
-            echo "::error::pacman removed the app while the widget needs its helper"
+          # One package per computer (plan 027): the two conflict, so pacman
+          # must refuse them in one transaction and install neither.
+          if pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE" "/tmp/app/$APP_FILE"; then
+            echo "::error::pacman installed the widget package and the app package together"
             exit 1
           fi
-          pacman -Q hearthwire hearthwire-hyprland
-          # Both together, as the README says; none of their files stays.
-          pacman -R --noconfirm hearthwire hearthwire-hyprland
+          for name in hearthwire hearthwire-hyprland; do
+            if pacman -Q "$name"; then
+              echo "::error::$name is installed after the refused transaction"
+              exit 1
+            fi
+          done
+
+      - name: Install the app package and Plasma
+        run: |
+          pacman -U --noconfirm "/tmp/app/$APP_FILE"
+          # The widget package's Plasma depends, which the app lists as
+          # optional: with them, the app's widget files are the Plasma widget.
+          pacman -S --noconfirm --needed --asdeps plasma-workspace libplasma plasma5support kirigami kcmutils \
+            knotifications qt6-declarative
+
+      - name: Check the widget from the app package
+        run: |
+          tar -xzf "/tmp/source/hearthwire-$VERSION.tar.gz" -C /tmp/source
+          sh "/tmp/source/hearthwire-$VERSION/packaging/check-install.sh" --package hearthwire-hyprland "$VERSION"
+
+      - name: Remove the app, and the widget with it
+        run: |
+          pacman -R --noconfirm hearthwire-hyprland
           for path in /usr/bin/hearthwire /usr/bin/hearthwire-hyprland \
             /usr/share/plasma/plasmoids/io.github.flybytechprog.hearthwire \
+            /usr/share/knotifications6/hearthwire.notifyrc \
             /usr/share/icons/hicolor/scalable/apps/hearthwire.svg; do
             if [ -e "$path" ]; then
               echo "::error::$path is still there"
@@ -930,11 +916,125 @@ jobs:
             fi
           done
 
+  migration-test:
+    name: Upgrade from the published 1.2.2 Arch packages
+    needs: [source, arch-build, hyprland-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # Artifacts of this run and public release files need no token permission.
+    permissions: {}
+    container: archlinux@sha256:d4594bb2300cba11f41c2f27923eb56f63d9988909c402f9c95517d1e362c899 # archlinux:latest
+    env:
+      VERSION: ${{ needs.source.outputs.version }}
+      SOURCE_SHA256: ${{ needs.source.outputs.sha256 }}
+      PACKAGE_FILE: ${{ needs.arch-build.outputs.file }}
+      PACKAGE_SHA256: ${{ needs.arch-build.outputs.sha256 }}
+      APP_FILE: ${{ needs.hyprland-build.outputs.file }}
+      APP_SHA256: ${{ needs.hyprland-build.outputs.sha256 }}
+    steps:
+      - name: Get the source tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source
+          path: /tmp/source
+
+      - name: Get the widget package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-arch
+          path: /tmp/package
+
+      - name: Get the app package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-hyprland
+          path: /tmp/app
+
+      - name: Check the downloads against the build outputs
+        run: |
+          for value in "$SOURCE_SHA256" "$PACKAGE_SHA256" "$APP_SHA256"; do
+            case "$value" in *[!0-9a-f]* | "") exit 1 ;; esac
+            [ "${#value}" -eq 64 ] || exit 1
+          done
+          for value in "$PACKAGE_FILE" "$APP_FILE"; do
+            case "$value" in */* | *[!A-Za-z0-9._+~-]* | "") exit 1 ;; esac
+          done
+          [ "$(ls -A /tmp/source)" = "hearthwire-$VERSION.tar.gz" ] || exit 1
+          [ "$(ls -A /tmp/package)" = "$PACKAGE_FILE" ] || exit 1
+          [ "$(ls -A /tmp/app)" = "$APP_FILE" ] || exit 1
+          printf '%s  %s\n' "$SOURCE_SHA256" "/tmp/source/hearthwire-$VERSION.tar.gz" | sha256sum --check --strict -
+          printf '%s  %s\n' "$PACKAGE_SHA256" "/tmp/package/$PACKAGE_FILE" | sha256sum --check --strict -
+          printf '%s  %s\n' "$APP_SHA256" "/tmp/app/$APP_FILE" | sha256sum --check --strict -
+
+      - name: Get the published 1.2.2 packages and check their pinned sha256
+        run: |
+          # The files 1.2.2 users installed, from that release. Their sha256
+          # come from its SHA256SUMS and are pinned here: a changed or replaced
+          # download stops before pacman sees it. https only, also after
+          # GitHub's redirect to its asset host; at most 64 MiB each.
+          mkdir -p /tmp/old
+          for name in hearthwire-helper-1.2.2-1-any.pkg.tar.zst hearthwire-1.2.2-1-any.pkg.tar.zst \
+            hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst; do
+            curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
+              --max-redirs 3 --max-filesize 67108864 --output "/tmp/old/$name" \
+              "https://github.com/flybytech-prog/hearthwire-ai-companion/releases/download/v1.2.2/$name"
+          done
+          set -- /tmp/old/*
+          [ "$#" -eq 3 ] || exit 1
+          sha256sum --check --strict - <<'EOF'
+          c7b9dd3286e9e55131da789a71cf1b32bf5b1abfbb42aff7dc2a37239279caea  /tmp/old/hearthwire-helper-1.2.2-1-any.pkg.tar.zst
+          5ecae6c4e70ea5906e0aacce77f68c91e41c0826572e00b7f668ba97bedaa87c  /tmp/old/hearthwire-1.2.2-1-any.pkg.tar.zst
+          3e088c8e7dcfcf1306c09aaca875c5d2ba0f5b588d07571b20c98c162673d74b  /tmp/old/hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst
+          EOF
+
+      - name: The 1.2.2 app moves to the new app without a question
+        run: |
+          pacman -Syu --noconfirm
+          # The 1.2.2 app alone (no Plasma), as on Omarchy.
+          pacman -U --noconfirm /tmp/old/hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst
+          # Nothing else to remove: pacman asks no question.
+          pacman -U --noconfirm "/tmp/app/$APP_FILE"
+          tar -xzf "/tmp/source/hearthwire-$VERSION.tar.gz" -C /tmp/source
+          sh "/tmp/source/hearthwire-$VERSION/packaging/check-install.sh" --helper-only --package hearthwire-hyprland "$VERSION"
+          pacman -R --noconfirm hearthwire-hyprland
+
+      - name: The 1.2.2 widget and helper move to the new widget (y to remove hearthwire-helper)
+        run: |
+          pacman -U --noconfirm /tmp/old/hearthwire-helper-1.2.2-1-any.pkg.tar.zst /tmp/old/hearthwire-1.2.2-1-any.pkg.tar.zst
+          # pacman asks "... are in conflict. Remove hearthwire-helper? [y/N]";
+          # --noconfirm takes its default, No, and nothing changes.
+          if pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE"; then
+            echo "::error::pacman installed the new widget without asking to remove hearthwire-helper"
+            exit 1
+          fi
+          [ "$(pacman -Q hearthwire)" = "hearthwire 1.2.2-1" ] || exit 1
+          [ "$(pacman -Q hearthwire-helper)" = "hearthwire-helper 1.2.2-1" ] || exit 1
+          # --ask=4 (pacman's hidden option; 4 is ALPM_QUESTION_CONFLICT_PKG)
+          # answers that question y, as the README tells users to. It is not
+          # documented, so this step pins it: the updater relies on it.
+          pacman -U --noconfirm --ask=4 "/tmp/package/$PACKAGE_FILE"
+          sh "/tmp/source/hearthwire-$VERSION/packaging/check-install.sh" "$VERSION"
+          pacman -R --noconfirm hearthwire
+
+      - name: The 1.2.2 widget and app move to the new app (y to remove hearthwire)
+        run: |
+          pacman -U --noconfirm /tmp/old/hearthwire-1.2.2-1-any.pkg.tar.zst /tmp/old/hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst
+          # pacman asks "... are in conflict. Remove hearthwire? [y/N]";
+          # --noconfirm takes its default, No, and nothing changes.
+          if pacman -U --noconfirm "/tmp/app/$APP_FILE"; then
+            echo "::error::pacman installed the new app without asking to remove hearthwire"
+            exit 1
+          fi
+          [ "$(pacman -Q hearthwire)" = "hearthwire 1.2.2-1" ] || exit 1
+          pacman -U --noconfirm --ask=4 "/tmp/app/$APP_FILE"
+          # The app is the widget now (Plasma came with the 1.2.2 widget).
+          sh "/tmp/source/hearthwire-$VERSION/packaging/check-install.sh" --package hearthwire-hyprland "$VERSION"
+
   # --- Verify (always, read-only) and publish (tag push only) -----------------------------------
 
   verify:
     name: Verify the tarball and the packages
-    needs: [source, arch-build, fedora-build, ubuntu-build, hyprland-build, arch-test, fedora-test, fedora-43-test, ubuntu-test, hyprland-test, hyprland-widget-test]
+    needs: [source, arch-build, fedora-build, ubuntu-build, hyprland-build, arch-test, fedora-test, fedora-43-test, ubuntu-test, hyprland-test, hyprland-widget-test, migration-test]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Read-only on every run, a dry run included.
@@ -943,8 +1043,6 @@ jobs:
     env:
       VERSION: ${{ needs.source.outputs.version }}
       SOURCE_SHA256: ${{ needs.source.outputs.sha256 }}
-      HELPER_FILE: ${{ needs.arch-build.outputs.helper-file }}
-      HELPER_SHA256: ${{ needs.arch-build.outputs.helper-sha256 }}
       ARCH_FILE: ${{ needs.arch-build.outputs.file }}
       ARCH_SHA256: ${{ needs.arch-build.outputs.sha256 }}
       FEDORA_FILE: ${{ needs.fedora-build.outputs.file }}
@@ -985,12 +1083,6 @@ jobs:
           printf '%s  %s\n' "$SOURCE_SHA256" "$rebuilt" | sha256sum --check --strict -
           cmp -- "$rebuilt" "$RUNNER_TEMP/source/hearthwire-$VERSION.tar.gz"
 
-      - name: Get the Arch helper package
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: package-arch-helper
-          path: ${{ runner.temp }}/helper
-
       - name: Get the Arch widget package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1027,7 +1119,6 @@ jobs:
             printf '%s  %s\n' "$3" "$RUNNER_TEMP/$1/$2" | sha256sum --check --strict - || return 1
             mv -- "$RUNNER_TEMP/$1/$2" "$release/$2"
           }
-          take helper "$HELPER_FILE" "$HELPER_SHA256"
           take arch "$ARCH_FILE" "$ARCH_SHA256"
           take fedora "$FEDORA_FILE" "$FEDORA_SHA256"
           take ubuntu "$UBUNTU_FILE" "$UBUNTU_SHA256"
@@ -1053,12 +1144,12 @@ jobs:
           recipe arch hearthwire
           recipe arch-hyprland hearthwire-hyprland
           cd "$release"
-          # Exactly these eight files and nothing else, then SHA256SUMS over
+          # Exactly these seven files and nothing else, then SHA256SUMS over
           # all of them.
           shopt -s dotglob nullglob
           files=(*)
-          [ "${#files[@]}" -eq 8 ] || exit 1
-          sha256sum -- "$HELPER_FILE" "$ARCH_FILE" "$FEDORA_FILE" "$UBUNTU_FILE" "$APP_FILE" \
+          [ "${#files[@]}" -eq 7 ] || exit 1
+          sha256sum -- "$ARCH_FILE" "$FEDORA_FILE" "$UBUNTU_FILE" "$APP_FILE" \
             "hearthwire-$VERSION.tar.gz" PKGBUILD-hearthwire PKGBUILD-hearthwire-hyprland > SHA256SUMS
           cat SHA256SUMS
 
@@ -1087,8 +1178,6 @@ jobs:
     env:
       VERSION: ${{ needs.source.outputs.version }}
       SOURCE_SHA256: ${{ needs.source.outputs.sha256 }}
-      HELPER_FILE: ${{ needs.arch-build.outputs.helper-file }}
-      HELPER_SHA256: ${{ needs.arch-build.outputs.helper-sha256 }}
       ARCH_FILE: ${{ needs.arch-build.outputs.file }}
       ARCH_SHA256: ${{ needs.arch-build.outputs.sha256 }}
       FEDORA_FILE: ${{ needs.fedora-build.outputs.file }}
@@ -1103,12 +1192,6 @@ jobs:
         with:
           name: source
           path: ${{ runner.temp }}/source
-
-      - name: Get the Arch helper package
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: package-arch-helper
-          path: ${{ runner.temp }}/helper
 
       - name: Get the Arch widget package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1148,7 +1231,6 @@ jobs:
             printf '%s  %s\n' "$3" "$RUNNER_TEMP/$1/$2" | sha256sum --check --strict - || return 1
             mv -- "$RUNNER_TEMP/$1/$2" "$release/$2"
           }
-          take helper "$HELPER_FILE" "$HELPER_SHA256"
           take arch "$ARCH_FILE" "$ARCH_SHA256"
           take fedora "$FEDORA_FILE" "$FEDORA_SHA256"
           take ubuntu "$UBUNTU_FILE" "$UBUNTU_SHA256"
@@ -1175,12 +1257,12 @@ jobs:
           recipe arch hearthwire
           recipe arch-hyprland hearthwire-hyprland
           cd "$release"
-          # Exactly these eight files and nothing else, then SHA256SUMS over
+          # Exactly these seven files and nothing else, then SHA256SUMS over
           # all of them.
           shopt -s dotglob nullglob
           files=(*)
-          [ "${#files[@]}" -eq 8 ] || exit 1
-          sha256sum -- "$HELPER_FILE" "$ARCH_FILE" "$FEDORA_FILE" "$UBUNTU_FILE" "$APP_FILE" \
+          [ "${#files[@]}" -eq 7 ] || exit 1
+          sha256sum -- "$ARCH_FILE" "$FEDORA_FILE" "$UBUNTU_FILE" "$APP_FILE" \
             "hearthwire-$VERSION.tar.gz" PKGBUILD-hearthwire PKGBUILD-hearthwire-hyprland > SHA256SUMS
           cat SHA256SUMS
 
@@ -1204,7 +1286,6 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            ${{ runner.temp }}/release/${{ needs.arch-build.outputs.helper-file }}
             ${{ runner.temp }}/release/${{ needs.arch-build.outputs.file }}
             ${{ runner.temp }}/release/${{ needs.fedora-build.outputs.file }}
             ${{ runner.temp }}/release/${{ needs.ubuntu-build.outputs.file }}
@@ -1226,5 +1307,5 @@ jobs:
           # --draft: nothing is public until the maintainer presses Publish.
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "Hearthwire $VERSION" --notes-file "$notes" \
-            "./$HELPER_FILE" "./$ARCH_FILE" "./$FEDORA_FILE" "./$UBUNTU_FILE" "./$APP_FILE" \
+            "./$ARCH_FILE" "./$FEDORA_FILE" "./$UBUNTU_FILE" "./$APP_FILE" \
             "./hearthwire-$VERSION.tar.gz" ./PKGBUILD-hearthwire ./PKGBUILD-hearthwire-hyprland SHA256SUMS
