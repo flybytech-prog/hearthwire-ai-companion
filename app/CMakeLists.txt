@@ -152,7 +152,9 @@ function(hw_compat name)
 endfunction()
 
 hw_compat(Kirigami src/KirigamiCompat.h src/KirigamiCompat.cpp src/ThemeWatcher.h src/ThemeWatcher.cpp
-    src/IconSupport.h src/IconSupport.cpp)
+    src/IconSupport.h src/IconSupport.cpp src/TextScale.h src/TextScale.cpp)
+# Task 026: TextScale reads the XDG Settings portal.
+target_link_libraries(hwcompat_Kirigami PUBLIC Qt6::DBus)
 # Task 016 item 9: the bundled fallback icons (app/icons, MIT, drawn for the
 # project) and Hearthwire's own from assets/, under :/hearthwire/icons
 # (IconSupport.h). Used only when the icon theme lacks a name.
