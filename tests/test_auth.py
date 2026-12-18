@@ -5,6 +5,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from conftest import fixture
 from hearthwire.core.auth import (
     CODEX_KEYRING_SERVICE,
@@ -256,3 +258,45 @@ def test_secret_tool_lookup_tolerates_undecodable_output():
 
     store = SecretToolStore(executable="/usr/bin/secret-tool", runner=runner)
     assert store.lookup("Codex Auth", "cli|0000") is None
+
+
+def test_no_lockless_claude_refresh_helper():
+    # Task 028 R2 (S2): a refresh outside ClaudeProvider skips the lock, the
+    # sent-set and the write-back, and would sign the user out of Claude Code.
+    from hearthwire.core import auth
+
+    assert not hasattr(auth, "refresh_claude_token")
+
+
+
+
+def _claude_file(path, expires_literal):
+    path.write_text(
+        '{"claudeAiOauth":{"accessToken":"old","refreshToken":"old-r",'
+        f'"expiresAt":{expires_literal}}}}}',
+        encoding="utf-8",
+    )
+    os.chmod(path, 0o640)
+
+
+@pytest.mark.parametrize("literal", ["Infinity", "NaN", "1e400"])
+def test_claude_save_refuses_non_finite_expiry(tmp_path, literal):
+    path = tmp_path / ".credentials.json"
+    _claude_file(path, literal)
+    before = path.read_bytes()
+    store = ClaudeAuthStore(_environment())
+    credentials = store.load(path)
+    credentials.access_token = "rotated"
+    assert not store.save(credentials)
+    assert path.read_bytes() == before
+    assert os.stat(path).st_mode & 0o777 == 0o640
+
+
+def test_claude_save_writes_finite_expiry_as_int(tmp_path):
+    path = tmp_path / ".credentials.json"
+    _claude_file(path, "1")
+    store = ClaudeAuthStore(_environment())
+    credentials = store.load(path)
+    credentials.expires_at_ms = 1_800_000_000_000.0
+    assert store.save(credentials)
+    assert '"expiresAt":1800000000000}' in path.read_text()

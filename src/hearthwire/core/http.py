@@ -10,7 +10,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
 # No provider answers with more than a few KiB; a body above this is refused
@@ -27,8 +27,9 @@ _CHUNK = 65536
 @dataclass
 class HttpResponse:
     status: int
-    body: bytes
-    headers: dict[str, str]
+    # Token replies carry secrets; keep them out of repr.
+    body: bytes = field(repr=False)
+    headers: dict[str, str] = field(repr=False)
 
     def json(self):
         return json.loads(self.body.decode("utf-8"))

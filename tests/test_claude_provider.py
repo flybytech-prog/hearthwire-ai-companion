@@ -454,3 +454,93 @@ def test_claude_unreadable_file_at_reread_is_storage_error(tmp_path):
     assert usage.status == ProviderStatus.ERROR
     assert usage.failure_kind == FailureKind.STORAGE
     assert posts == []
+
+
+def _refresh_and_read_expiry(tmp_path, refresh_body):
+    path = tmp_path / ".credentials.json"
+    path.write_text(fixture("claude_credentials.json").read_text(), encoding="utf-8")
+    credentials, store = _credentials(path)
+    usage_responses = [_response(401, {}), _response()]
+    ClaudeProvider(
+        creds=credentials,
+        auth_store=store,
+        getter=lambda *args, **kwargs: usage_responses.pop(0),
+        json_poster=lambda *args, **kwargs: _response(200, refresh_body),
+        now=lambda: NOW + timedelta(microseconds=250_500),
+    ).fetch()
+    raw = path.read_text(encoding="utf-8")
+    return raw, json.loads(raw)["claudeAiOauth"]["expiresAt"]
+
+
+def test_claude_refresh_writes_integer_expires_at(tmp_path):
+    # Task 028 B6: Claude Code writes expiresAt as integer milliseconds; keep its format.
+    raw, expires_at = _refresh_and_read_expiry(tmp_path, {
+        "access_token": "fresh-access",
+        "refresh_token": "fresh-refresh",
+        "expires_in": 3600,
+    })
+    # 2027-01-15T00:00:00.2505Z + 3600 s, in whole milliseconds.
+    assert expires_at == 1_799_974_800_250
+    assert type(expires_at) is int
+    assert '"expiresAt":1799974800250,' in raw
+
+
+def test_claude_refresh_without_expires_in_keeps_integer_expires_at(tmp_path):
+    raw, expires_at = _refresh_and_read_expiry(tmp_path, {
+        "access_token": "fresh-access",
+        "refresh_token": "fresh-refresh",
+    })
+    assert expires_at == 4102444800000
+    assert type(expires_at) is int
+    assert '"expiresAt":4102444800000,' in raw
+
+
+def test_claude_clamps_used_percent_to_0_100_like_every_provider():
+    # Task 028 B7: one rule for all providers; "Used" mode shows the raw value.
+    credentials, store = _credentials()
+    body = {
+        "five_hour": {"utilization": 130.5, "resets_at": None},
+        "seven_day": {"utilization": -4, "resets_at": None},
+        "seven_day_sonnet": {"utilization": 99.5, "resets_at": None},
+        "limits": [{
+            "kind": "weekly_scoped",
+            "scope": {"model": {"display_name": "Fable"}},
+            "percent": 120,
+        }],
+    }
+    usage = ClaudeProvider(
+        creds=credentials,
+        auth_store=store,
+        getter=lambda *args, **kwargs: _response(body=body),
+        now=lambda: NOW,
+    ).fetch()
+    assert [window.used_percent for window in usage.windows] == [100, 0, 99.5, 100]
+
+
+def test_claude_huge_expires_in_is_rejected_and_file_untouched(tmp_path):
+    path = tmp_path / ".credentials.json"
+    _write_claude_file(path, "old-access", "old-refresh", 0)
+    before = path.read_bytes()
+    mode = os.stat(path).st_mode
+    credentials, store = _credentials(path)
+
+    def poster(url, data, headers, timeout=15.0):
+        return _response(200, {
+            "access_token": "new-access",
+            "refresh_token": "new-refresh",
+            "expires_in": 1e308,
+        })
+
+    def getter(*args, **kwargs):
+        raise AssertionError("usage must not be requested")
+
+    usage = ClaudeProvider(
+        creds=credentials,
+        auth_store=store,
+        getter=getter,
+        json_poster=poster,
+        now=lambda: NOW,
+    ).fetch()
+    assert usage.status == ProviderStatus.ERROR
+    assert path.read_bytes() == before
+    assert os.stat(path).st_mode == mode

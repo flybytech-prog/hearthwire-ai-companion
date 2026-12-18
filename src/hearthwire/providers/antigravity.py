@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Optional
@@ -49,15 +49,15 @@ _OAUTH_PAIR = re.compile(
 
 @dataclass
 class AntigravityCredentials:
-    access_token: Optional[str]
-    refresh_token: Optional[str]
+    access_token: Optional[str] = field(repr=False)
+    refresh_token: Optional[str] = field(repr=False)
     expires_at: Optional[datetime]
 
 
 @dataclass(frozen=True)
 class AntigravityOAuthClient:
     client_id: str
-    client_secret: str
+    client_secret: str = field(repr=False)
 
 
 class AntigravityOAuthClientStore:
@@ -427,7 +427,9 @@ class AntigravityProvider:
         token = non_empty(body.get("access_token")) if isinstance(body, dict) else None
         if token is None:
             return None
-        expires_in = number(body.get("expires_in")) or 3600
+        expires_in = number(body.get("expires_in"))
+        if expires_in is None:
+            expires_in = 3600  # Only a missing value gets the default; 0 is expired.
         self._auth.cache(token, expires_in, refresh_token)
         return token
 
