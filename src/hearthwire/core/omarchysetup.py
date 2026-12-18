@@ -819,14 +819,16 @@ def _menu_binds(environ: Optional[Mapping[str, str]] = None) -> list[object]:
     found: list[object] = []
     for line in text.splitlines():
         parts = re.split(r"\t+| {2,}", line.strip(), maxsplit=1)
-        names = [name.strip() for name in parts[0].split("+")]
+        # Omarchy 4.6: modifiers are space separated ("SUPER SHIFT + Y") and the text starts with an arrow.
+        names = [word for chunk in parts[0].split("+") for word in (chunk.split() or [""])]
         if len(names) < 1 or not all(_MENU_WORD.fullmatch(name) for name in names):
             continue
         modifiers, key = [name.upper() for name in names[:-1]], names[-1]
         if not set(modifiers) <= set(MODMASK) or len(set(modifiers)) != len(modifiers):
             continue
+        description = parts[1].strip() if len(parts) > 1 else ""
         found.append({"modmask": sum(MODMASK[name] for name in modifiers), "key": key,
-                      "description": parts[1] if len(parts) > 1 else ""})
+                      "description": description.removeprefix("\u2192").strip()})
     return found
 
 

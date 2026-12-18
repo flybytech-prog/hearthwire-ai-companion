@@ -2148,3 +2148,29 @@ def test_proof_the_gap_is_never_cut_short(setup, capsys):
     copy = mutant(omarchysetup, "            if left > 0:\n                time.sleep(left)\n",
                   "            if left > 0:\n                termination.sleep(left)\n")
     assert stop_after_write_problems(setup, copy, capsys)
+
+
+def test_the_menu_line_of_our_own_bind_is_not_a_conflict(setup):
+    """Ledger 82, lines as Omarchy 4.6.1 prints them: spaced modifiers, an arrow before the text."""
+    add_menu(setup, "")
+    setup.fake_file("binds.json", "[]")
+    assert setup.add("SUPER+Y") == installed("SUPER+Y")
+    setup.hyprland_loads("fixed")  # binds.json is all Hyprland shows.
+    setup.fake_file("binds.json", json.dumps([{"modmask": 64, "key": "Y", "description": "Hearthwire"},
+                                              {"modmask": 65, "key": "Y", "description": "YouTube"}]))
+    ours, youtube = "SUPER + Y                           \u2192 Hearthwire\n", "SUPER SHIFT + Y                     \u2192 YouTube\n"
+    for text in (ours + youtube, youtube + ours):  # Order never matters.
+        setup.fake_file("menu.txt", text)
+        assert setup.run("status")["keyConflict"] is False
+    for text in (youtube + ours + "SUPER + Y                           \u2192 Mine\n",
+                 "SUPER + Y                           \u2192 Mine\n" + youtube + ours,
+                 "SUPER + Y                           \u2192 Mine\n" + youtube):
+        setup.fake_file("menu.txt", text)
+        assert setup.run("status")["keyConflict"] is True
+
+
+def test_a_menu_line_with_spaced_modifiers_counts(setup):
+    """Omarchy 4.6.1 prints "SUPER SHIFT + U", not "SUPER + SHIFT + U"; it must still be taken."""
+    add_menu(setup, "SUPER SHIFT + U                     \u2192 A Lua bind\n")
+    setup.fake_file("binds.json", "[]")
+    assert setup.add("SUPER+SHIFT+U") == {"ok": False, "error": "key-taken"}

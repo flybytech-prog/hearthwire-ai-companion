@@ -1131,3 +1131,12 @@ def test_entries_equal_without_cmp_is_false_and_reads_nothing(stubs):
     assert "cmp" not in tools
     assert walletkey.entries_equal(tools, "kdewallet", walletkey.FOLDER, walletkey.LEGACY_FOLDER) is False
     assert stubs.calls("kwallet-query") == []
+
+
+def test_add_key_says_so_when_the_wallet_was_never_created(stubs, capsys):
+    """Ledger 79: KDE Wallet is on but has no wallet file: not the "didn't answer or was cancelled" error."""
+    stubs.make_locked()
+    (stubs.data / "kwalletd" / "kdewallet.kwl").unlink()
+    assert reply("add-key", capsys) == {"ok": False, "error": "wallet-missing"}
+    assert tools_called(stubs) == []
+    assert os.listdir(keys_dir(stubs)) == [] if keys_dir(stubs).exists() else True

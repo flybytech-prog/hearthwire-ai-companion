@@ -35,6 +35,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 from collections.abc import Sequence
 from typing import Optional
@@ -354,8 +355,19 @@ def wallet_locked(qdbus: str, wallet: str) -> Optional[bool]:
     return _boolean(_query(secrets_argv(qdbus, path, "Locked")))
 
 
-def preflight(tools: dict[str, str]) -> str:
-    """The wallet's name when it is enabled; else wallet-disabled / wallet-failed."""
+def wallet_file_exists(data_base: str, wallet: str) -> bool:
+    """Whether kwalletd keeps a ``<wallet>.kwl`` below ``<data base>/kwalletd`` (a regular file, not followed)."""
+    try:
+        return stat.S_ISREG(os.lstat(os.path.join(data_base, "kwalletd", wallet + ".kwl")).st_mode)
+    except OSError:
+        return False
+
+
+def preflight(tools: dict[str, str], data_base: Optional[str] = None) -> str:
+    """The wallet's name when it is enabled; else wallet-disabled / wallet-failed.
+
+    ``data_base`` (add-key): the wallet is enabled but has no file yet (never created): wallet-missing,
+    so the page doesn't call it "didn't answer or was cancelled"."""
     qdbus = tools.get("qdbus6")
     if qdbus is None or "kwallet-query" not in tools:
         raise HelperError("missing-tool")
@@ -367,6 +379,8 @@ def preflight(tools: dict[str, str]) -> str:
     wallet = local_wallet(qdbus)
     if wallet is None:
         raise HelperError("wallet-failed")
+    if data_base is not None and not wallet_file_exists(data_base, wallet):
+        raise HelperError("wallet-missing")
     return wallet
 
 

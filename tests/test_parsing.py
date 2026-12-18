@@ -66,3 +66,9 @@ def _segment(value):
 
     raw = json.dumps(value, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def test_number_rejects_an_int_too_big_for_a_float():
+    assert number(10 ** 400) is None
+    assert number(-(10 ** 400)) is None
+    assert number(10 ** 300) == 1e300

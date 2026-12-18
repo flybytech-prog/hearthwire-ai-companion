@@ -32,7 +32,10 @@ def number(value: Any) -> Optional[float]:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        result = float(value)
+        try:
+            result = float(value)
+        except OverflowError:  # An int of ~400 digits.
+            return None
     elif isinstance(value, str):
         try:
             result = float(value.strip())

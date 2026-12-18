@@ -915,6 +915,7 @@ A failure is `{"ok":false,"error":"<code>"}`:
 | `symlink`, `not-directory`, `not-owned` | Something in the way is a symlink, not a folder, or not yours; nothing is followed and it is not deleted. `--web-data prune` and `remove` stop there; entries before it (in name order) may already be gone |
 | `not-set-up` | `unlock --method wallet`, `auto-unlock`: no usable wallet slot, or the wallet has no entry for it (gocryptfs exit 11 with `-config`, too) |
 | `wallet-disabled` | Wallet jobs: KWallet is disabled (`isEnabled` = false) |
+| `wallet-missing` | `add-key` (Plasma, KDE Wallet): KWallet is enabled but has no wallet file yet (`~/.local/share/kwalletd/<wallet>.kwl`); the wallet was never created. New in 028-B; nothing was run |
 | `wallet-closed` | `auto-unlock`: the wallet is locked (or its state is unknown); nothing was run |
 | `wallet-failed` | Wallet jobs: `kwallet-query` exited non-zero or did not finish within 120 s (denied, cancelled, locked and not answered, no entry), a `qdbus6` query failed or timed out, `localWallet` is not a valid name, or (gocryptfs exit 9 with the wallet extpass) an empty value; for `remove-key`, `destroy`, `purge`: the wallet entry may remain |
 | `wallet-mismatch` | `unlock --method wallet`, `auto-unlock`: the wallet's value does not open the slot (gocryptfs exit 12); set the wallet up again |
