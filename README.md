@@ -531,8 +531,10 @@ module. All are off by default and each has a Remove. See
 the same Usage and Chat tabs, with the same helper, in its own window. It
 needs no Plasma, no KDE libraries and no bar. It is for Arch-based systems
 (Omarchy is one) and comes as **one prebuilt package** with the helper
-inside. Its optional [Omarchy extras](docs/omarchy.md) live in
-**Settings → Omarchy**.
+inside. The package also carries the Plasma widget's files, which do nothing
+without Plasma: on a computer with Plasma it is the widget too, so you never
+need a second Hearthwire package. Its optional
+[Omarchy extras](docs/omarchy.md) live in **Settings → Omarchy**.
 
 The app always starts the helper with `python3 -P -s`, so it uses only the
 helper installed with the package, never a copy that `scripts/install.sh`
@@ -556,7 +558,7 @@ chat.
 
 ### Install
 
-Download `hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst` from the
+Download `hearthwire-hyprland-1.3.0-1-x86_64.pkg.tar.zst` from the
 [latest release](https://github.com/flybytech-prog/hearthwire-ai-companion/releases/latest)
 and install it. Update your system first: the package is built against the
 current Arch Qt and needs at least that version.
@@ -566,35 +568,28 @@ Optional, recommended first: [Check the download](#check-the-download-recommende
 ```bash
 omarchy update          # on Omarchy (it refuses a direct pacman -Syu)
 sudo pacman -Syu        # on other Arch-based systems, instead of the line above
-sudo pacman -U ./hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst
+sudo pacman -U ./hearthwire-hyprland-1.3.0-1-x86_64.pkg.tar.zst
 ```
 
 `pacman` installs the Qt libraries and Python it needs from the Arch
 repositories. The release's package runs no install script. Start **Hearthwire** from
-the launcher, or run `hearthwire-hyprland`. The widget package is not
-needed. If you also want the Plasma widget on the same computer, install the
-widget package from the same release in the same command (it uses the app's
-helper; no `hearthwire-helper` package):
+the launcher, or run `hearthwire-hyprland`. The widget package
+(`hearthwire`) is not needed, and pacman won't install it next to the app:
+the app package holds the same widget. To use the widget on a Plasma desktop,
+install Plasma as usual and add **Hearthwire** from **Add Widgets…** (the app
+package lists Plasma's packages as optional).
 
-```bash
-sudo pacman -U ./hearthwire-1.2.2-1-any.pkg.tar.zst ./hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst
-```
-
-If the widget is already installed with its own helper package
-(`hearthwire-helper`), pacman offers to remove that package, because the
-helper is now inside the app:
+If the widget package (`hearthwire`) is already installed, pacman offers to
+remove it, because the app package takes its place:
 
 ```text
-:: hearthwire-hyprland-1.2.2-1 and hearthwire-helper-1.2.2-1 are in conflict. Remove hearthwire-helper? [y/N]
+:: hearthwire-hyprland-1.3.0-1 and hearthwire-1.3.0-1 are in conflict. Remove hearthwire? [y/N]
 ```
 
 Answer **y** (the default is No, which cancels). pacman then asks
 `:: Proceed with installation? [Y/n]`; Enter is fine there. The widget
-then uses the app's helper.
-
-If the 1.1.0 Plasma widget is installed, use that same command: the app
-takes over the helper files of the old widget package, and pacman only
-allows that when both are in one transaction.
+then runs from the app package; your widget settings stay. Coming from 1.2.x,
+see [Upgrading](#upgrading).
 
 ### Check the download (recommended)
 
@@ -603,17 +598,16 @@ release's own file, use the [GitHub CLI](https://cli.github.com) before you
 install it:
 
 ```bash
-gh attestation verify ./hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst \
+gh attestation verify ./hearthwire-hyprland-1.3.0-1-x86_64.pkg.tar.zst \
   --repo flybytech-prog/hearthwire-ai-companion \
   --signer-workflow flybytech-prog/hearthwire-ai-companion/.github/workflows/release.yml \
-  --source-ref refs/tags/v1.2.2 --deny-self-hosted-runners
+  --source-ref refs/tags/v1.3.0 --deny-self-hosted-runners
 ```
 
 It proves that this exact file was built by this repository's release
-workflow for the tag `v1.2.2`, on GitHub's own runners, and prints the
+workflow for the tag `v1.3.0`, on GitHub's own runners, and prints the
 workflow run and commit. It fails if a single byte changed, or if the file
-comes from another repository, workflow or tag. Check the widget package
-the same way if you install it too.
+comes from another repository, workflow or tag.
 
 Without this check you rely only on the download coming from GitHub over
 HTTPS: `pacman` checks no signature on a file you install with `pacman -U`,
@@ -622,7 +616,7 @@ so a changed file would be installed as root, its install scripts included.
 ### Build from source
 
 To build the app yourself instead, download `PKGBUILD-hearthwire-hyprland`
-and `hearthwire-1.2.2.tar.gz` from the release into one empty folder, then:
+and `hearthwire-1.3.0.tar.gz` from the release into one empty folder, then:
 
 ```bash
 mv PKGBUILD-hearthwire-hyprland PKGBUILD
@@ -632,54 +626,48 @@ makepkg -si
 `makepkg -si` installs the build tools and Qt libraries through `pacman`,
 builds the app and its helper, and installs the same `hearthwire-hyprland`
 package. It never runs as root. The release's PKGBUILD carries the source
-file's sha256, so `makepkg` refuses any other `hearthwire-1.2.2.tar.gz`;
+file's sha256, so `makepkg` refuses any other `hearthwire-1.3.0.tar.gz`;
 check `PKGBUILD-hearthwire-hyprland` with the command above (its name in
 place of the package's).
 
 ### Upgrading
 
-**From 1.2.2 to a later version:** download the new release's
-`hearthwire-hyprland-VERSION-1-x86_64.pkg.tar.zst`, update your system
-first (the new package may need a newer Qt) and install it:
+**From 1.2.x to 1.3.0, once, by hand.** 1.2.x can't update itself, so
+download `hearthwire-hyprland-1.3.0-1-x86_64.pkg.tar.zst`, update your
+system first (the new package may need a newer Qt) and install it:
 
 ```bash
 omarchy update          # on Omarchy (it refuses a direct pacman -Syu)
 sudo pacman -Syu        # on other Arch-based systems, instead of the line above
-sudo pacman -U ./hearthwire-hyprland-VERSION-1-x86_64.pkg.tar.zst
+sudo pacman -U ./hearthwire-hyprland-1.3.0-1-x86_64.pkg.tar.zst
 ```
 
-If you also use the widget, put the new widget file in the same command:
-the widget needs the helper of exactly its own version.
+- **The app alone** (1.2.2): pacman asks nothing more than
+  `:: Proceed with installation? [Y/n]`.
+- **The app and the Plasma widget** (1.2.x, the `hearthwire` package next
+  to the app): the app package now holds the widget too, so pacman offers to
+  remove the widget package:
 
-**From 1.2.1** (the `hearthwire-helper` package and an app you built
-yourself, or only the widget and you now add the app): update your system
-and install the new file the same way. The helper is now inside the app, so
-pacman offers to remove the separate helper package:
+  ```text
+  :: hearthwire-hyprland-1.3.0-1 and hearthwire-1.2.2-1 are in conflict. Remove hearthwire? [y/N]
+  ```
 
-```text
-:: hearthwire-hyprland-1.2.2-1 and hearthwire-helper-1.2.1-1 are in conflict. Remove hearthwire-helper? [y/N]
-```
+  Answer **y** (the default is No, which cancels); Enter is fine at
+  `:: Proceed with installation? [Y/n]`. The widget keeps running from the
+  app package; restart Plasma afterwards (log out and in).
+- **An app you built yourself with the 1.2.1 `hearthwire-helper` package**:
+  answer **y** the same way when pacman offers to remove
+  `hearthwire-helper` (and `hearthwire`, if the widget is installed too).
 
-Answer **y** (the default is No, which cancels). pacman then asks
-`:: Proceed with installation? [Y/n]`; Enter is fine there. If the 1.2.1
-widget is installed too, put the 1.2.2 widget file in the same command and answer
-**y** the same way:
-
-```bash
-sudo pacman -U ./hearthwire-1.2.2-1-any.pkg.tar.zst ./hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst
-```
-
-**From 1.1.0** (one `hearthwire` widget package, no app): install the new
-widget and the app in one command, as in [Install](#install).
+Only the widget, no app: see [Install from a package](#install-from-a-package).
 
 Your settings, sign-ins and Omarchy extras stay as they are.
 
 - **Fedora and Ubuntu** keep one `hearthwire` package; install the new file as
   usual.
-- **Going back to 1.1.0** on Arch: remove the 1.2 packages first
-  (`sudo pacman -R hearthwire-hyprland hearthwire hearthwire-helper`, leaving
-  out the ones you don't have), then install the 1.1.0 package. Your data
-  stays.
+- **Going back to 1.1.0** on Arch: remove the new package first
+  (`sudo pacman -R hearthwire-hyprland`), then install the 1.1.0 package.
+  Your data stays.
 
 ### Uninstall
 
@@ -700,12 +688,11 @@ Your settings, sign-ins and Omarchy extras stay as they are.
    sudo pacman -R hearthwire-hyprland
    ```
 
-   If the Plasma widget is installed, pacman refuses this: the widget needs
-   the helper inside the app. Remove both together
-   (`sudo pacman -R hearthwire-hyprland hearthwire`), or, to keep the
-   widget, install `hearthwire-helper-VERSION-1-any.pkg.tar.zst` from the
-   same release with `sudo pacman -U` and answer **y** when pacman offers to
-   remove `hearthwire-hyprland`.
+   This removes the Plasma widget too: it is in the same package. To keep
+   only the widget, install the widget package
+   (`hearthwire-VERSION-1-any.pkg.tar.zst`) from the same release with
+   `sudo pacman -U` instead, and answer **y** when pacman offers to remove
+   `hearthwire-hyprland`.
 
 What stays in your home folder, for you to delete if you want:
 `~/.config/hearthwire-hyprland/` (the app's settings),
@@ -730,30 +717,44 @@ together with `SHA256SUMS`, check it, and install it:
 # 1. Required: the release workflow signed SHA256SUMS (needs the GitHub CLI)
 gh attestation verify ./SHA256SUMS --repo flybytech-prog/hearthwire-ai-companion \
   --signer-workflow flybytech-prog/hearthwire-ai-companion/.github/workflows/release.yml \
-  --source-ref refs/tags/v1.2.2 --deny-self-hosted-runners
+  --source-ref refs/tags/v1.3.0 --deny-self-hosted-runners
 
 # 2. Required: your download matches the checked SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 
-# Arch Linux, CachyOS, Manjaro: the helper and the widget, together (one command)
-sudo pacman -U ./hearthwire-helper-1.2.2-1-any.pkg.tar.zst ./hearthwire-1.2.2-1-any.pkg.tar.zst
+# Arch Linux, CachyOS, Manjaro: one package, the widget with its helper inside
+sudo pacman -U ./hearthwire-1.3.0-1-any.pkg.tar.zst
 
 # Fedora KDE (Fedora 43 and 44)
-sudo dnf install ./hearthwire-1.2.2-1.fc44.noarch.rpm
+sudo dnf install ./hearthwire-1.3.0-1.fc44.noarch.rpm
 
 # Kubuntu / Ubuntu 26.04 LTS (the first Ubuntu LTS with Plasma 6)
-sudo apt install ./hearthwire_1.2.2-1_all.deb
+sudo apt install ./hearthwire_1.3.0-1_all.deb
 ```
 
 Then right-click the panel, choose **Add Widgets…**, search for
 **Hearthwire**, and add it. If it isn't listed yet, log out and in again.
 
-On Arch the helper (`python3 -P -m hearthwire`) is its own package,
-`hearthwire-helper`, and the widget package, `hearthwire`, depends on it:
-install both in the same `pacman -U`. The
-[Hyprland / Omarchy app](#hyprland--omarchy-app) has the same helper inside:
-with the app, install the widget together with the app's package instead of
-`hearthwire-helper`. Fedora and Ubuntu keep one package.
+Every system has one Hearthwire package, with the helper
+(`python3 -P -m hearthwire`) inside. On Arch, the
+[Hyprland / Omarchy app](#hyprland--omarchy-app) package carries the widget
+too: install either the widget package or the app package, never both
+(pacman refuses the second one and offers to remove the first).
+
+**From 1.2.x on Arch, once, by hand.** 1.2.x can't update itself, and it had
+the helper as a package of its own, `hearthwire-helper`, which the new
+widget package takes the place of. Install the new file as above; pacman
+asks:
+
+```text
+:: hearthwire-1.3.0-1 and hearthwire-helper-1.2.2-1 are in conflict. Remove hearthwire-helper? [y/N]
+```
+
+Answer **y** (the default is No, which cancels); Enter is fine at
+`:: Proceed with installation? [Y/n]`. Then restart Plasma (log out and in).
+From 1.1.0 (one `hearthwire` package) pacman asks nothing more. With the
+app installed too, install the new app package instead; see
+[Upgrading](#upgrading).
 
 Both checks are needed, in this order. Step 1 (with the
 [GitHub CLI](https://cli.github.com)) checks the signed build provenance of
@@ -812,9 +813,9 @@ What a package leaves to you:
 - **Restarting Plasma** after an upgrade, so the running widget picks up the
   new files: log out and in, or run
   `systemctl --user restart plasma-plasmashell.service`.
-- **Your data**: removing the package (Arch: `sudo pacman -R hearthwire
-  hearthwire-helper`; `sudo dnf remove hearthwire`; `sudo apt remove
-  hearthwire`) deletes only
+- **Your data**: removing the package (Arch: `sudo pacman -R hearthwire`,
+  or `hearthwire-hyprland` with the app; `sudo dnf remove hearthwire`;
+  `sudo apt remove hearthwire`) deletes only
   the package's files. Your usage history, settings backup, encrypted folder
   with its saved sign-ins, the folder's KDE Wallet key, and your widget
   settings stay. To delete the chat sign-ins and usage history, lock the
