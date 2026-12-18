@@ -271,6 +271,8 @@ class Case:
         return Path(os.path.realpath(self.runtime)) / "hearthwire" / "vault"
 
     def make_locked(self):
+        (self.data / "kwalletd").mkdir(parents=True, exist_ok=True)
+        (self.data / "kwalletd" / "kdewallet.kwl").write_bytes(b"")  # The wallet exists (add-key checks).
         self.cipher.mkdir(parents=True, mode=0o700)
         (self.cipher / "gocryptfs.conf").write_text("{}")
 
