@@ -54,6 +54,13 @@ ApplicationWindow {
     height: Kirigami.Units.gridUnit * 36
     color: Kirigami.Theme.backgroundColor
 
+    // Task 026: the text scaling factor (Kirigami.TextScale), live. Every
+    // control in this window, its menus and dialogs take the window's font:
+    // the style's own font (what a control outside any window has) times
+    // the factor; at 1.0 it is the style's font unchanged.
+    readonly property Control styleFont: Control {}
+    font: Kirigami.TextScale.scaledFont(styleFont.font, Kirigami.TextScale.factor)
+
     Material.theme: Kirigami.Theme.dark ? Material.Dark : Material.Light
     Material.accent: Kirigami.Theme.highlightColor
     Material.background: Kirigami.Theme.backgroundColor

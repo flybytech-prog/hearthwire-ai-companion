@@ -29,7 +29,13 @@ int s_answered = 0;
 int s_running = 0;
 int s_timeoutOverride = 0;
 quint64 s_serial = 0;
+// The helper's python3 never changes in the app; only a test build (the
+// define is set only in app/tests/CMakeLists.txt) has the seam that changes it.
+#ifdef HW_TEST_SEAMS
 QString s_program = QStringLiteral(HW_HELPER_PYTHON);
+#else
+const QString s_program = QStringLiteral(HW_HELPER_PYTHON);
+#endif
 
 struct Rule {
     QRegularExpression pattern;
@@ -121,6 +127,7 @@ bool ProcessRunner::fixtures()
     return s_fixtures;
 }
 
+#ifdef HW_TEST_SEAMS
 void ProcessRunner::setHelperProgram(const QString &absolutePath)
 {
     s_program = absolutePath;
@@ -130,6 +137,7 @@ QString ProcessRunner::helperProgram()
 {
     return s_program;
 }
+#endif
 
 void ProcessRunner::setTimeoutOverride(int ms)
 {

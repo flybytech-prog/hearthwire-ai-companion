@@ -30,6 +30,8 @@ ColumnLayout {
     readonly property real accentGap: Kirigami.Units.smallSpacing
     // The narrowest fill of a bar above 0%, so its color can be seen.
     readonly property real minimumFillWidth: Kirigami.Units.gridUnit * 0.75
+    // Thickness of a card's usage bar; follows the text size.
+    property real barThickness: Math.round(Kirigami.Units.gridUnit * 0.35)
 
     Timer {
         interval: 30000
@@ -376,8 +378,11 @@ ColumnLayout {
                                     }
 
                                     Rectangle {
+                                        objectName: "usageBar"
                                         Layout.fillWidth: true
-                                        height: Math.round(Kirigami.Units.gridUnit * 0.35)
+                                        // implicitHeight, not height: a Layout keeps the creation-time
+                                        // height of a child when a height binding changes.
+                                        implicitHeight: usage.barThickness
                                         radius: height / 2
                                         color: Qt.rgba(
                                             Kirigami.Theme.textColor.r,
