@@ -101,6 +101,7 @@ Item {
                     selectByMouse: true
                     textFormat: TextEdit.PlainText
                     wrapMode: TextEdit.WrapAnywhere
+                    font: Kirigami.Theme.defaultFont
                     color: Kirigami.Theme.textColor
                     selectionColor: Kirigami.Theme.highlightColor
                     selectedTextColor: Kirigami.Theme.highlightedTextColor
@@ -124,6 +125,7 @@ Item {
                     selectByMouse: true
                     textFormat: TextEdit.PlainText
                     wrapMode: TextEdit.WrapAnywhere
+                    font: Kirigami.Theme.defaultFont
                     color: Kirigami.Theme.textColor
                     selectionColor: Kirigami.Theme.highlightColor
                     selectedTextColor: Kirigami.Theme.highlightedTextColor

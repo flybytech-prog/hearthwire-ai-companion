@@ -5,7 +5,7 @@
 //
 // Unlike Plasma it never starts a shell and never runs anything but the
 // helper: the source must parse as a HelperCommand, which then runs as
-// <helperProgram()> -P -s -m hearthwire ... (an argv list, a fixed absolute
+// <the fixed python3> -P -s -m hearthwire ... (an argv list, a fixed absolute
 // python3, no PATH lookup; -s added when the source lacks it, task 017 H2a:
 // the user site-packages never shadow the packaged helper). The child gets only the allow-listed variables
 // of the app's environment (passedToHelper(): no HEARTHWIRE_*, PYTHON*,
@@ -91,9 +91,12 @@ public:
     // stdoutFile, stderr}; stdoutFile next to the book); "" = real runs.
     static bool useFixtures(const QString &bookPath);
     static bool fixtures();
-    // The python3 the helper runs with (absolute; tests point it at a fake).
+#ifdef HW_TEST_SEAMS
+    // Test seam, only in test builds (task 026 audit-1 M1): the python3 the
+    // helper runs with (absolute; tests point it at a fake).
     static void setHelperProgram(const QString &absolutePath);
     static QString helperProgram();
+#endif
     // Tests: one time limit for every command (0 = the normal ones).
     static void setTimeoutOverride(int ms);
     static int timeoutFor(const HelperCommand &command);

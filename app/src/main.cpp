@@ -15,6 +15,8 @@
 //                      without it a fixture build never connects to a bus
 //   --hold-quit        quit requests are only counted (App.holdQuit), so a
 //                      test can send a second SIGTERM while the app runs
+//   --text-scale F     use the text scaling factor F (0.5-3.0) instead of
+//                      the desktop's (screenshots at a factor, task 026)
 //
 // Options (every build): --toggle, or --tab usage|chat|ollama (not both),
 // or --background (task 015: the login start, autostart's Exec).
@@ -51,6 +53,10 @@
 //
 // Core dumps are off (RLIMIT_CORE 0/0, CoreDumps.h, task 017 H2a) from the
 // first line of main(): a crash leaves no core of the app's memory.
+//
+// Task 026: the desktop's text scaling factor is read before QML loads and
+// followed live, from the XDG Settings portal (TextScale.h). A fixture build
+// reads it only with --session-bus.
 #include <QCommandLineParser>
 #include <QDBusConnection>
 #include <QApplication>
@@ -82,10 +88,17 @@
 #include "QpaPolicy.h"
 #include "SignalQuit.h"
 #include "SingleInstance.h"
+#include "TextScale.h"
 #include "ThemeWatcher.h"
 #include "Tray.h"
 #include "UrlGuard.h"
 #include "WebEngineEnv.h"
+
+// Task 026 audit-1 M1: the test seams (a changeable helper or gsettings
+// program) exist only in test targets; the app never builds with them.
+#ifdef HW_TEST_SEAMS
+#error "test seams are for test targets only (app/tests/CMakeLists.txt)"
+#endif
 
 Q_IMPORT_QML_PLUGIN(Hearthwire_Compat_KirigamiPlugin)
 Q_IMPORT_QML_PLUGIN(Hearthwire_Compat_PlasmaComponentsPlugin)
@@ -200,6 +213,8 @@ int main(int argc, char *argv[])
     parser.addOption({QStringLiteral("checks"), QStringLiteral("Run the config dialog checks, then quit.")});
     parser.addOption({QStringLiteral("session-bus"), QStringLiteral("Use the session bus (tests on a private bus only).")});
     parser.addOption({QStringLiteral("hold-quit"), QStringLiteral("Only count quit requests (tests only).")});
+    parser.addOption({QStringLiteral("text-scale"), QStringLiteral("Text scaling factor, 0.5 to 3.0 (tests only)."),
+                      QStringLiteral("factor")});
 #endif
     parser.addOption({QStringLiteral("toggle"), QStringLiteral("Show the window, or hide it when it is shown and active.")});
     parser.addOption({QStringLiteral("tab"), QStringLiteral("Show the window on this tab: usage, chat or ollama."), QStringLiteral("tab")});
@@ -289,6 +304,22 @@ int main(int argc, char *argv[])
                                  ? "hearthwire-hyprland: settings.json is damaged; using defaults (it is kept as settings.json.damaged)\n"
                                  : "hearthwire-hyprland: settings.json can't be read safely; using defaults and not saving\n");
     }
+
+    // Task 026: the text scaling factor, before any QML (TextScale.h).
+#ifdef HW_FIXTURES
+    if (parser.isSet(QStringLiteral("text-scale"))) {
+        const std::optional<double> factor = TextScale::parseText(parser.value(QStringLiteral("text-scale")).toLatin1());
+        if (!factor || TextScale::accepted(*factor) != *factor) {
+            std::fprintf(stderr, "hearthwire-hyprland: --text-scale takes a number from 0.5 to 3.0\n");
+            return 2;
+        }
+        TextScale::instance()->setFactor(*factor);
+    } else if (useBus) {
+        TextScale::instance()->start(bus);
+    }
+#else
+    TextScale::instance()->start(bus);
+#endif
 
     // The Omarchy theme, followed live; the built-in palette without one.
     auto *theme = new ThemeWatcher(ThemeWatcher::defaultThemeDir(), &app);

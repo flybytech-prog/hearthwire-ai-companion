@@ -62,7 +62,15 @@ endfunction()
 
 hw_test(tst_helpercommand Qt6::Core)
 target_sources(tst_helpercommand PRIVATE ${hw_src}/HelperCommand.h ${hw_src}/HelperCommand.cpp)
-hw_test(tst_processrunner hwcompat_Plasma5Support Qt6::Qml)
+# Task 026 audit-1 M1: the test seams (ProcessRunner::setHelperProgram,
+# TextScale::setFallbackProgram) exist only with HW_TEST_SEAMS. Only the
+# tests that need them set it, each on its own copy of the source: the app's
+# libraries never have them (check_no_opener.py pins these lines;
+# app_no_test_seams checks the app binary).
+hw_test(tst_processrunner Qt6::Qml)
+target_sources(tst_processrunner PRIVATE ${hw_src}/ProcessRunner.h ${hw_src}/ProcessRunner.cpp
+    ${hw_src}/HelperCommand.h ${hw_src}/HelperCommand.cpp ${hw_src}/OmarchyGrammar.h)
+target_compile_definitions(tst_processrunner PRIVATE HW_TEST_SEAMS HW_HELPER_PYTHON="${HW_HELPER_PYTHON}")
 hw_test(tst_configstore hwcompat_Plasmoid Qt6::Qml)
 # Task 015 B4: the wording catalog (LocalizedContext), and the shipped one.
 hw_test(tst_localizedcontext Qt6::Core)
@@ -98,6 +106,27 @@ target_compile_definitions(tst_signalquit PRIVATE HW_APP_BINARY="$<TARGET_FILE:h
 if(HW_FIXTURES)
     target_compile_definitions(tst_signalquit PRIVATE HW_APP_FIXTURES)
 endif()
+
+# Task 026 (GH #22): the text scaling factor. Without a bus: the parser and
+# range, the fonts at 1.0 (unchanged) and 1.5, Theme, gridUnit and the QML
+# singleton live. On the private bus: a fake XDG Settings portal (ReadOne,
+# Read, errors, a hang, SettingChanged live, only from the portal's owner).
+# tst_textscale uses the app's own library (no seam: it never starts the
+# fallback); the two below compile TextScale with the seam (see above).
+hw_test(tst_textscale hwcompat_Kirigamiplugin Qt6::Quick Qt6::QuickControls2 Qt6::DBus)
+hw_bus_test(tst_textscaleportal Qt6::Gui Qt6::Qml)
+target_sources(tst_textscaleportal PRIVATE ${hw_src}/TextScale.h ${hw_src}/TextScale.cpp)
+target_compile_definitions(tst_textscaleportal PRIVATE HW_TEST_SEAMS)
+# The gsettings fallback (task 026 decision-1 Q1), no bus: only a fake
+# gsettings the test writes (argv, environment, stdin, descriptors, output
+# cap, time limit, bad answers).
+hw_test(tst_textscale_gsettings Qt6::Gui Qt6::DBus Qt6::Qml)
+target_sources(tst_textscale_gsettings PRIVATE ${hw_src}/TextScale.h ${hw_src}/TextScale.cpp)
+target_compile_definitions(tst_textscale_gsettings PRIVATE HW_TEST_SEAMS)
+# No QML plugin auto-import: it would link the app's Kirigami library, which
+# has its own TextScale (without the seam).
+set_target_properties(tst_textscaleportal tst_textscale_gsettings tst_processrunner PROPERTIES
+    QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
 
 # Tray (task 016 C+D): the host check against a fake StatusNotifierWatcher
 # on the private bus (present, absent, a new owner), the flag rule, the menu,
@@ -154,6 +183,8 @@ target_compile_definitions(tst_apptools PRIVATE
 # the QML it runs (decision-1 Q2: only the helper is started, and only
 # through ProcessRunner), except the one reviewed chat-link opener: the
 # synced LinkOut.js, exactly its bytes, directly in --synced (task 013 Q1 = B).
+# Task 026 decision-1 Q1: and TextScale.cpp's one pinned read of
+# /usr/bin/gsettings (the fallback when the Settings portal gives no answer).
 add_test(NAME app_starts_nothing_else COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_no_opener.py
     ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_SOURCE_DIR}/../qml ${CMAKE_CURRENT_SOURCE_DIR}/../askpass
     --synced ${HW_SYNCED})
@@ -334,6 +365,15 @@ add_test(NAME app_runpath COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SO
     --readelf ${HW_READELF} --runpath $<TARGET_FILE:hearthwire-hyprland> $<TARGET_FILE:hearthwire-askpass>
     $<TARGET_FILE:hearthwire-qmltests>)
 set_tests_properties(app_runpath PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
+# Task 026 audit-1 M1: the app binary has no test seam (no way to change the
+# helper's or the gsettings program); the seamed tests do (the check sees them).
+add_test(NAME app_no_test_seams COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_no_test_seams.py
+    --readelf ${HW_READELF} --app $<TARGET_FILE:hearthwire-hyprland>
+    --seamed $<TARGET_FILE:tst_textscale_gsettings> $<TARGET_FILE:tst_processrunner>)
+set_tests_properties(app_no_test_seams PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
+add_test(NAME app_no_test_seams_selftest COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/check_no_test_seams.py
+    --self-test)
+set_tests_properties(app_no_test_seams_selftest PROPERTIES ENVIRONMENT "${hw_test_env}" TIMEOUT 60)
 # Both binaries carry the task 017 B hardening (check_install.py --hardened):
 # PIE, -z now with RELRO, no executable stack, the stack protector, CET on
 # x86-64 and, where the optimizer ran, a fortified libc call.

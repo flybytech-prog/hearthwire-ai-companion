@@ -1,9 +1,12 @@
 pragma Singleton
 import QtQuick
 
-// Kirigami.Units: Kirigami 6's values, gridUnit from the font height.
+// Kirigami.Units: Kirigami 6's values, gridUnit from the font height
+// (Theme.defaultFont, so it follows the text scaling factor live, task 026).
 QtObject {
-    readonly property FontMetrics metrics: FontMetrics {}
+    readonly property FontMetrics metrics: FontMetrics {
+        font: Theme.defaultFont
+    }
     readonly property int gridUnit: Math.ceil(metrics.height)
     readonly property int smallSpacing: 4
     readonly property int mediumSpacing: 6

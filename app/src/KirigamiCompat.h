@@ -8,6 +8,8 @@
 // own colours (ThemeWatcher.cpp, derive()); colorSet and inherit work as in
 // Kirigami: an item's colorSet, once set, is its own, otherwise it follows
 // the nearest ancestor with a Theme (inherit: true) or is Window.
+// The fonts are the application font (scaled by TextScale, task 026), its
+// 0.8 for smallFont, and the system's fixed font times the same factor.
 #pragma once
 
 #include <QColor>
@@ -71,9 +73,10 @@ class Theme : public QObject
     Q_PROPERTY(QColor positiveBackgroundColor READ positiveBackgroundColor NOTIFY paletteChanged)
     Q_PROPERTY(QColor focusColor READ focusColor NOTIFY paletteChanged)
     Q_PROPERTY(QColor hoverColor READ hoverColor NOTIFY paletteChanged)
-    Q_PROPERTY(QFont defaultFont READ defaultFont NOTIFY paletteChanged)
-    Q_PROPERTY(QFont smallFont READ smallFont NOTIFY paletteChanged)
-    Q_PROPERTY(QFont fixedWidthFont READ fixedWidthFont NOTIFY paletteChanged)
+    // Task 026: the fonts follow the text scaling factor (TextScale.h) live.
+    Q_PROPERTY(QFont defaultFont READ defaultFont NOTIFY fontsChanged)
+    Q_PROPERTY(QFont smallFont READ smallFont NOTIFY fontsChanged)
+    Q_PROPERTY(QFont fixedWidthFont READ fixedWidthFont NOTIFY fontsChanged)
 
 public:
     // Kirigami's values, same order.
@@ -118,6 +121,7 @@ Q_SIGNALS:
     void colorSetChanged();
     void inheritChanged();
     void paletteChanged();
+    void fontsChanged();
 
 private:
     QColor color(HwTheme::Role role) const
