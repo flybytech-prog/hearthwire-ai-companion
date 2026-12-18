@@ -73,7 +73,7 @@ def test_codex_fetch_maps_windows_plan_and_flex_balance():
     assert {window.kind: window.used_percent for window in usage.windows} == {
         "session": 67,
         "weekly": 31,
-        "spark": 101.4,
+        "spark": 100,  # Task 028 B7: the fixture says 101.4; clamped to 0..100.
         "spark_weekly": 22,
     }
     assert usage.billing_usage.kind == "flex_credit_balance"
@@ -522,3 +522,24 @@ def test_codex_identifies_as_hearthwire():
         now=lambda: NOW,
     ).fetch()
     assert captured["headers"]["User-Agent"] == f"Hearthwire/{__version__}"
+
+
+def test_codex_clamps_header_percent_below_zero():
+    # Task 028 B7: header-only readings follow the same 0..100 rule.
+    credentials, store = _credentials()
+    usage = CodexProvider(
+        creds=credentials,
+        auth_store=store,
+        getter=lambda *args, **kwargs: _response(
+            body={"plan_type": "plus"},
+            headers={
+                "x-codex-primary-used-percent": "-3",
+                "x-codex-secondary-used-percent": "250",
+            },
+        ),
+        now=lambda: NOW,
+    ).fetch()
+    assert [(window.kind, window.used_percent) for window in usage.windows] == [
+        ("session", 0),
+        ("weekly", 100),
+    ]

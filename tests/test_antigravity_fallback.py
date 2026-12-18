@@ -285,3 +285,29 @@ def test_refresh_outage_leaves_derived_cache_alone_and_success_writes_0600(tmp_p
     text = store.cache_path().read_text()
     assert "stub-refresh" not in text
     assert os.stat(store.cache_path()).st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("body,cached", [
+    ({"access_token": "derived-access", "expires_in": 0}, None),
+    ({"access_token": "derived-access"}, "derived-access"),
+])
+def test_refresh_cache_trusts_expires_in_zero(tmp_path, body, cached):
+    # Task 028 B5: expires_in 0 means already expired, not the 1 h default
+    # that applies only when the field is missing.
+    store = AntigravityAuthStore(
+        environment({"XDG_CACHE_HOME": str(tmp_path)}),
+        secret_store=SecretToolStore(executable=""),
+        now=lambda: NOW,
+    )
+    credentials = AntigravityCredentials(None, "stub-refresh", None)
+    store.load = lambda: credentials
+    provider = AntigravityProvider(
+        auth_store=store,
+        oauth_client_store=StubOAuthClientStore(),
+        json_poster=lambda *args, **kwargs: response({}, status=503),
+        form_poster=_refresh_poster([], response(body)),
+        now=lambda: NOW,
+    )
+    provider.fetch()
+    assert store.cache_path().exists()
+    assert store.usable_access_token(credentials) == cached

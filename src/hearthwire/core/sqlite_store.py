@@ -42,7 +42,13 @@ class SQLiteStateStore:
                     "SELECT value FROM ItemTable WHERE key = ? LIMIT 1",
                     (key,),
                 ).fetchone()
-                current = row[0] if row and isinstance(row[0], str) else None
+                # Compare the value as read() returns it (stripped, empty is
+                # None), since `expected` came from read().
+                current = (
+                    row[0].strip() or None
+                    if row and isinstance(row[0], str)
+                    else None
+                )
                 if current != expected:
                     connection.rollback()
                     return False

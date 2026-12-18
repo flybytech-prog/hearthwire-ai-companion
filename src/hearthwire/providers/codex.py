@@ -477,7 +477,7 @@ class CodexProvider:
             windows.append(UsageWindow(
                 caption=caption,
                 kind=output_kind,
-                used_percent=used,
+                used_percent=min(max(used, 0), 100),
                 resets_at=self._reset_date(obj),
             ))
         return windows

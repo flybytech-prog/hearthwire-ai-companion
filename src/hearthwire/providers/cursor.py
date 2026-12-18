@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
@@ -33,13 +33,13 @@ REFRESH_SERVICE = "cursor-refresh-token"
 class CursorCredentialSource:
     kind: str
     path: Optional[Path] = None
-    expected_access_token: Optional[str] = None
+    expected_access_token: Optional[str] = field(default=None, repr=False)
 
 
 @dataclass
 class CursorCredentials:
-    access_token: Optional[str]
-    refresh_token: Optional[str]
+    access_token: Optional[str] = field(repr=False)
+    refresh_token: Optional[str] = field(repr=False)
     source: CursorCredentialSource
 
 
@@ -181,12 +181,13 @@ class CursorProvider:
         if self._auth.needs_refresh(credentials.access_token):
             failure = self._refresh(credentials)
             if failure is not None and (
-                failure.failure_kind not in (FailureKind.TRANSIENT, FailureKind.RATE_LIMITED)
+                failure.failure_kind == FailureKind.STORAGE
                 or self._auth.is_expired(credentials.access_token)
             ):
                 return failure
             # Otherwise the access token is still valid: an early refresh that
-            # hit an outage or a throttle is not fatal.
+            # failed (outage, throttle, or refused grant) is not fatal. A
+            # rejected usage request then reports the memoized failure.
         token = non_empty(credentials.access_token)
         if token is None:
             return unauthenticated(
