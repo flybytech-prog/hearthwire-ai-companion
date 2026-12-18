@@ -26,7 +26,9 @@ A failed token refresh is classified by what the token endpoint said, not as a
 sign-out by default: a network error or a `5xx` reply is `transient`, a `429`
 is `rate_limited` with a cooldown from `Retry-After`, and only a `4xx` grant
 error (or an explicit logout flag) reports the provider as signed out. This
-applies to Cursor, Antigravity, and Grok.
+applies to Cursor, Antigravity, and Grok. Cursor and Grok also refresh early;
+an early refresh that fails while the access token is still valid is not
+reported at all (see their sections).
 
 The helper never follows HTTP redirects: a 3xx from a provider is reported as
 a failed request (`invalid-response`), never sent on to the `Location`
@@ -43,6 +45,45 @@ or streamed) fails the request instead of being read into memory.
 when missing or unparseable. The resulting cooldown is clamped to between now
 and 24 hours from now.
 Cooldowns are held in Plasma memory and are not written to disk.
+
+Every provider clamps a window's `used_percent` to 0..100 before it reaches
+the snapshot (task 028), so "Used" and "Left" modes always agree. A provider
+reply with a known period but no percentage is an `invalid_response`, never
+a made-up 0 %.
+
+### Usage snapshot (`--json`, schema v2)
+
+`hearthwire --json` (and `--providers=a,b`) prints one line of compact JSON
+(`separators=(",", ":")`, UTF-8 not escaped). `--catalog` and `--detect` print
+the same object with an empty `providers` list. Keys appear in this order:
+
+| Key | Type | Meaning |
+|-----|------|---------|
+| `schema_version` | int | Always `2` for this layout. |
+| `generated_at` | ISO 8601 string | UTC time the snapshot was built. |
+| `catalog` | list | One entry per supported provider (from `core/catalog.py`, mirrored in `ProviderCatalog.js`): `provider_id`, `display_name`, `icon`, `executable_names`, `installation_indicators`, `default_metric`, `color`, `metrics` (`id`, `title`, `short_label`). |
+| `installed_provider_ids` | list of strings | Detected providers, in catalog order. |
+| `providers` | list | One object per tracked, installed provider (below). |
+
+Each `providers[]` object:
+
+| Key | Type | Meaning |
+|-----|------|---------|
+| `provider_id`, `display_name`, `icon` | string | As in the catalog. |
+| `plan` | string or null | Plan label, for example `Max 20x`. |
+| `status` | string | `ok`, `unauthenticated`, `error`, `rate_limited` (`stale` exists in the model but the helper never emits it). |
+| `failure_kind` | string or null | `authentication`, `transient`, `rate_limited`, `invalid_response`, `storage`; null when `ok`. |
+| `error_message` | string or null | Fixed text; never a token, a response body or a path. |
+| `retry_at` | ISO string or null | Cooldown end for `rate_limited` (from `Retry-After`). |
+| `last_updated` | ISO string or null | Set on `ok`. |
+| `available_metrics` | list of strings | Window kinds, then `credits` or `extra_usage` when `billing_usage` is set. |
+| `billing_usage` | object or null | `kind` (`bounded_spend`, `unbounded_spend`, `flex_credit_balance`) plus only the fields that are set: `used_amount`, `limit_amount`, `currency_code`, `remaining_credits`, `usd_value`. |
+| `windows` | list | Each `{caption, kind, used_percent (0..100), color, resets_at}`; `color` is the fixed 60/85 band colour and is not read by the current frontends. |
+
+The snapshot never holds credential data. `tests/test_golden_snapshots.py`
+pins the exact bytes per provider and scenario (ok, refresh, `429`, `5xx`,
+changed schema) in `tests/fixtures/golden/`; a change there is a contract
+change and must be called out in review.
 
 ## Claude Code
 
@@ -82,8 +123,12 @@ usage.
 Cursor refreshes early, within five minutes of the access token's expiry. If
 that early refresh hits an outage or a `429` while the access token is still
 valid, the helper uses the current token; the failure is reported only once
-the token has actually expired. A refused grant still reports signed out. Each
-helper run sends a given refresh token at most once.
+the token has actually expired. The same holds for a refused grant (a `4xx`
+or `shouldLogout`) while the token is still valid: the usage request decides,
+and if it is rejected the refused refresh reports signed out. A storage
+failure is reported at once. Each helper run sends a given refresh token at
+most once. The access token is written back with compare-before-write against
+the value as read (surrounding whitespace ignored).
 
 ## Antigravity
 
@@ -101,7 +146,9 @@ bucket. Each request tries both hosts. A `429` from one host is reported as
 `rate_limited` (with its `Retry-After`) only if no host succeeds, and then no
 further plan or quota requests are sent. If neither host answers, the provider
 reports `transient`. A refresh outage leaves the derived-token cache untouched,
-and each helper run sends a given refresh token at most once.
+and each helper run sends a given refresh token at most once. The cached token
+expires after the token endpoint's `expires_in` (one hour only when the field
+is missing; `0` means already expired).
 
 The derived access-token cache is documented in [Privacy](privacy.md).
 
@@ -123,6 +170,8 @@ Unlimited and zero-entitlement buckets are not rendered.
   configured HTTPS server or `https://server.codeium.com`
 - Metrics: Daily, Weekly
 
+A usage `429` reports `rate_limited` with its `Retry-After`.
+
 ## Grok
 
 - Auth: `~/.grok/auth.json`
@@ -134,7 +183,8 @@ Unlimited and zero-entitlement buckets are not rendered.
 A missing or empty `auth.json`, or one with no usable account entry, reports
 signed out. A file that exists but cannot be read, is not valid UTF-8, or is
 not valid JSON reports `storage`. A usage `429` reports `rate_limited` with
-its `Retry-After` and skips the plan request.
+its `Retry-After` and skips the plan request. A weekly period without
+`creditUsagePercent` reports `invalid_response`.
 
 All credential rotations use source-aware, mode-`0600` writes and avoid
 overwriting a concurrent login. A credential file that is a symlink is written

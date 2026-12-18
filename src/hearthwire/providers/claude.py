@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -265,6 +266,15 @@ class ClaudeProvider:
                 PROVIDER_ID, DISPLAY, ICON, "Claude returned an invalid refreshed token.",
             )
         expires_in = number(body.get("expires_in")) if isinstance(body, dict) else None
+        refreshed_expiry = (
+            self._utc_now().timestamp() * 1000 + expires_in * 1000
+            if expires_in is not None
+            else credentials.expires_at_ms
+        )
+        if refreshed_expiry is not None and not math.isfinite(refreshed_expiry):
+            return None, errored(
+                PROVIDER_ID, DISPLAY, ICON, "Claude returned an invalid refreshed token.",
+            )
         updated = replace(
             credentials,
             access_token=access_token,
@@ -273,11 +283,7 @@ class ClaudeProvider:
                 if isinstance(body, dict)
                 else None
             ) or credentials.refresh_token,
-            expires_at_ms=(
-                self._utc_now().timestamp() * 1000 + expires_in * 1000
-                if expires_in is not None
-                else credentials.expires_at_ms
-            ),
+            expires_at_ms=refreshed_expiry,
         )
         if credentials.source is not None and not self._auth_store.save(updated):
             # The refresh token is spent; never reload and POST again.
@@ -335,7 +341,7 @@ class ClaudeProvider:
             windows.append(UsageWindow(
                 caption=caption,
                 kind=kind,
-                used_percent=used,
+                used_percent=min(max(used, 0), 100),
                 resets_at=provider_datetime(value.get("resets_at")),
             ))
 
@@ -357,7 +363,7 @@ class ClaudeProvider:
                     windows.append(UsageWindow(
                         caption="Fable",
                         kind="fable",
-                        used_percent=used,
+                        used_percent=min(max(used, 0), 100),
                         resets_at=provider_datetime(raw_limit.get("resets_at")),
                     ))
                 break
