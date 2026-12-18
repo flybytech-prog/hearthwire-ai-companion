@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
@@ -10,9 +10,9 @@ from urllib.parse import urlparse
 from ..core.environment import LoginShellEnvironment
 from ..core.http import HttpResponse, http_post_json
 from ..core.model import FailureKind, ProviderStatus, ProviderUsage, UsageWindow
-from ..core.parsing import non_empty, number, provider_datetime
+from ..core.parsing import non_empty, number, provider_datetime, retry_datetime
 from ..core.sqlite_store import SQLiteStateStore
-from .base import errored, unauthenticated
+from .base import errored, rate_limited, unauthenticated
 
 
 PROVIDER_ID = "devin"
@@ -25,7 +25,7 @@ VERSION = "1.108.2"
 
 @dataclass(frozen=True)
 class DevinCredentials:
-    api_key: str
+    api_key: str = field(repr=False)
     server_url: Optional[str] = None
 
 
@@ -177,6 +177,12 @@ class DevinProvider:
 
     @staticmethod
     def map(response: HttpResponse, now: datetime) -> ProviderUsage:
+        if response.status == 429:
+            return rate_limited(
+                PROVIDER_ID, DISPLAY, ICON,
+                "Devin is rate limited. Try again later.",
+                retry_datetime(response.header("retry-after"), now),
+            )
         if not 200 <= response.status < 300:
             return errored(
                 PROVIDER_ID, DISPLAY, ICON,

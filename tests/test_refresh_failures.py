@@ -4,6 +4,7 @@ import base64
 import fcntl
 import json
 import os
+import sqlite3
 from datetime import timedelta
 
 import pytest
@@ -187,15 +188,42 @@ def test_cursor_soon_token_rejected_after_failed_refresh_does_not_resend(
     assert calls["refresh"] == ["cursor-refresh"]
 
 
-def test_cursor_soon_token_refused_refresh_is_signed_out(tmp_path, monkeypatch):
-    # Only outages fall through; a refused grant means the session is gone.
+@pytest.mark.parametrize("refresh", [
+    lambda: response({"error": "invalid_grant"}, status=400),
+    lambda: response({"access_token": "new-access", "shouldLogout": True}),
+])
+def test_cursor_soon_token_survives_refused_early_refresh(tmp_path, monkeypatch, refresh):
+    # Task 028 B4 (as Grok): the access token still works, so a refused early
+    # refresh must not clear the reading; the usage request decides.
+    provider, calls = _cursor_provider(tmp_path, monkeypatch, CURSOR_SOON_JWT, refresh)
+    usage = provider.fetch()
+    assert usage.status == ProviderStatus.OK
+    assert calls["refresh"] == ["cursor-refresh"]
+    assert calls["usage"] == [f"Bearer {CURSOR_SOON_JWT}"]
+
+
+def test_cursor_soon_token_rejected_after_refused_refresh_is_signed_out_once(
+    tmp_path, monkeypatch,
+):
     provider, calls = _cursor_provider(
         tmp_path, monkeypatch, CURSOR_SOON_JWT,
+        lambda: response({"error": "invalid_grant"}, status=400),
+        usage=[response({}, status=401), response({}, status=401)],
+    )
+    for _ in range(2):
+        usage = provider.fetch()
+        assert usage.status == ProviderStatus.UNAUTHENTICATED
+        assert usage.failure_kind == FailureKind.AUTHENTICATION
+    assert calls["refresh"] == ["cursor-refresh"]
+
+
+def test_cursor_expired_token_with_refused_refresh_is_signed_out(tmp_path, monkeypatch):
+    provider, calls = _cursor_provider(
+        tmp_path, monkeypatch, CURSOR_EXPIRED_JWT,
         lambda: response({"error": "invalid_grant"}, status=400),
     )
     usage = provider.fetch()
     assert usage.status == ProviderStatus.UNAUTHENTICATED
-    assert calls["refresh"] == ["cursor-refresh"]
     assert calls["usage"] == []
 
 
@@ -371,3 +399,21 @@ def test_grok_failed_save_repeats_storage_without_resending(tmp_path, monkeypatc
         assert usage.error_message == "Grok credentials could not be updated."
     assert posts == ["old-refresh"]
     assert _grok_saved(path) == ("old-access", "old-refresh")
+
+
+def test_cursor_refresh_saves_over_a_token_stored_with_whitespace(tmp_path, monkeypatch):
+    # Task 028 B3: the stored token is read stripped, so the compare-before-write
+    # must compare stripped too, or every save fails with a storage error.
+    provider, calls = _cursor_provider(
+        tmp_path, monkeypatch, f"  {CURSOR_EXPIRED_JWT}\n",
+        lambda: response({"access_token": CURSOR_FRESH_JWT}),
+    )
+    usage = provider.fetch()
+    assert usage.status == ProviderStatus.OK
+    assert calls["usage"] == [f"Bearer {CURSOR_FRESH_JWT}"]
+    database = tmp_path / "config/Cursor/User/globalStorage/state.vscdb"
+    with sqlite3.connect(database) as connection:
+        stored = connection.execute(
+            "SELECT value FROM ItemTable WHERE key = ?", (ACCESS_KEY,),
+        ).fetchone()[0]
+    assert stored == CURSOR_FRESH_JWT

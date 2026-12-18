@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import shutil
 import subprocess
 import time
@@ -13,7 +14,6 @@ from typing import Any, Callable, Optional
 
 from .childenv import child_environment
 from .environment import LoginShellEnvironment
-from .http import HttpResponse, http_post_json
 from .parsing import (
     decode_json_with_hex_fallback,
     jwt_expiration,
@@ -54,8 +54,9 @@ CredentialSource = FileCredentialSource | SecretToolCredentialSource
 
 @dataclass
 class ClaudeCredentials:
-    access_token: str
-    refresh_token: str
+    # Secrets stay out of repr (task 028 R2): no log line or test diff shows them.
+    access_token: str = field(repr=False)
+    refresh_token: str = field(repr=False)
     expires_at_ms: Optional[float]
     subscription_type: str
     rate_limit_tier: str
@@ -73,12 +74,12 @@ class ClaudeCredentials:
 
 @dataclass
 class CodexCredentials:
-    access_token: str
-    refresh_token: str
-    id_token: str
-    account_id: str
+    access_token: str = field(repr=False)
+    refresh_token: str = field(repr=False)
+    id_token: str = field(repr=False)
+    account_id: str = field(repr=False)
     last_refresh: Optional[str] = None
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     source: Optional[CredentialSource] = field(default=None, repr=False, compare=False)
     document: Optional[dict[str, Any]] = field(default=None, repr=False, compare=False)
     raw_text: Optional[str] = field(default=None, repr=False, compare=False)
@@ -234,8 +235,18 @@ class ClaudeAuthStore:
         oauth["accessToken"] = credentials.access_token
         oauth["refreshToken"] = credentials.refresh_token
         if credentials.expires_at_ms is not None:
-            oauth["expiresAt"] = credentials.expires_at_ms
-        serialized = json.dumps(document, ensure_ascii=False, separators=(",", ":"))
+            # Claude Code writes whole milliseconds; keep its file format.
+            expires_at = credentials.expires_at_ms
+            if not math.isfinite(expires_at):
+                # Bare Infinity/NaN is invalid JSON and would break Claude Code.
+                return False
+            oauth["expiresAt"] = int(expires_at)
+        try:
+            serialized = json.dumps(
+                document, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
+            )
+        except ValueError:
+            return False
         saved = atomic_write_private(
             credentials.source.path,
             serialized,
@@ -434,28 +445,3 @@ def load_codex_credentials(
         return store.load_file(path)
     candidates = store.load_file_candidates()
     return candidates[0] if candidates else store.load_keyring()
-
-
-def refresh_claude_token(
-    creds: ClaudeCredentials,
-    poster: Callable[..., HttpResponse] = http_post_json,
-) -> Optional[str]:
-    """Compatibility helper: refresh in memory and return the new access token."""
-    if not creds.refresh_token:
-        return None
-    resp = poster(
-        CLAUDE_REFRESH_URL,
-        {
-            "grant_type": "refresh_token",
-            "refresh_token": creds.refresh_token,
-            "client_id": CLAUDE_CLIENT_ID,
-            "scope": CLAUDE_REFRESH_SCOPES,
-        },
-        {"Accept": "application/json"},
-    )
-    if not 200 <= resp.status < 300:
-        return None
-    try:
-        return non_empty(resp.json().get("access_token"))
-    except (ValueError, AttributeError):
-        return None

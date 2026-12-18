@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -44,12 +44,12 @@ class GrokCredentialsUnreadable(Exception):
 
 @dataclass
 class GrokCredentials:
-    document: dict
+    document: dict = field(repr=False)
     entry_key: str
-    entry: dict
-    token: str
+    entry: dict = field(repr=False)
+    token: str = field(repr=False)
     path: Path
-    raw_text: str
+    raw_text: str = field(repr=False)
 
 
 class GrokAuthStore:
@@ -445,10 +445,17 @@ class GrokProvider:
         windows = []
         if period_type == WEEKLY_PERIOD:
             used = number(config.get("creditUsagePercent"))
+            if used is None:
+                # Not "0 % used": a missing reading keeps the last good one.
+                return errored(
+                    PROVIDER_ID, DISPLAY, ICON,
+                    "Grok quota response changed.",
+                    FailureKind.INVALID_RESPONSE,
+                )
             windows.append(UsageWindow(
                 "Weekly",
                 "weekly",
-                min(max(used if used is not None else 0, 0), 100),
+                min(max(used, 0), 100),
                 reset,
             ))
         if not windows:

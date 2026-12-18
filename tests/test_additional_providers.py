@@ -560,3 +560,46 @@ def test_antigravity_cache_lives_under_hearthwire(tmp_path):
     environment = LoginShellEnvironment(environ={"XDG_CACHE_HOME": str(tmp_path / "cache")})
     store = AntigravityAuthStore(environment=environment, secret_store=SecretToolStore(executable=""))
     assert store.cache_path() == tmp_path / "cache" / "hearthwire" / "antigravity-auth.json"
+
+
+def _devin_provider(tmp_path, reply):
+    data = tmp_path / "data"
+    path = data / "devin/credentials.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text('windsurf_api_key = "devin-key"\n')
+    store = DevinAuthStore(environment({
+        "XDG_DATA_HOME": str(data),
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+    }))
+    return DevinProvider(auth_store=store, poster=lambda *args, **kwargs: reply, now=lambda: NOW)
+
+
+def test_devin_429_is_rate_limited_with_retry_after(tmp_path):
+    # Task 028 B1: a throttled Devin API must start a cooldown, not count as a schema change.
+    usage = _devin_provider(
+        tmp_path, response({}, status=429, headers={"Retry-After": "120"}),
+    ).fetch()
+    assert usage.status == ProviderStatus.RATE_LIMITED
+    assert usage.failure_kind == FailureKind.RATE_LIMITED
+    assert usage.error_message == "Devin is rate limited. Try again later."
+    assert usage.retry_at == datetime(2027, 1, 15, 0, 2, tzinfo=timezone.utc)
+
+
+def test_grok_weekly_period_without_percent_is_invalid_response():
+    # Task 028 B2: a missing percent is a schema change, not "0 % used".
+    mapped = GrokProvider.map(
+        response({
+            "config": {
+                "currentPeriod": {
+                    "type": "USAGE_PERIOD_TYPE_WEEKLY",
+                    "end": "2027-02-01T00:00:00Z",
+                },
+            }
+        }),
+        response({"subscription_tier_display": "SuperGrok"}),
+        NOW,
+    )
+    assert mapped.status == ProviderStatus.ERROR
+    assert mapped.failure_kind == FailureKind.INVALID_RESPONSE
+    assert mapped.error_message == "Grok quota response changed."
+    assert mapped.windows == []
