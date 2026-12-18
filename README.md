@@ -538,6 +538,12 @@ The app always starts the helper with `python3 -P -s`, so it uses only the
 helper installed with the package, never a copy that `scripts/install.sh`
 put in `~/.local`.
 
+The app follows your desktop's text scaling factor (GNOME's
+`text-scaling-factor`, through the XDG Settings portal) live, without a
+restart; chat sites keep their own zoom (**Ctrl+=**, **Ctrl+-**, **Ctrl+0**).
+Without the portal, the app reads the setting once at start with `gsettings`;
+restart it to apply a change.
+
 **Requirements.** Hyprland, Qt 6.12 or newer (`qt6-base`, `qt6-declarative`,
 `qt6-wayland`, `qt6-svg`), Qt WebEngine (`qt6-webengine`) for the Chat tab
 and Python 3.14; `pacman` pulls these in. The prebuilt package needs at least

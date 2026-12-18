@@ -7,6 +7,8 @@
 #include <QQmlProperty>
 #include <QStyleHints>
 
+#include "TextScale.h"
+
 static_assert(int(Theme::View) == HwTheme::View && int(Theme::Window) == HwTheme::Window
                   && int(Theme::Button) == HwTheme::Button && int(Theme::Selection) == HwTheme::Selection
                   && int(Theme::Tooltip) == HwTheme::Tooltip && int(Theme::Complementary) == HwTheme::Complementary
@@ -52,6 +54,7 @@ Theme::Theme(QObject *parent)
 {
     // A colour set change anywhere can change what an inheriting item shows.
     connect(ThemePalette::instance(), &ThemePalette::changed, this, &Theme::refresh);
+    connect(TextScale::instance(), &TextScale::factorChanged, this, &Theme::fontsChanged);
     if (auto *item = qobject_cast<QQuickItem *>(parent))
         connect(item, &QQuickItem::parentChanged, this, &Theme::refresh);
 }
@@ -116,7 +119,7 @@ QFont Theme::smallFont() const
 
 QFont Theme::fixedWidthFont() const
 {
-    return QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    return TextScale::scaled(QFontDatabase::systemFont(QFontDatabase::FixedFont), TextScale::instance()->factor());
 }
 
 FormData *FormSupport::formData(QObject *item) const

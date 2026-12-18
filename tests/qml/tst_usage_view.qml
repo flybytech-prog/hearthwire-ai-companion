@@ -237,6 +237,36 @@ TestCase {
         checkFills("usageBarFill")
     }
 
+    // A live text-size change must resize the bar; a Layout ignores a
+    // changed `height:` binding on its child.
+    function test_cardBarFollowsASizeChange() {
+        root.snapshot = fillSnapshot(50)
+        var bar = null
+        tryVerify(function () {
+            bar = findNamed("usageBar")
+            return bar !== null && bar.height > 0
+        }, 5000, "bar shown")
+        // Let the layout settle; it then owns the bar's height.
+        wait(100)
+        compare(bar.height, usage.barThickness)
+        // A text-size change resizes the bar and the text around it, so the
+        // layout rearranges: the bar must still follow its size.
+        usage.barThickness = 11
+        var row = bar.parent.children[0]
+        for (var index = 0; index < row.children.length; index++) {
+            if (row.children[index].font !== undefined)
+                row.children[index].font.pixelSize = 30
+        }
+        // The layout rearranges on the next polish, after the bar's own binding.
+        wait(200)
+        compare(bar.height, 11)
+        compare(bar.radius, 5.5)
+        usage.barThickness = 4
+        wait(200)
+        compare(bar.height, 4)
+        compare(bar.radius, 2)
+    }
+
     function test_compactBarHasAMinimumFill() {
         root.usageCompact = true
         checkFills("usageCompactFill")
