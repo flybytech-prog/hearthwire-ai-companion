@@ -322,6 +322,11 @@ bool AppTools::reopenSettings(const QStringList &keys) const
     return true;
 }
 
+bool AppTools::setFixturePhase(const QString &phase) const
+{
+    return fixtures() && ProcessRunner::setFixturePhase(phase);
+}
+
 QVariant AppTools::storedValue(const QString &key) const
 {
     if (!fixtures())

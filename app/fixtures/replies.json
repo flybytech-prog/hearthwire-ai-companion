@@ -1,4 +1,9 @@
 [
+  {"phase": "vault", "match": "^env HEARTHWIRE_RUN=\\d+ HEARTHWIRE_APPLET=2147483648 python3 -P -m hearthwire --vault status$", "exitCode": 0, "stdout": "{\"ok\": true, \"state\": \"unlocked\", \"wallet\": \"off\"}\n"},
+  {"phase": "vault", "match": "^env HEARTHWIRE_RUN=\\d+ HEARTHWIRE_APPLET=2147483648 python3 -P -m hearthwire --web-data prepare --store encrypted --applet 2147483648 --generation \\d+( --sites [a-z0-9,-]+)?$", "exitCode": 0, "stdout": "{\"ok\": true}\n"},
+  {"phase": "vault", "match": "^env HEARTHWIRE_RUN=\\d+ HEARTHWIRE_APPLET=2147483648 python3 -P -m hearthwire --web-data remove --store encrypted --applet 2147483648 --keep \\d+$", "exitCode": 0, "stdout": "{\"ok\": true}\n"},
+  {"phase": "vault", "match": "^env HEARTHWIRE_RUN=\\d+ HEARTHWIRE_APPLET=2147483648 python3 -P -m hearthwire --web-data prune --store encrypted --applet 2147483648 --generation \\d+ --known [a-z0-9,-]+$", "exitCode": 0, "stdout": "{\"ok\": true}\n"},
+  {"phase": "vault", "match": "^env HEARTHWIRE_RUN=\\d+ HEARTHWIRE_APPLET=2147483648 python3 -P -m hearthwire --web-data remove-site --store encrypted --applet 2147483648 --generation \\d+ --site [a-z0-9-]+$", "exitCode": 1, "stdout": "{\"ok\": false, \"error\": \"failed\"}\n"},
   {"match": "^env HEARTHWIRE_RUN=\\d+ python3 -P -m hearthwire --json --providers=", "exitCode": 0, "stdoutFile": "snapshot.json"},
   {"match": "^env HEARTHWIRE_RUN=\\d+ HEARTHWIRE_APPLET=2147483648 python3 -P -m hearthwire --vault status$", "exitCode": 0, "stdout": "{\"ok\": true, \"state\": \"unavailable\", \"missing\": [\"hearthwire-askpass\"]}\n"},
   {"match": "^env HEARTHWIRE_RUN=\\d+ HEARTHWIRE_APPLET=2147483648 python3 -P -m hearthwire --vault lock$", "exitCode": 2, "stdout": "{\"ok\": false, \"error\": \"bad-frontend\"}\n"},

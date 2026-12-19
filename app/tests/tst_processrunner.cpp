@@ -779,6 +779,43 @@ private Q_SLOTS:
         QCOMPARE(ProcessRunner::running(), 0);
     }
 
+    // 028 M-1 app row: a fixture book's "phase" rules match only while
+    // that phase is set (the --checks' unlocked vault); rules without one
+    // always. No book: refused, nothing changes. useFixtures() clears it.
+    void fixturePhases()
+    {
+        QVERIFY(!ProcessRunner::setFixturePhase(QStringLiteral("vault")));
+        QFile book(path("phases.json"));
+        QVERIFY(book.open(QIODevice::WriteOnly));
+        book.write(R"([{"phase": "vault", "match": "--vault status$", "exitCode": 0, "stdout": "unlocked"},
+                       {"phase": "other", "match": "--vault", "exitCode": 0, "stdout": "other"},
+                       {"match": "--vault status$", "exitCode": 0, "stdout": "unavailable"}])");
+        book.close();
+        QVERIFY(ProcessRunner::useFixtures(path("phases.json")));
+        QObject owner;
+        ProcessRunner *r = runner(&owner);
+        QSignalSpy spy(r, &ProcessRunner::newData);
+        const auto ask = [&](int run) {
+            const QString source = QStringLiteral("env HEARTHWIRE_RUN=%1 python3 -P -m hearthwire --vault status").arg(run);
+            const int before = spy.count();
+            r->connectSource(source);
+            if (!QTest::qWaitFor([&] { return spy.count() > before; }, 5000))
+                return QStringLiteral("(no reply)");
+            return spy.last().at(1).toMap().value("stdout").toString();
+        };
+        QCOMPARE(ask(1), QStringLiteral("unavailable"));
+        QVERIFY(ProcessRunner::setFixturePhase(QStringLiteral("vault")));
+        QCOMPARE(ask(2), QStringLiteral("unlocked"));
+        QVERIFY(ProcessRunner::setFixturePhase(QString()));
+        QCOMPARE(ask(3), QStringLiteral("unavailable"));
+        QVERIFY(ProcessRunner::setFixturePhase(QStringLiteral("vault")));
+        QVERIFY(ProcessRunner::useFixtures(path("phases.json")));
+        QCOMPARE(ask(4), QStringLiteral("unavailable"));
+        QVERIFY(ProcessRunner::useFixtures(QString()));
+        QVERIFY(!ProcessRunner::setFixturePhase(QStringLiteral("vault")));
+        QVERIFY(!QFile::exists(path("started")));
+    }
+
     void replyOnlyWhileConnected()
     {
         QObject owner;

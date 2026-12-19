@@ -173,6 +173,9 @@ public:
     // default (what the app shows when it can't read the file) and the file
     // opened again, as at a start; false in a release build.
     Q_INVOKABLE bool reopenSettings(const QStringList &keys) const;
+    // Fixture builds only (028 M-1 app row): the fixture book's phase
+    // (ProcessRunner::setFixturePhase); false in a release build.
+    Q_INVOKABLE bool setFixturePhase(const QString &phase) const;
     Q_INVOKABLE QVariant storedValue(const QString &key) const;
     // A value of the stored "app" object (task 015).
     Q_INVOKABLE QVariant storedAppValue(const QString &key) const;

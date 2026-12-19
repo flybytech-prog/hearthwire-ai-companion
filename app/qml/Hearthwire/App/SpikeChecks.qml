@@ -55,8 +55,108 @@ Item {
     Connections {
         target: checks.appWindow ? checks.appWindow.plasmoidItem : null
         function onChatOpChanged() {
-            if (checks.appWindow.plasmoidItem.chatOp === "status")
+            var root = checks.appWindow.plasmoidItem
+            if (root.chatOp === "status")
                 checks.statusRuns += 1
+            // 028 M-1: the remove-site Clear <site> data queued, and its answer.
+            if (checks.clearWatching) {
+                if (root.chatOp === "remove-site" && root.chatRemoveSite === "claude")
+                    checks.clearQueued = true
+                else if (checks.lastChatOp === "remove-site" && checks.clearQueued)
+                    checks.clearAnswered = true
+                checks.checkClearLeak()
+            }
+            checks.lastChatOp = root.chatOp
+        }
+        function onChatFreshSitesChanged() {
+            if (checks.clearArmed && checks.appWindow.plasmoidItem.chatFreshSites.indexOf("claude") >= 0) {
+                checks.clearArmed = false
+                Qt.callLater(checks.clearSiteNow)
+            }
+        }
+    }
+
+    // 028 M-1 (audit-lows-3, review-lows-final L-1): from Clear <site> data
+    // until its remove-site has answered, the cleared site has no profile
+    // and none may be made (a saved profile on the old folder would open it
+    // signed in again before the delete).
+    property bool clearWatching: false
+    property bool clearQueued: false
+    property bool clearAnswered: false
+    property int clearLeaks: 0
+    property string clearLeakWhat: ""
+    property string lastChatOp: ""
+    function checkClearLeak() {
+        var chat = checks.chatView()
+        var web = chat ? chat.web : null
+        if (!checks.clearWatching || checks.clearAnswered || !web)
+            return
+        var views = web.viewList().filter(function (view) { return view.site === "claude" })
+        var what = (web.profileFor("claude") ? "profile " : "") + (web.siteProfileSpec("claude") ? "spec " : "")
+            + (views.length > 0 ? views.length + " view(s)" : "")
+        if (what !== "") {
+            checks.clearLeaks += 1
+            checks.clearLeakWhat = what
+        }
+    }
+    // Right after the prepare that made claude fresh: a status (the folder
+    // recheck, or the one a failing page asks for: the gate is offline)
+    // ends "fresh", and the bug needs it.
+    property bool clearArmed: false
+    property bool clearDone: false
+    property int clearTries: 0
+    function clearSiteNow() {
+        var root = appWindow.plasmoidItem
+        var chat = checks.chatView()
+        var web = chat ? chat.web : null
+        // The view makes the profile as the prepared list reaches it.
+        if ((!web || !web.profileFor("claude")) && root.chatFreshSites.indexOf("claude") >= 0
+                && checks.clearTries < 50) {
+            checks.clearTries += 1
+            Qt.callLater(checks.clearSiteNow)
+            return
+        }
+        check("M-1 setup: saved sign-ins unlocked, claude prepared with its saved profile",
+              root.chatStorageReady && root.chatFreshSites.indexOf("claude") >= 0 && web !== null
+              && web.staySignedIn === true && web.profileFor("claude") !== null
+              && JSON.stringify(root.chatPendingClears) === "[]",
+              "ready " + root.chatStorageReady + ", fresh " + JSON.stringify(root.chatFreshSites)
+              + ", state '" + root.chatVaultState + "', profile " + (web ? web.profileFor("claude") !== null : "no web")
+              + ", tries " + checks.clearTries)
+        var opened = App.setSettingsFolderMode(493)
+        config.writeConfig()
+        check("M-1 setup: the settings folder is opened up, saves are refused",
+              opened && App.settingsProblem !== "" && config.settingsProblem === App.settingsProblem)
+        // A delete that failed earlier in this round, and its rewant.
+        root.chatRemoveTried = ["claude"]
+        root.chatRemoveRewanted = ["claude"]
+        checks.clearQueued = false
+        checks.clearAnswered = false
+        checks.clearLeaks = 0
+        checks.clearLeakWhat = ""
+        checks.lastChatOp = root.chatOp
+        checks.clearWatching = true
+        // The toolbar's Clear <site> data, confirmed.
+        chat.confirmingClearSite = "claude"
+        chat.clearSiteData()
+        check("M-1: the cleared site's delete is owed (in memory)",
+              JSON.stringify(root.chatPendingClears) === "[\"claude\"]",
+              "pending " + JSON.stringify(root.chatPendingClears))
+        check("M-1: the cleared site left chatFreshSites, chatRemoveTried and chatRemoveRewanted",
+              root.chatFreshSites.indexOf("claude") < 0 && root.chatRemoveTried.indexOf("claude") < 0
+              && root.chatRemoveRewanted.indexOf("claude") < 0,
+              "fresh " + JSON.stringify(root.chatFreshSites) + ", tried " + JSON.stringify(root.chatRemoveTried)
+              + ", rewanted " + JSON.stringify(root.chatRemoveRewanted))
+        checks.checkClearLeak()
+        check("M-1: no profile for the cleared site, and none may be made",
+              web.profileFor("claude") === null && web.siteProfileSpec("claude") === null)
+        checks.clearDone = true
+    }
+    Connections {
+        target: checks.clearWatching && checks.chatView() ? checks.chatView().web : null
+        ignoreUnknownSignals: true
+        function onProfilesRevisionChanged() {
+            checks.checkClearLeak()
         }
     }
 
@@ -249,6 +349,58 @@ Item {
                   && chat !== null && JSON.stringify(chat.httpWarnedSites) === "[\"http://example.org:8080\"]",
                   "stored " + JSON.stringify(stored) + ", mode " + App.fileMode().toString(8)
                   + ", view " + (chat ? JSON.stringify(chat.httpWarnedSites) : "none"))
+            return 100
+        },
+        // 028 M-1 (audit-lows-3, review-lows-final L-1): Clear <site> data
+        // while the app's store refuses saves. Saved sign-ins, unlocked, the
+        // shown site (claude) prepared: the fixture book's "vault" phase
+        // answers status (unlocked), prepare, keep and prune, and fails the
+        // remove-site, so the delete stays owed.
+        function () {
+            check("M-1: the fixture book's vault phase can be set", App.setFixturePhase("vault"))
+            checks.clearDone = false
+            checks.clearTries = 0
+            checks.clearArmed = true
+            config.chatSignInStorage = "encrypted"
+            return 3500
+        },
+        function () {
+            var root = appWindow.plasmoidItem
+            var chat = checks.chatView()
+            var web = chat ? chat.web : null
+            checks.clearArmed = false
+            check("M-1: the site was prepared and cleared", checks.clearDone)
+            check("M-1: a remove-site for the cleared site was queued and answered",
+                  checks.clearQueued && checks.clearAnswered,
+                  "queued " + checks.clearQueued + ", answered " + checks.clearAnswered + ", op '" + root.chatOp + "'")
+            checks.checkClearLeak()
+            check("M-1: no web view or profile for the cleared site until its remove-site answered",
+                  checks.clearLeaks === 0, checks.clearLeaks + " time(s): " + checks.clearLeakWhat)
+            check("M-1: the failed delete keeps the site closed and owed",
+                  web !== null && web.profileFor("claude") === null
+                  && web.viewList().filter(function (view) { return view.site === "claude" }).length === 0
+                  && JSON.stringify(root.chatPendingClears) === "[\"claude\"]")
+            checks.clearWatching = false
+            check("M-1: the settings folder can be fixed", App.setSettingsFolderMode(448))
+            config.writeConfig()
+            check("M-1: once saving works the owed delete is in settings.json",
+                  App.settingsProblem === "" && App.storedValue("chatPendingSiteClears") === "claude",
+                  "stored '" + App.storedValue("chatPendingSiteClears") + "'")
+            // Back as before: nothing owed, memory mode (its leave steps
+            // answered from the usual book).
+            root.chatWritePendingClears([])
+            root.chatStorageNotice = ""
+            App.setFixturePhase("")
+            config.chatSignInStorage = "memory"
+            return 1500
+        },
+        function () {
+            // A second remove-site (the view wanted the site again) may
+            // have failed meanwhile.
+            appWindow.plasmoidItem.chatStorageNotice = ""
+            check("M-1: back to memory mode, nothing owed, no QML warning",
+                  appWindow.plasmoidItem.chatStorageMode === "memory" && App.storedValue("chatPendingSiteClears") === ""
+                  && App.qmlWarnings() === 0, App.qmlWarnings() + " QML warning(s)")
             return 100
         },
         function () {

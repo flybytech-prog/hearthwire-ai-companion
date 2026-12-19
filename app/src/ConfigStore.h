@@ -67,8 +67,11 @@
 // asked to delete. Their writes are kept whoever made them (the widget
 // writes them itself, outside the dialog), and at recovery neither side's
 // debt is dropped: the file's sites then the session's, each once, and the
-// flag true if the file or the session holds it. At worst a delete already
-// done is tried once more.
+// flag true if the file or the session holds it. The cost (028 audit-lows-3
+// Info-B), in the delete direction only: a debt the file still holds but
+// this session already paid (a stale file debt) comes back, and its delete
+// runs once more; for a site the user signed in to again after that delete,
+// it deletes that new sign-in (for the history, what was recorded since).
 // Side effect of the user-write window: setUserWrites(true) to (false) is
 // synchronous, so a main.qml handler the dialog's writes trigger (an
 // on<Key>Changed that writes another key) runs inside it, and its writes

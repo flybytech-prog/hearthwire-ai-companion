@@ -23,6 +23,7 @@
 #include "AppTools.h"
 #include "ConfigStore.h"
 #include "PlasmoidHost.h"
+#include "ProcessRunner.h"
 #include "SingleInstance.h"
 
 using Claim = SingleInstance::Claim;
@@ -393,6 +394,16 @@ private Q_SLOTS:
         QSignalSpy reemitted(&store, &ConfigStore::reemitted);
         QVERIFY(!tools.reopenSettings({QStringLiteral("usageMode")}));
         QVERIFY(!tools.reopenSettings({}));
+        // Nor can it switch the fixture book's phase (028 M-1 app row), even
+        // with a book in use (only a fixture build's main() loads one).
+        QFile book(dir.filePath(QStringLiteral("book.json")));
+        QVERIFY(book.open(QIODevice::WriteOnly));
+        book.write("[]");
+        book.close();
+        QVERIFY(ProcessRunner::useFixtures(book.fileName()));
+        const bool phaseSet = tools.setFixturePhase(QStringLiteral("vault"));
+        QVERIFY(ProcessRunner::useFixtures(QString()));
+        QVERIFY(!phaseSet);
         QCOMPARE(store.value("usageMode"), QVariant(QStringLiteral("used")));
         // Not read again from the file (900) either.
         QCOMPARE(store.value("refreshInterval"), QVariant(60));
