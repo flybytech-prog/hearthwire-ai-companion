@@ -60,6 +60,26 @@ for the ways out:
   The binary check is app_no_test_seams (check_no_test_seams.py).
 - syscall() and the SYS_/__NR_ numbers of execve, execveat, fork, vfork,
   clone and clone3 (audit-1 L1).
+- task 028 (026 audit-2 L3 and info E), beyond plain text matching:
+  every check reads the text with backslash-newlines joined (C++ phase 2;
+  a CMake quoted argument too). In the app's C/C++ files: no token pasting
+  (## or %:%:), the program variables never named outside their own file,
+  #include only of a plain <name> or "name". In the four seam files: only
+  #include, #pragma once and the seam blocks' directives (ProcessRunner.cpp
+  keeps its pinned HW_HELPER_PYTHON default), found with comments taken out
+  and %: read as #; no const_cast, reinterpret_cast or QString pointer
+  cast; each HW_TEST_SEAMS block (here and in main.cpp) is exactly its
+  pinned text. A quoted #include is resolved as the compiler does (the
+  file's folder, then app/src): `..`, an absolute or an unknown name is a
+  problem, and a target outside the scanned folders is scanned with these
+  rules too (and what it includes). The two CMakeLists.txt files are read
+  as CMake calls: per-source/target properties and set_property only from
+  short lists, definitions and -D options only with a written-out name,
+  compile options without a variable or a forced -include, include() only
+  of a CMake module by name, add_subdirectory() only of tests; no
+  COMPILE_DEFINITIONS/OPTIONS/FLAGS, CMAKE_*_FLAGS, module path,
+  cmake_language() or precompiled header; and no piece of HW_TEST_SEAMS
+  (SEAM, a bare HW_TEST or HW_TEST_) outside the seamed tests' definitions.
 - a file that is not UTF-8 text, or a symlink, is a problem too (not
   scanned, so not trusted).
 Whole-line // comments count too (a commented-out call is still a reason to
@@ -67,7 +87,9 @@ look).
 
 This is a tripwire, not a guarantee (review-7 I5): it is lexical, so a
 name built from single characters, a C++ alias of QProcess's base class or
-a call through a library it doesn't know would pass. Review stays the real
+a call through a library it doesn't know would pass (so would a write
+to a program variable through memory the casts above don't name, e.g.
+memcpy or std::bit_cast). Review stays the real
 control; this only catches the plain and the usual split forms early.
 Stdlib only; reads, never writes (--self-test writes only in its own
 temporary folder and removes it).
@@ -165,6 +187,26 @@ def flat(line):
     return " ".join(line.split())
 
 
+# Task 028 (026 audit-2 L3): the compiler joins a backslash-newline before
+# anything else (C++ phase 2; CMake in a quoted argument too), so every check
+# reads the joined text. The joined line stays at its first line's number;
+# the lines it took in become empty, so later numbers do not move.
+def joined(text):
+    lines = text.split("\n")
+    out = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        taken = 0
+        while line.rstrip("\r").endswith("\\") and index + taken + 1 < len(lines):
+            taken += 1
+            line = line.rstrip("\r")[:-1] + lines[index + taken]
+        out.append(line)
+        out.extend([""] * taken)
+        index += taken + 1
+    return "\n".join(out)
+
+
 def gsettings_literals(text, where):
     """Quoted strings naming gsettings that are not exactly its absolute path."""
     found = []
@@ -232,7 +274,7 @@ def seam_lines(lines):
 def seam_problems(text, kind, where):
     """Test-seam problems in one file's text; kind: its SEAM_KINDS name, or None for any other file."""
     found = []
-    lines = text.splitlines()
+    lines = joined(text).splitlines()
     pins = PROGRAM_VARIABLES.get(kind)
     seen = {}
     starts = []
@@ -262,6 +304,8 @@ def seam_problems(text, kind, where):
                 found.append("%s: not exactly once: %s" % (where, required))
     if kind in START_FALLBACK_LINES and sorted(starts) != sorted(START_FALLBACK_LINES[kind]):
         found.append("%s: startFallback only declared, defined and called once (from start())" % where)
+    if kind is not None:
+        found += hardening_problems(text, kind, where)
     return found
 
 
@@ -272,16 +316,369 @@ def seam_kind(path):
 def cmake_problems(app_text, tests_text):
     """HW_TEST_SEAMS: never in app/CMakeLists.txt; in app/tests/CMakeLists.txt only on a seamed test."""
     found = []
-    for number, line in enumerate(app_text.splitlines(), 1):
+    for number, line in enumerate(joined(app_text).splitlines(), 1):
         if SEAM_MACRO in line:
             found.append("app/CMakeLists.txt:%d: HW_TEST_SEAMS (test targets only)" % number)
-    for number, line in enumerate(tests_text.splitlines(), 1):
+    for number, line in enumerate(joined(tests_text).splitlines(), 1):
         whole = flat(line)
         if SEAM_MACRO not in line or whole.startswith("#"):
             continue
         match = SEAM_TEST_DEFINITION.fullmatch(whole)
         if not match or match.group(1) not in SEAM_TARGETS:
             found.append("app/tests/CMakeLists.txt:%d: HW_TEST_SEAMS only as target_compile_definitions(<seamed test> PRIVATE HW_TEST_SEAMS ...)" % number)
+    found += cmake_call_problems(cmake_calls(app_text), "app/CMakeLists.txt", False)
+    found += cmake_call_problems(cmake_calls(tests_text), "app/tests/CMakeLists.txt", True)
+    return found
+
+
+# --- Task 028 (026 audit-2 L3 and info E): the seam guards beyond plain text.
+# C++ text with its comments made spaces (newlines kept), string and
+# character literals kept: what the preprocessor sees as directives.
+RAW_STRING = re.compile(r'(?:u8|u|U|L)?R"([^()\\\s]{0,16})\(')
+
+
+def uncommented(text):
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            out.append(" ")
+            i = end
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            out.append(" " + "\n" * text.count("\n", i, end))
+            i = end
+            continue
+        raw = RAW_STRING.match(text, i)
+        if raw and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            close = ")" + raw.group(1) + '"'
+            end = text.find(close, raw.end())
+            end = n if end < 0 else end + len(close)
+            out.append(text[i:end])
+            i = end
+            continue
+        if c == '"' or (c == "'" and not (i and text[i - 1].isalnum())):
+            j = i + 1
+            while j < n and text[j] != c and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+DIRECTIVE = re.compile(r"\s*(?:#|%:)\s*(\w*)(.*)$")
+
+
+def directives(text):
+    """(number, word, rest) of each preprocessor line (joined, comments taken out; %: is #)."""
+    for number, line in enumerate(uncommented(joined(text)).split("\n"), 1):
+        match = DIRECTIVE.match(line)
+        if match:
+            yield number, match.group(1), flat(match.group(2))
+
+
+# In the four seam files only these directives (an #include of a plain
+# name, #pragma once and the seam blocks); ProcessRunner.cpp keeps its
+# reviewed default for the helper's python3. No other #define, #if or
+# #undef, so no macro can build or reach a seam or a program variable.
+SEAM_DIRECTIVES = {"#pragma once", SEAM_OPEN, "#else", "#endif"}
+SEAM_DIRECTIVES_EXTRA = {
+    "ProcessRunner.cpp": {"#ifndef HW_HELPER_PYTHON", '#define HW_HELPER_PYTHON "/usr/bin/python3"'},
+}
+INCLUDE_FORM = re.compile(r'#include (?:<[\w./+-]+>|"[\w./+-]+")')
+# Token pasting anywhere in the app's C++ (no name built from pieces), and
+# in the seam files no cast that could write a const program variable.
+PASTE = re.compile(r"##|%:%:")
+SEAM_CASTS = re.compile(r"\bconst_cast\b|\breinterpret_cast\b|\(\s*(?:const\s+)?QString\s*[*&]+\s*\)")
+# The exact text of every HW_TEST_SEAMS block (flat lines, `#ifdef` to its
+# `#endif`), in file order: only the setter/getter, nothing nested.
+SEAM_BLOCKS = {
+    "TextScale.cpp": [
+        [SEAM_OPEN, "QString s_fallbackProgram = QString::fromLatin1(TextScale::GsettingsProgram);", "#else",
+         "const QString s_fallbackProgram = QString::fromLatin1(TextScale::GsettingsProgram);", "#endif"],
+        [SEAM_OPEN, "void TextScale::setFallbackProgram(const QString &absolutePath)", "{",
+         "s_fallbackProgram = absolutePath;", "}", "", "QString TextScale::fallbackProgram()", "{",
+         "return s_fallbackProgram;", "}", "#endif"],
+    ],
+    "TextScale.h": [
+        [SEAM_OPEN, "// Test seam, only in test builds (audit-1 M1): the fallback's program",
+         "// for every TextScale from now on. Must be an absolute path to an",
+         "// executable file, else nothing is started.",
+         "static void setFallbackProgram(const QString &absolutePath);", "static QString fallbackProgram();", "#endif"],
+    ],
+    "ProcessRunner.cpp": [
+        [SEAM_OPEN, "QString s_program = QStringLiteral(HW_HELPER_PYTHON);", "#else",
+         "const QString s_program = QStringLiteral(HW_HELPER_PYTHON);", "#endif"],
+        [SEAM_OPEN, "void ProcessRunner::setHelperProgram(const QString &absolutePath)", "{",
+         "s_program = absolutePath;", "}", "", "QString ProcessRunner::helperProgram()", "{",
+         "return s_program;", "}", "#endif"],
+    ],
+    "ProcessRunner.h": [
+        [SEAM_OPEN, "// Test seam, only in test builds (task 026 audit-1 M1): the python3 the",
+         "// helper runs with (absolute; tests point it at a fake).",
+         "static void setHelperProgram(const QString &absolutePath);", "static QString helperProgram();", "#endif"],
+    ],
+    "main.cpp": [
+        [SEAM_OPEN, '#error "test seams are for test targets only (app/tests/CMakeLists.txt)"', "#endif"],
+    ],
+}
+# The programs' variables, never named outside their own file.
+PROGRAM_NAMES = re.compile(r"\b(?:s_fallbackProgram|s_program)\b")
+PROGRAM_HOMES = {"s_fallbackProgram": "TextScale.cpp", "s_program": "ProcessRunner.cpp"}
+
+
+def seam_blocks(text):
+    """The flat lines of each `#ifdef HW_TEST_SEAMS` block of the joined text, to its matching #endif."""
+    lines = joined(text).split("\n")
+    words = {number: word for number, word, _ in directives(text)}
+    blocks = []
+    index = 0
+    while index < len(lines):
+        if flat(lines[index]) == SEAM_OPEN:
+            depth, block, end = 0, [], index
+            while end < len(lines):
+                word = words.get(end + 1, None)
+                depth += 1 if word in ("if", "ifdef", "ifndef") else -1 if word == "endif" else 0
+                block.append(flat(lines[end]))
+                if depth == 0:
+                    break
+                end += 1
+            blocks.append(block)
+            index = end
+        index += 1
+    return blocks
+
+
+def hardening_problems(text, kind, where):
+    """The audit-2 L3 rules for one C/C++ file; kind: its SEAM_KINDS name, or None."""
+    found = []
+    clean = uncommented(joined(text)).split("\n")
+    for number, line in enumerate(clean, 1):
+        if PASTE.search(line):
+            found.append("%s:%d: token pasting (## or %%:%%:) in the app's code" % (where, number))
+        for name in PROGRAM_NAMES.findall(line):
+            if kind != PROGRAM_HOMES[name]:
+                found.append("%s:%d: %s outside %s" % (where, number, name, PROGRAM_HOMES[name]))
+        if kind in SEAM_HOLDERS and SEAM_CASTS.search(line):
+            found.append("%s:%d: a cast in a seam file (const_cast, reinterpret_cast, a QString pointer cast)" % (where, number))
+    for number, word, rest in directives(text):
+        written = "#" + word + (" " + rest if rest else "")
+        if word in ("include", "include_next", "import") and not INCLUDE_FORM.fullmatch("#include " + rest):
+            found.append("%s:%d: an #include of something that is not a plain <name> or \"name\"" % (where, number))
+        elif kind in SEAM_HOLDERS and written not in SEAM_DIRECTIVES | SEAM_DIRECTIVES_EXTRA.get(kind, set()) \
+                and not (word == "include" and INCLUDE_FORM.fullmatch(written)):
+            found.append("%s:%d: a directive the seam files may not have: %s" % (where, number, written[:60]))
+    if kind in SEAM_BLOCKS and seam_blocks(text) != SEAM_BLOCKS[kind]:
+        found.append("%s: the HW_TEST_SEAMS blocks are not exactly the pinned text" % where)
+    return found
+
+
+# Quoted #include targets (info E): an include is resolved as the compiler
+# does for "name" (the including file's folder, then app/src); a target
+# outside the folders being scanned is scanned too (and what it includes).
+# `..` or an absolute name is a problem in itself; so is a name the check
+# can't find, except the files the build makes.
+GENERATED_INCLUDES = {"AboutInfo.h"}
+INCLUDE_NAME = re.compile(r'"([^"]+)"$')
+NOT_C = {".qml", ".js", ".mjs", ".cjs", ".json", ".svg", ".png", ".xml", ".md", ".txt", ".conf"}
+
+
+def is_c(path):
+    return path.suffix.lower() not in NOT_C and path.name != "qmldir"
+
+
+def includes(path, text):
+    """(number, name, target or None) of each quoted #include."""
+    for number, word, rest in directives(text):
+        if word not in ("include", "include_next", "import"):
+            continue
+        match = INCLUDE_NAME.match(rest)
+        if not match:
+            continue
+        name = match.group(1)
+        target = None
+        for candidate in ((Path(name),) if Path(name).is_absolute() else (path.parent / name, APP_SRC / name)):
+            if candidate.is_symlink() or candidate.is_file():
+                target = candidate
+                break
+        yield number, name, target
+
+
+# CMake, read as CMake does (audit-2 L3 D): command calls over any number
+# of lines, quoted and bracket arguments, comments left out.
+CMAKE_NAME = re.compile(r"[A-Za-z_]\w*")
+CMAKE_BRACKET = re.compile(r"\[(=*)\[")
+
+
+def _cmake_skip_comment(text, i):
+    """The index after the comment at text[i] ('#')."""
+    bracket = CMAKE_BRACKET.match(text, i + 1)
+    if bracket:
+        close = "]" + bracket.group(1) + "]"
+        end = text.find(close, bracket.end())
+        return len(text) if end < 0 else end + len(close)
+    end = text.find("\n", i)
+    return len(text) if end < 0 else end
+
+
+def _cmake_quoted(text, i):
+    """(value, index after) of the quoted argument starting at text[i] ('"')."""
+    j = i + 1
+    while j < len(text) and text[j] != '"':
+        j += 2 if text[j] == "\\" else 1
+    return text[i + 1:j], j + 1
+
+
+def cmake_calls(text):
+    """(line, command in lower case, [arguments]) of each command call; quotes taken off."""
+    text = joined(text)
+    calls = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "#":
+            i = _cmake_skip_comment(text, i)
+            continue
+        name = CMAKE_NAME.match(text, i)
+        if not name or (i and (text[i - 1].isalnum() or text[i - 1] == "_")):
+            i += 1
+            continue
+        j = name.end()
+        while j < n and text[j] in " \t":
+            j += 1
+        if j >= n or text[j] != "(":
+            i = name.end()
+            continue
+        line = text.count("\n", 0, i) + 1
+        args, depth, j = [], 0, j + 1
+        while j < n:
+            c = text[j]
+            if c == "#":
+                j = _cmake_skip_comment(text, j)
+            elif c == '"':
+                value, j = _cmake_quoted(text, j)
+                args.append(value)
+            elif c == "[" and CMAKE_BRACKET.match(text, j):
+                bracket = CMAKE_BRACKET.match(text, j)
+                close = "]" + bracket.group(1) + "]"
+                end = text.find(close, bracket.end())
+                end = n if end < 0 else end
+                args.append(text[bracket.end():end])
+                j = end + len(close)
+            elif c == "(":
+                depth += 1
+                j += 1
+            elif c == ")":
+                j += 1
+                if depth == 0:
+                    break
+                depth -= 1
+            elif c.isspace():
+                j += 1
+            else:
+                start = j
+                while j < n and not text[j].isspace() and text[j] not in "()#":
+                    if text[j] == '"':
+                        _, j = _cmake_quoted(text, j)
+                    else:
+                        j += 2 if text[j] == "\\" else 1
+                args.append(text[start:j])
+        calls.append((line, name.group(0).lower(), args))
+        i = j
+    return calls
+
+
+# What the app's CMake files may use (task 028): per-source and per-target
+# properties only from these lists, definitions only with a literal name,
+# include() only of a CMake module by name, compile options without a
+# variable. No COMPILE_DEFINITIONS/OPTIONS/FLAGS, CMAKE_*_FLAGS or module
+# path anywhere, no cmake_language() or precompiled header, and no piece
+# of HW_TEST_SEAMS outside the seamed tests' definitions.
+SOURCE_PROPERTIES = {"QT_RESOURCE_ALIAS", "QT_QML_SINGLETON_TYPE"}
+TARGET_PROPERTIES = {"QT_QML_MODULE_NO_IMPORT_SCAN", "AUTOMOC", "LIBRARY_OUTPUT_DIRECTORY", "OUTPUT_NAME"}
+SET_PROPERTIES = {"CMAKE_CONFIGURE_DEPENDS", "QT_ENABLE_QML_DEBUG"}
+DEFINITION_COMMANDS = {"target_compile_definitions", "add_compile_definitions", "add_definitions"}
+OPTION_COMMANDS = {"add_compile_options", "target_compile_options"}
+CMAKE_BANNED_COMMANDS = {"cmake_language", "target_precompile_headers", "variable_watch"}
+CMAKE_BANNED_WORDS = re.compile(
+    r"COMPILE_DEFINITIONS|COMPILE_FLAGS|COMPILE_OPTIONS|CMAKE_MODULE_PATH|CMAKE_PROJECT_\w*INCLUDE"
+    r"|CMAKE_\w*_FLAGS|PRECOMPILE_HEADERS", re.I)
+SEAM_PIECE = re.compile(r"SEAM|HW_TEST(?![A-Za-z0-9]|_[A-Za-z0-9])|HW_TEST_(?![A-Za-z0-9])")
+SCOPES = {"PRIVATE", "PUBLIC", "INTERFACE"}
+IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+
+
+def _properties(args, after):
+    """The property names of a `... PROPERTIES name value ...` call (None: no PROPERTIES)."""
+    if after not in args:
+        return None
+    rest = args[args.index(after) + 1:]
+    return rest[0::2]
+
+
+def cmake_call_problems(calls, where, tests):
+    """The task 028 rules for one CMake file's calls; tests: it is app/tests/CMakeLists.txt."""
+    found = []
+    for line, command, args in calls:
+        at = "%s:%d: " % (where, line)
+        seamed = False
+        if command in CMAKE_BANNED_COMMANDS:
+            found.append(at + command + "() (not in the app's build)")
+        if command == "include" and (not args or not re.fullmatch(r"[A-Za-z0-9_]+", args[0])):
+            found.append(at + "include() only of a CMake module by name")
+        if command == "add_subdirectory" and args[:1] != ["tests"]:
+            found.append(at + "add_subdirectory() only of tests")
+        if command == "set_source_files_properties":
+            names = _properties(args, "PROPERTIES")
+            if names is None or any(name not in SOURCE_PROPERTIES for name in names):
+                found.append(at + "set_source_files_properties() only with %s" % ", ".join(sorted(SOURCE_PROPERTIES)))
+        if command in ("set_target_properties", "set_directory_properties"):
+            names = _properties(args, "PROPERTIES")
+            if names is None or any(name not in TARGET_PROPERTIES for name in names):
+                found.append(at + "%s() only with %s" % (command, ", ".join(sorted(TARGET_PROPERTIES))))
+        if command == "set_property":
+            names = _properties(args, "PROPERTY")
+            if not names or names[0] not in SET_PROPERTIES or "SOURCE" in args:
+                found.append(at + "set_property() only of %s" % ", ".join(sorted(SET_PROPERTIES)))
+        if command in DEFINITION_COMMANDS:
+            values = args[1:] if command == "target_compile_definitions" else args
+            for value in values:
+                if value in SCOPES:
+                    continue
+                if command == "add_definitions":
+                    if not value.startswith("-D"):
+                        found.append(at + "add_definitions() only of -D<name>")
+                        continue
+                    value = value[2:]
+                name = value.split("=", 1)[0]
+                if not IDENTIFIER.fullmatch(name):
+                    found.append(at + "a definition whose name is not written out: " + name[:40])
+                elif name == SEAM_MACRO:
+                    seamed = True
+                    if not (tests and command == "target_compile_definitions" and args[0] in SEAM_TARGETS
+                            and args[1:2] == ["PRIVATE"]):
+                        found.append(at + "HW_TEST_SEAMS only on a seamed test target")
+        if command in OPTION_COMMANDS:
+            for value in args:
+                if "${" in value or re.search(r"(?:^|[:>])-(?:include|imacros)\b|--include", value):
+                    found.append(at + "a compile option from a variable, or a forced include: " + value[:40])
+                for name in re.findall(r"(?:^|[:>])[-/]D([^=>]*)", value):
+                    if not IDENTIFIER.fullmatch(name) or name == SEAM_MACRO:
+                        found.append(at + "a -D option that is not a plain, allowed name: " + name[:40])
+        for value in args:
+            if CMAKE_BANNED_WORDS.search(value):
+                found.append(at + "a compile setting the app's build does not use: " + CMAKE_BANNED_WORDS.search(value).group(0))
+            pieces = SEAM_PIECE.findall(value)
+            if pieces and not (seamed and value == SEAM_MACRO):
+                found.append(at + "a piece of HW_TEST_SEAMS: " + value[:40])
     return found
 
 
@@ -295,6 +692,7 @@ def gsettings_problems(cpp, header, where="TextScale.cpp"):
     """Problems in the one gsettings reader's text (cpp) and its header's text."""
     found = []
     made = 0
+    cpp, header = joined(cpp), joined(header)
     lines = cpp.splitlines()
     for number, line in enumerate(lines, 1):
         at = "%s:%d" % (where, number)
@@ -350,10 +748,12 @@ def reviewed_link_out(data):
     return hashlib.sha256(data).hexdigest() == LINK_OUT_SHA256
 
 
-def problems(folder, synced=False):
-    """Problems under folder; synced: it is the synced plasmoid, where the one LinkOut.js may open a URL."""
+def problems(folder, synced=False, roots=()):
+    """Problems under folder; synced: it is the synced plasmoid, where the one LinkOut.js may open a URL.
+    roots: every folder being scanned (an #include target outside them is scanned here)."""
     found = []
     link_out = (folder / LINK_OUT).resolve() if synced else None
+    followed = set()
 
     def gate_allowed(path, text):
         """Whether the GATE words are fine in this file (exact name, directly in the synced folder)."""
@@ -381,20 +781,62 @@ def problems(folder, synced=False):
             continue
         gated = not gate_allowed(path, text)
         reader = settings_reader(path)
-        for number, line in enumerate(text.splitlines(), 1):
-            where = "%s:%d" % (path, number)
-            match = GATE.search(line) if gated else None
-            if match:
-                found.append(where + ": " + match.group(0).strip() + " (only the synced ChatWebView.qml and LinkOut.js)")
-            match = banned(line, reader)
-            if match:
-                found.append(where + ": " + match.group(0).strip())
-            if PROCESS.search(line) and not exempt(path) and not gsettings_reader(path):
-                found.append(where + ": QProcess/KProcess outside ProcessRunner")
-        if gsettings_reader(path):
-            found += gsettings_problems(text, read_header(), str(path))
-        elif seam_kind(path) != "TextScale.h":
-            found += seam_problems(text, seam_kind(path), str(path))
+        found += file_problems(path, text, gated, reader)
+        if is_c(path):
+            found += include_problems(path, text, list(roots) or [folder.resolve()], followed)
+    return found
+
+
+def file_problems(path, text, gated=True, reader=False):
+    """One file's problems (its text joined first, as the compiler reads it)."""
+    found = []
+    text = joined(text)
+    for number, line in enumerate(text.splitlines(), 1):
+        where = "%s:%d" % (path, number)
+        match = GATE.search(line) if gated else None
+        if match:
+            found.append(where + ": " + match.group(0).strip() + " (only the synced ChatWebView.qml and LinkOut.js)")
+        match = banned(line, reader)
+        if match:
+            found.append(where + ": " + match.group(0).strip())
+        if PROCESS.search(line) and not exempt(path) and not gsettings_reader(path):
+            found.append(where + ": QProcess/KProcess outside ProcessRunner")
+    if gsettings_reader(path):
+        found += gsettings_problems(text, read_header(), str(path))
+    elif seam_kind(path) != "TextScale.h":
+        found += seam_problems(text, seam_kind(path), str(path))
+    if seam_kind(path) is None and is_c(path):
+        found += hardening_problems(text, None, str(path))
+    return found
+
+
+def include_problems(path, text, roots, followed):
+    """Problems of path's quoted #include targets: `..`, absolute or unknown names, and a target
+    outside roots scanned as the app's code (and what it includes, once each)."""
+    found = []
+    for number, name, target in includes(path, text):
+        at = "%s:%d: " % (path, number)
+        if Path(name).is_absolute() or ".." in Path(name).parts:
+            found.append(at + "an #include outside its folder: " + name)
+        if target is None:
+            if Path(name).name not in GENERATED_INCLUDES and not name.endswith(".moc") \
+                    and not Path(name).name.startswith(("moc_", "ui_")):
+                found.append(at + "an #include the check can't find (not scanned): " + name)
+            continue
+        if target.is_symlink():
+            found.append(at + "an #include of a symlink (not followed): " + name)
+            continue
+        resolved = target.resolve()
+        if resolved in followed or any(resolved.is_relative_to(root) for root in roots):
+            continue
+        followed.add(resolved)
+        try:
+            included = resolved.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            found.append(at + "an #include that is not UTF-8 text (not scanned): " + name)
+            continue
+        found += file_problems(resolved, included)
+        found += include_problems(resolved, included, roots, followed)
     return found
 
 
@@ -404,12 +846,13 @@ def scan(folders, synced=None):
     targets = [(folder, False) for folder in folders]
     if synced is not None:
         targets.append((synced, True))
+    roots = [Path(folder).resolve() for folder, _ in targets if Path(folder).is_dir()]
     for folder, is_synced in targets:
         path = Path(folder)
         if path.is_symlink() or not path.is_dir():
             found.append(folder + ": not a folder")
             continue
-        found += problems(path, is_synced)
+        found += problems(path, is_synced, roots)
     return found
 
 
@@ -484,6 +927,15 @@ ROWS = [
     ("HW_TEST_SEAMS defined in another file", "x.h", "#define HW_TEST_SEAMS\n"),
     ("an HW_TEST_SEAMS block in another file", "x.cpp", "#ifdef HW_TEST_SEAMS\nint x;\n#endif\n"),
     ("startFallback in another file", "x.cpp", "scale->startFallback();\n"),
+    # task 028 (026 audit-2 L3 G): token pasting kept in another header,
+    # and a program variable named outside its file.
+    ("G: a pasting macro in another header", "x.h", "#define HW_CAT(a, b) a##b\n"),
+    ("G: a pasting macro as a digraph", "x.h", "%:define HW_CAT(a, b) a%:%:b\n"),
+    ("a program variable named in another file", "x.cpp", "extern const QString s_fallbackProgram;\n"),
+    ("an #include through a macro", "x.cpp", "#define HW_INC \"evil.inc\"\n#include HW_INC\n"),
+    ("an #include of an absolute path", "x.cpp", "#include \"/tmp/evil.inc\"\n"),
+    ("a spliced QProcess", "x.cpp", "QPro\\\ncess p;\n"),
+    ("a spliced startDetached", "x.cpp", "Runner::start\\\nDetached(\"prog\");\n"),
 ]
 CLEAN = {
     "ok.qml": "Item {\n    readonly property bool canOpenExternally: false\n"
@@ -497,6 +949,35 @@ CLEAN = {
     "ok2.qml": "Item { property bool x: chatView.web.externalUrl !== \"\"; property var o: externalUrlText }\n",
     "ok.xml": "<entry name=\"openOnStart\" type=\"Bool\"/>\n",
 }
+
+
+INCLUDE_ROWS = 3
+
+
+# Task 028 (026 audit-2 info E): a quoted #include of a file outside the
+# scanned folders is scanned too, and what that file includes.
+def include_rows(base):
+    failures = []
+    rows = [
+        ("E: an included tests/ file starts a program", {"src/x.cpp": '#include "../tests/evil.inc"\n',
+                                                         "tests/evil.inc": 'QProcess::startDetached("/tmp/x");\n'},
+         "tests/evil.inc", "startDetached"),
+        ("E: a file the included one includes", {"src/x.cpp": '#include "../tests/a.h"\n', "tests/a.h": '#include "b.inc"\n',
+                                                 "tests/b.inc": "QProcess p;\n"}, "tests/b.inc", "QProcess"),
+        ("E: the included file pastes a name", {"src/x.cpp": '#include "../other/a.h"\n',
+                                               "other/a.h": "#define HW_CAT(a, b) a##b\n"}, "other/a.h", "token pasting"),
+    ]
+    for index, (name, files, where, word) in enumerate(rows):
+        folder = base / ("include%d" % index)
+        for relative, text in files.items():
+            (folder / relative).parent.mkdir(parents=True, exist_ok=True)
+            (folder / relative).write_text(text, encoding="utf-8")
+        # Found in the included file itself (scanned), not only as a `..` include.
+        target = str((folder / where).resolve()) + ":"
+        found = scan([str(folder / "src")])
+        if not any(line.startswith(target) and word in line for line in found):
+            failures.append("not caught: " + name)
+    return failures
 
 
 # The plasmoid's own LinkOut.js (the reviewed bytes, when it is unchanged).
@@ -724,6 +1205,51 @@ SEAM_MUTATIONS = [
      "#ifdef HW_TEST_SEAMS\nvoid ProcessRunner::setHelperProgram", "void ProcessRunner::setHelperProgram"),
     ("#undef HW_TEST_SEAMS", "ProcessRunner.h", None, "#undef HW_TEST_SEAMS"),
 ]
+# Task 028 (026 audit-2 L3): the auditor's bypasses, each a list of
+# (old, new) edits of one real seam file (old None adds new at the end).
+C_SPLICE = "#ifndef HW_TEST_\\\nSEAMS\n#define HW_TEST_\\\nSEAMS\n#endif\n"
+HARDENING_MUTATIONS = [
+    ("C: a spliced #define HW_TEST_SEAMS at the top", "TextScale.cpp", [('#include "TextScale.h"', C_SPLICE + '#include "TextScale.h"')]),
+    ("C: the spliced define, an assign() in a seam block, the setter in #ifdef QT_TESTLIB_LIB", "TextScale.cpp", [
+        ('#include "TextScale.h"', C_SPLICE + '#include "TextScale.h"'),
+        ("#ifdef HW_TEST_SEAMS\nvoid TextScale::setFallbackProgram(const QString &absolutePath)\n{\n    s_fallbackProgram = absolutePath;\n}\n",
+         "#ifdef HW_TEST_SEAMS\nstatic void assign(const QString &absolutePath)\n{\n    s_fallbackProgram = absolutePath;\n}\n"
+         "#ifdef QT_TESTLIB_LIB\nvoid TextScale::setFallbackProgram(const QString &absolutePath)\n{\n    assign(absolutePath);\n}\n"),
+        ("    return s_fallbackProgram;\n}\n#endif", "    return s_fallbackProgram;\n}\n#endif\n#endif"),
+        (None, '#ifdef HW_TEST_SEAMS\n#ifndef QT_TESTLIB_LIB\nvoid hw() { assign(qEnvironmentVariable("HW_TS_PROG")); }\n#endif\n#endif'),
+    ]),
+    ("G: ## and const_cast write the const program", "TextScale.cpp", [
+        (None, '#define HW_CAT(a, b) a##b\nvoid hw() { const_cast<QString &>(HW_CAT(s_fallback, Program)) = qEnvironmentVariable("HW_TS_PROG"); }')]),
+    ("a #define as a digraph", "TextScale.cpp", [(None, "%:define HW_X 1")]),
+    ("a #define behind a comment", "ProcessRunner.cpp", [(None, "#/* x */define HW_X 1")]),
+    ("a #define after a block comment's line", "ProcessRunner.h", [(None, "/*\n*/ #define HW_X 1")]),
+    ("const_cast in a seam file", "ProcessRunner.cpp", [(None, "void hw(const QString &p) { const_cast<QString &>(p).clear(); }")]),
+    ("a C cast to a QString pointer in a seam file", "TextScale.cpp", [(None, "void hw(const QString *p) { ((QString *)p)->clear(); }")]),
+    ("another #if in a seam file", "ProcessRunner.h", [(None, "#if 1\n#endif")]),
+    ("a line added to a seam block", "ProcessRunner.h", [("    static QString helperProgram();\n", "    static QString helperProgram();\n    static void other();\n")]),
+    ("a second seam block", "TextScale.h", [(None, "#ifdef HW_TEST_SEAMS\n#endif")]),
+    ("main.cpp's block holds more", "main.cpp", [('#error "test seams are for test targets only (app/tests/CMakeLists.txt)"\n',
+                                               '#error "test seams are for test targets only (app/tests/CMakeLists.txt)"\n#else\n')]),
+]
+CMAKE_HARDENING = [
+    ("D: a per-file define built with string(APPEND)", "app", None,
+     'set(_hw_s "HW_TEST_")\nstring(APPEND _hw_s "SEAMS")\n'
+     "set_source_files_properties(src/TextScale.cpp PROPERTIES COMPILE_DEFINITIONS ${_hw_s})"),
+    ("D: set_source_files_properties with a property from a variable", "app", None,
+     "set_source_files_properties(src/TextScale.cpp PROPERTIES ${_hw_prop} ${_hw_s})"),
+    ("D: set_property on a source", "app", None, "set_property(SOURCE src/TextScale.cpp APPEND PROPERTY COMPILE_DEFINITIONS X)"),
+    ("F4: a ${} inside the name", "app", None, 'target_compile_definitions(hwcompat_Kirigami PRIVATE "HW_TEST_${_empty}SEAMS")'),
+    ("F4: a name from a variable", "tests", None, "target_compile_definitions(hwcompat_Kirigami PRIVATE ${_hw_s})"),
+    ("D: string(CONCAT) of the pieces", "tests", None, 'string(CONCAT _hw_s "HW_TEST" "_SEAMS")'),
+    ("D: include() of a file outside app/", "app", None, "include(/srv/elsewhere/evil.cmake)"),
+    ("D: include() through a variable", "tests", None, "include(${HW_EVIL})"),
+    ("a spliced name in a quoted argument", "app", None, 'add_compile_definitions("HW_TEST_\\\nSEAMS")'),
+    ("a forced include", "app", None, "add_compile_options(-include ${CMAKE_CURRENT_SOURCE_DIR}/seams.h)"),
+    ("compile options from a variable", "app", None, "add_compile_options(${_hw_flags})"),
+    ("CMAKE_CXX_FLAGS", "app", None, 'set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${_hw_flags}")'),
+    ("cmake_language", "tests", None, 'cmake_language(EVAL CODE "${_hw_code}")'),
+]
+
 CMAKE_MUTATIONS = [
     ("app/CMakeLists.txt sets it on the app's library", "app", None,
      "target_compile_definitions(hwcompat_Kirigami PRIVATE HW_TEST_SEAMS)"),
@@ -736,7 +1262,7 @@ CMAKE_MUTATIONS = [
     ("tests set it for the folder", "tests", None, "add_compile_definitions(HW_TEST_SEAMS)"),
     ("tests set it on a second line", "tests", None, "target_compile_definitions(hwcompat_Kirigami PUBLIC\n    HW_TEST_SEAMS)"),
 ]
-SEAM_ROWS = 2 + len(SEAM_MUTATIONS) + len(CMAKE_MUTATIONS)
+SEAM_ROWS = 2 + len(SEAM_MUTATIONS) + len(CMAKE_MUTATIONS) + len(HARDENING_MUTATIONS) + len(CMAKE_HARDENING)
 
 
 def seam_rows():
@@ -766,7 +1292,15 @@ def seam_rows():
         return failures + ["the CMakeLists.txt files are missing"]
     if cmake_problems(cmake["app"], cmake["tests"]):
         failures.append("the real CMakeLists.txt files are flagged: " + "; ".join(cmake_problems(cmake["app"], cmake["tests"])))
-    for name, which, old, new in CMAKE_MUTATIONS:
+    for name, file, edits in HARDENING_MUTATIONS:
+        text = texts[file]
+        for old, new in edits:
+            text = mutated(text, old, new) if text is not None else None
+        if text is None:
+            failures.append("seam row out of date (%s): %s" % (file, name))
+        elif not check(file, text):
+            failures.append("not caught: " + name)
+    for name, which, old, new in CMAKE_MUTATIONS + CMAKE_HARDENING:
         changed = dict(cmake)
         changed[which] = mutated(cmake[which], old, new)
         if not cmake_problems(changed["app"], changed["tests"]):
@@ -811,13 +1345,14 @@ def self_test():
         # The exemption is the real runner's path only.
         if not exempt(APP_SRC / "ProcessRunner.cpp") or exempt(clean / "ProcessRunner.cpp"):
             failures.append("ProcessRunner exemption is not path-exact")
+        failures += include_rows(base)
         failures += settings_reader_rows(base)
         failures += gsettings_rows(base)
         failures += seam_rows()
         failures += link_out_rows(base)
     for line in failures:
         print(line)
-    total = len(ROWS) + 5 + LINK_OUT_ROWS + SETTINGS_ROWS + GSETTINGS_ROWS + SEAM_ROWS
+    total = len(ROWS) + 5 + INCLUDE_ROWS + LINK_OUT_ROWS + SETTINGS_ROWS + GSETTINGS_ROWS + SEAM_ROWS
     print("self-test: %d row(s), %d failure(s)" % (total, len(failures)))
     return 1 if failures else 0
 

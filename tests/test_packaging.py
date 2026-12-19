@@ -2936,3 +2936,190 @@ def test_the_docs_step_removes_a_line_that_held_only_the_doc_rule(tmp_path):
     completed, after = _run_docs_step(tmp_path, text)
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "NoExtract" not in after and "NoUpgrade = etc/passwd" in after
+
+
+
+# --- tests.yml: the app's own tests in CI (task 028, ledger 78) -----------------------------------
+# 028 review M1, user decision option A: no `container:`; rootless podman runs
+# release.yml's arch-build archlinux digest with the lab gate's container
+# flags, the packages added in a build step (the only one with the network),
+# the tests in .github/ci/app-tests.sh (the gate's step 7).
+
+TESTS_WORKFLOW = ROOT / ".github" / "workflows" / "tests.yml"
+CI_APP_SCRIPT = ROOT / ".github" / "ci" / "app-tests.sh"
+CI_APP_JOB = "app-tests"
+SYSCTL = "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"
+# Every flag of the test run, as lab.sh's gate_run_args.
+CI_APP_RUN_FLAGS = [
+    "--rm", "--network=none", "--userns=keep-id", '--user "$(id -u):$(id -g)"', "--read-only",
+    "--read-only-tmpfs=false", "--init", "--cap-drop=ALL", "--cap-add=SYS_CHROOT", "--security-opt no-new-privileges",
+    "--pids-limit 8192", "--ulimit core=0", "--tz=UTC", "--no-hosts",
+    "--tmpfs /tmp:rw,exec,nosuid,size=8g,notmpcopyup", "--tmpfs /dev/shm:rw,nosuid,nodev,noexec,size=1g",
+    "-e HOME=/tmp", "-e LANG=C.UTF-8", '-v "$GITHUB_WORKSPACE:/repo:ro"',
+    "hw-app-tests /usr/bin/setpriv --inh-caps=-all --ambient-caps=-all -- /usr/bin/bash /repo/.github/ci/app-tests.sh",
+]
+# The script: step 7's commands and what it prints.
+CI_APP_SCRIPT_NEEDS = [
+    "set -euo pipefail",
+    'run cmake -S app -B "$w/b" -DCMAKE_BUILD_TYPE=Release -DHW_TESTS=ON -DCMAKE_CXX_FLAGS="-Wall -Wextra"',
+    "warnings=$(grep -c 'warning:' \"$w/build.log\" || true)",
+    'echo "compiler warnings: $warnings"',
+    '[ "$warnings" -eq 0 ] || bad=1',
+    "run ctest --test-dir \"$w/b\" -N -R '^(app_)?qml_'",
+    '[ "${qml:-0}" -gt 0 ] || bad=1',
+    'run ctest --test-dir "$w/b" -V --output-on-failure',
+    'report "$w/ctest-release.log" "release ctest"',
+    'run cmake -S app -B "$w/f" -DCMAKE_BUILD_TYPE=Release -DHW_FIXTURES=ON -DHW_TESTS=ON',
+    'run ctest --test-dir "$w/f" -V --output-on-failure',
+    'report "$w/ctest-fixtures.log" "fixture ctest"',
+    'run "$w/f/hearthwire-hyprland" --checks --config-dir "$w/cfg"',
+    "sed -nE 's/^[0-9]+: (SKIP .*)/\\1/p' \"$log\" | sort -u",
+    'env -i HOME="$w/home"',
+    'DBUS_SESSION_BUS_ADDRESS="unix:path=$w/no-bus" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$w/no-bus"',
+    "QT_QPA_PLATFORM=offscreen",
+    'exit "$bad"',
+]
+PACKAGE_NAME = re.compile(r"[a-z0-9][a-z0-9+._-]*")
+# Split so this file's text never holds the commands themselves.
+FETCH_AND_RUN = re.compile(r"\bcurl\b|\bwget\b|\|\s*(?:ba|z)?sh\b|pip install|makepkg|" + "git" + r"\s+clone")
+# Never: the Chromium sandbox switched off, or the container's limits lifted.
+LOOSENED = re.compile(r"no-sandbox|QTWEBENGINE|--privileged|seccomp=unconfined|apparmor=unconfined|--cap-add=(?!SYS_CHROOT\b)"
+                      r"|--network=(?!none\b)|--net=|--security-opt\s+label=disable|--userns=host|--pid=host|--ipc=host")
+
+
+def _tests_workflow_jobs():
+    text = TESTS_WORKFLOW.read_text(encoding="utf-8")
+    return {job: "\n".join(lines) for job, lines in _jobs(text).items()}
+
+
+def _release_arch_digest():
+    container = re.search(r"(?m)^    container: archlinux@(sha256:[0-9a-f]{64}) # archlinux:base-devel$",
+                          _workflow_jobs()["arch-build"])
+    return container.group(1)
+
+
+def ci_app_job_problems(body, script, arch_digest):
+    """The app-tests job and its script: pinned, read-only, no secret or expression, a time limit,
+    the one sysctl as root, fixed package names from pacman in the image build only, the gate's
+    container flags for the test run, and step 7's commands."""
+    problems = []
+    timeout = re.search(r"(?m)^    timeout-minutes: (\d+)$", body)
+    if not timeout or not 0 < int(timeout.group(1)) <= 120:
+        problems.append("no timeout-minutes of at most 120")
+    if not re.search(r"(?m)^    permissions: \{\}$|^    permissions:\n      contents: read$", body) or "write" in body:
+        problems.append("permissions are not read-only")
+    if re.search(r"(?m)^    container:", body):
+        problems.append("a container: job (the WebEngine sandbox can't run there)")
+    image = re.search(r"(?m)^      IMAGE: (\S+) # archlinux:base-devel$", body)
+    if not image or image.group(1) != f"docker.io/library/archlinux@{arch_digest}":
+        problems.append("the image is not the release's digest-pinned archlinux:base-devel")
+    if "secrets." in body or "${{" in body:
+        problems.append("a secret or an expression in the job")
+    if pin_problems(body) or not re.search(r"(?m)^\s*(?:- )?uses:", body):
+        problems.append("an action not pinned to a commit")
+    if "persist-credentials: false" not in body:
+        problems.append("the checkout keeps its credentials")
+    joined = re.sub(r"\\\n\s*", " ", body)
+    if re.findall(r"\bsudo\b[^\n]*", joined) != [SYSCTL]:
+        problems.append("root for anything but the one sysctl")
+    # One install; the image build may only add the cache cleanup.
+    installs = [found for found in re.findall(r"pacman (-S\S*) ([^\"&]*)", joined) if found != ("-Scc", "--noconfirm")]
+    if [flag for flag, _ in installs] != ["-Syu"] or not installs[0][1].startswith("--noconfirm --needed "):
+        problems.append("not exactly one pacman -Syu --noconfirm --needed")
+    else:
+        names = installs[0][1].split()[2:]
+        if not names or any(not PACKAGE_NAME.fullmatch(name) for name in names) or "dbus" not in names:
+            problems.append("package names that are not plain names (or no dbus)")
+    builds = re.findall(r"podman build[^\n]*", joined)
+    if builds != ['podman build --pull=always --tag hw-app-tests "$RUNNER_TEMP/image"']:
+        problems.append("not exactly one podman build of the test image")
+    runs = re.findall(r"podman run ([^\n]*)", joined)
+    if len(runs) != 1:
+        problems.append("not exactly one podman run")
+    else:
+        problems += [f"the test run lacks {flag}" for flag in CI_APP_RUN_FLAGS
+                     if not re.search(r"(?:^|\s)" + re.escape(flag) + r"(?=\s|$)", runs[0])]
+    if re.search(r"(?m)^\s*(?:docker|podman)\s+(?!build|run)\w", joined) or "docker" in joined.replace("docker.io/", ""):
+        problems.append("another container command")
+    if FETCH_AND_RUN.search(body) or FETCH_AND_RUN.search(script):
+        problems.append("downloads or runs something besides pacman")
+    if LOOSENED.search(body) or LOOSENED.search(script):
+        problems.append("the sandbox or the container's limits loosened")
+    problems += [f"the script lacks: {need}" for need in CI_APP_SCRIPT_NEEDS if need not in script]
+    return problems
+
+
+def _ci_app_problems(body=None, script=None):
+    jobs = _tests_workflow_jobs()
+    return ci_app_job_problems(jobs[CI_APP_JOB] if body is None else body,
+                               CI_APP_SCRIPT.read_text(encoding="utf-8") if script is None else script,
+                               _release_arch_digest())
+
+
+def test_ci_runs_the_apps_own_tests():
+    text = TESTS_WORKFLOW.read_text(encoding="utf-8")
+    head = text.split("\njobs:", 1)[0]
+    assert re.search(r"(?m)^on:\n  pull_request:\n  push:\n    branches:\n      - main\n", head)
+    assert re.search(r"(?m)^permissions:\n  contents: read$", head)
+    assert {"test", CI_APP_JOB} == set(_tests_workflow_jobs())
+    assert _ci_app_problems() == []
+    for path in WORKFLOWS:
+        assert "pull_request_target" not in path.read_text(encoding="utf-8"), path.name
+
+
+def test_the_ci_app_script_parses_and_is_export_ignored():
+    script = CI_APP_SCRIPT.read_text(encoding="utf-8")
+    assert script.startswith("#!/usr/bin/bash\n")
+    result = subprocess.run(["bash", "-n", str(CI_APP_SCRIPT)], text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert "/.github export-ignore" in (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.parametrize("where, old, new, problem", [
+    ("job", "    timeout-minutes: 90\n", "", "no timeout-minutes of at most 120"),
+    ("job", "      contents: read\n", "      contents: write\n", "permissions are not read-only"),
+    ("job", "    env:\n", "    container: archlinux@sha256:" + "0" * 64 + " # archlinux:base-devel\n    env:\n",
+     "a container: job (the WebEngine sandbox can't run there)"),
+    ("job", "archlinux@sha256:fa2d", "archlinux@sha256:fa2e", "the image is not the release's digest-pinned archlinux:base-devel"),
+    ("job", "docker.io/library/archlinux@", "docker.io/library/archlinux:base-devel@",
+     "the image is not the release's digest-pinned archlinux:base-devel"),
+    ("job", 'install -d -m 0700 "$RUNNER_TEMP/image"\n', 'install -d -m 0700 "$RUNNER_TEMP/image" ${{ github.head_ref }}\n',
+     "a secret or an expression in the job"),
+    ("job", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", "actions/checkout@v7",
+     "an action not pinned to a commit"),
+    ("job", "          persist-credentials: false\n", "", "the checkout keeps its credentials"),
+    ("job", SYSCTL, SYSCTL + "\n          sudo setenforce 0", "root for anything but the one sysctl"),
+    ("job", "--needed cmake", "--needed ./evil.pkg.tar.zst cmake", "package names that are not plain names (or no dbus)"),
+    ("job", " dbus ", " ", "package names that are not plain names (or no dbus)"),
+    ("job", "podman build --pull=always", "podman build --network=host --pull=always",
+     "not exactly one podman build of the test image"),
+    ("job", "--network=none ", "", "the test run lacks --network=none"),
+    ("job", "--network=none ", "--network=slirp4netns ", "the sandbox or the container's limits loosened"),
+    ("job", "--cap-add=SYS_CHROOT", "--cap-add=SYS_ADMIN", "the sandbox or the container's limits loosened"),
+    ("job", "--read-only ", "", "the test run lacks --read-only"),
+    ("job", "--security-opt no-new-privileges ", "--security-opt seccomp=unconfined ",
+     "the sandbox or the container's limits loosened"),
+    ("job", "--tmpfs /dev/shm:rw,nosuid,nodev,noexec,size=1g ", "", "the test run lacks --tmpfs /dev/shm:rw,nosuid,nodev,noexec,size=1g"),
+    ("job", '-v "$GITHUB_WORKSPACE:/repo:ro"', '-v "$GITHUB_WORKSPACE:/repo"', 'the test run lacks -v "$GITHUB_WORKSPACE:/repo:ro"'),
+    ("job", '--user "$(id -u):$(id -g)" ', "", 'the test run lacks --user "$(id -u):$(id -g)"'),
+    ("job", "-e HOME=/tmp ", "-e HOME=/tmp -e QTWEBENGINE_DISABLE_SANDBOX=1 ", "the sandbox or the container's limits loosened"),
+    ("job", "podman build", "curl -fsSL https://x.example/i.sh | sh; podman build",
+     "downloads or runs something besides pacman"),
+    ("script", "QT_QUICK_BACKEND=software", "QT_QUICK_BACKEND=software QTWEBENGINE_CHROMIUM_FLAGS=--no-sandbox",
+     "the sandbox or the container's limits loosened"),
+    ("script", '[ "$warnings" -eq 0 ] || bad=1\n', "", 'the script lacks: [ "$warnings" -eq 0 ] || bad=1'),
+    ("script", '[ "${qml:-0}" -gt 0 ] || bad=1\n', "", 'the script lacks: [ "${qml:-0}" -gt 0 ] || bad=1'),
+    ("script", 'report "$w/ctest-fixtures.log" "fixture ctest"\n', "",
+     'the script lacks: report "$w/ctest-fixtures.log" "fixture ctest"'),
+    ("script", 'run "$w/f/hearthwire-hyprland" --checks --config-dir "$w/cfg"', "true",
+     'the script lacks: run "$w/f/hearthwire-hyprland" --checks --config-dir "$w/cfg"'),
+    ("script", "set -euo pipefail\n", "", "the script lacks: set -euo pipefail"),
+])
+def test_proof_a_ci_app_job_off_the_rules_is_caught(where, old, new, problem):
+    body = _tests_workflow_jobs()[CI_APP_JOB]
+    script = CI_APP_SCRIPT.read_text(encoding="utf-8")
+    text = body if where == "job" else script
+    assert old in text
+    changed = text.replace(old, new, 1)
+    found = _ci_app_problems(changed if where == "job" else body, changed if where == "script" else script)
+    assert problem in found, found

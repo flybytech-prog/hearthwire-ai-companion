@@ -50,10 +50,37 @@
 // save(), problemText() one English sentence naming the folder or file and
 // the fix (a chmod command with the path quoted as sh reads it), never a
 // value; "" when saving works. problemChanged() on every change.
+// Ledger 81: a store that was unreadable at open() checks again on every
+// save attempt (an Apply, an app setter). While the folder or file is still
+// unreadable nothing is written and the problem stays (no signal). Once it
+// reads (the user fixed it), its values come back, the user's writes since
+// open() are put on top, recovered() is emitted, the save goes ahead and the
+// problem clears, without a restart. The user's writes (028 review L1) are
+// the app setters' and the main.xml keys written while setUserWrites(true)
+// (the Settings dialog's Apply/OK), with the value written then. Every other
+// write (the widget's own: a migration, a list or map built from the
+// defaults it was shown) loses to the file it could not read, as it did
+// when only a restart read the file again.
+// 028 review L-A (privacy): chatPendingSiteClears and usageHistoryClearOwed
+// record a deletion still owed (a site profile, the usage history); dropping
+// either could open a cleared site profile again or keep history the user
+// asked to delete. Their writes are kept whoever made them (the widget
+// writes them itself, outside the dialog), and at recovery neither side's
+// debt is dropped: the file's sites then the session's, each once, and the
+// flag true if the file or the session holds it. The cost (028 audit-lows-3
+// Info-B), in the delete direction only: a debt the file still holds but
+// this session already paid (a stale file debt) comes back, and its delete
+// runs once more; for a site the user signed in to again after that delete,
+// it deletes that new sign-in (for the history, what was recorded since).
+// Side effect of the user-write window: setUserWrites(true) to (false) is
+// synchronous, so a main.qml handler the dialog's writes trigger (an
+// on<Key>Changed that writes another key) runs inside it, and its writes
+// count as the user's too.
 #pragma once
 
 #include <QHash>
 #include <QJsonValue>
+#include <QSet>
 #include <QQmlPropertyMap>
 #include <QStringList>
 #include <QVariant>
@@ -63,6 +90,10 @@ class ConfigStore : public QQmlPropertyMap
     Q_OBJECT
     // Full re-emit passes so far (tests and the fixture checks read it).
     Q_PROPERTY(int reemitCount READ reemitCount NOTIFY reemitted)
+    // 028 review L-B: problemText() for the widget, which reads it as
+    // Plasmoid.configuration.settingsProblem (ChatStorage.settingsProblem):
+    // a property, read-only, never a key or saved.
+    Q_PROPERTY(QString settingsProblem READ problemText NOTIFY problemChanged)
 
 public:
     enum class Status { Missing, Ok, Damaged, Unreadable };
@@ -115,6 +146,8 @@ public:
     Q_INVOKABLE QStringList keys() const;
     Q_INVOKABLE void writeConfig();
     Q_INVOKABLE QVariant defaultValue(const QString &key) const { return m_defaults.value(key); }
+    // Ledger 81: the main.xml writes from now on are the user's (see above).
+    Q_INVOKABLE void setUserWrites(bool on) { m_userWrites = on; }
 
     // Saves now; false when not saved (unreadable file, unsafe folder, too
     // large, or an OS error).
@@ -127,6 +160,10 @@ Q_SIGNALS:
     // An "app" value changed (setAppFlag, setAgentsPanelProvider, setKeybind).
     void appFlagsChanged();
     void problemChanged();
+    // Ledger 81 (028 review H1): a save read the file again after it had
+    // been unreadable; the values are the file's (plus the user's writes).
+    // A settings page opened before shows stale values: reload it.
+    void recovered();
 
 protected:
     QVariant updateValue(const QString &key, const QVariant &input) override;
@@ -135,6 +172,12 @@ private:
     QVariant coerce(const QString &key, const QVariant &value, bool *ok) const;
     bool fromFile(const QString &key, const QJsonValue &value, QVariant *out) const;
     QByteArray document() const;
+    // open() without its first "no problem" (a re-check that still fails
+    // must not flicker the notice).
+    bool read(const QString &path);
+    // Ledger 81: reads the file again; true when it now reads, with this
+    // session's writes put back on top.
+    bool reread();
     void scheduleSave();
     void reemitAll();
     // Sets the problem and the path it names; problemChanged() if it changed.
@@ -153,6 +196,12 @@ private:
     bool m_writable = false;
     bool m_moveDamaged = false;
     bool m_pending = false;
+    // The user's writes since open(), for reread(): main.xml key -> value.
+    QHash<QString, QVariant> m_written;
+    bool m_userWrites = false;
+    QSet<QString> m_appWritten;
+    QSet<QString> m_providersWritten;
+    bool m_keybindWritten = false;
     int m_dropped = 0;
     int m_reemits = 0;
 };

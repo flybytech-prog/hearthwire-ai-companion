@@ -28,6 +28,26 @@ const QStringList AppFlags = {QStringLiteral("background"), QStringLiteral("agen
                               QStringLiteral("omarchyBar")};
 const QString ProvidersKey = QStringLiteral("agentsPanelProviders");
 const QString KeybindKey = QStringLiteral("keybind");
+// 028 review L-A: the records of a deletion still owed (ConfigStore.h).
+const QString PendingClearsKey = QStringLiteral("chatPendingSiteClears");
+const QString HistoryClearOwedKey = QStringLiteral("usageHistoryClearOwed");
+
+// Both debts at recovery: the flag if either holds it; the file's sites,
+// then this session's, each once ("" or ids separated by commas, as the
+// widget stores them; the widget reads the result strictly).
+QVariant owedBoth(const QString &key, const QVariant &stored, const QVariant &written)
+{
+    if (key == HistoryClearOwedKey)
+        return stored.toBool() || written.toBool();
+    QStringList sites;
+    for (const QVariant &text : {stored, written}) {
+        for (const QString &id : text.toString().split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+            if (!sites.contains(id))
+                sites << id;
+        }
+    }
+    return sites.join(QLatin1Char(','));
+}
 
 constexpr mode_t FolderMode = 0700;
 constexpr mode_t FileMode = 0600;
@@ -238,12 +258,23 @@ QStringList ConfigStore::keys() const
 
 bool ConfigStore::open(const QString &path)
 {
+    m_written.clear();
+    m_appWritten.clear();
+    m_providersWritten.clear();
+    m_keybindWritten = false;
+    const bool ok = read(path);
+    if (m_writable)
+        setProblem(Problem::None);
+    return ok;
+}
+
+bool ConfigStore::read(const QString &path)
+{
     m_file = QFileInfo(path).absoluteFilePath();
     m_status = Status::Missing;
     m_writable = true;
     m_moveDamaged = false;
     m_dropped = 0;
-    setProblem(Problem::None);
     const QString folderPath = QFileInfo(m_file).absolutePath();
     Open opened = Open::Ok;
     Fd folder(openFolder(folderPath, false, &opened));
@@ -363,6 +394,40 @@ bool ConfigStore::open(const QString &path)
     return true;
 }
 
+// Ledger 81. The values read count as the user's (the app showed the
+// defaults only because it could not read them); only the user's writes
+// since open() win over them (ConfigStore.h). A file that is now damaged is moved aside by the
+// save, as at open.
+bool ConfigStore::reread()
+{
+    const QHash<QString, QVariant> written = m_written;
+    QVariantHash app;
+    for (const QString &name : std::as_const(m_appWritten))
+        app.insert(name, m_app.value(name, false));
+    QHash<QString, bool> providers;
+    for (const QString &id : std::as_const(m_providersWritten))
+        providers.insert(id, m_providers.value(id, false));
+    const QString keybind = m_keybind;
+    read(m_file);
+    if (!m_writable)
+        return false;
+    for (auto it = written.cbegin(); it != written.cend(); ++it) {
+        if (it.key() == PendingClearsKey || it.key() == HistoryClearOwedKey)
+            insert(it.key(), owedBoth(it.key(), value(it.key()), it.value()));
+        else
+            insert(it.key(), it.value());
+    }
+    for (auto it = app.cbegin(); it != app.cend(); ++it)
+        m_app.insert(it.key(), it.value());
+    if (!appFlag(QStringLiteral("background")))
+        m_app.insert(QStringLiteral("tray"), false);
+    for (auto it = providers.cbegin(); it != providers.cend(); ++it)
+        m_providers.insert(it.key(), it.value());
+    if (m_keybindWritten)
+        m_keybind = keybind;
+    return true;
+}
+
 const QStringList &ConfigStore::appFlagNames()
 {
     return AppFlags;
@@ -376,9 +441,12 @@ bool ConfigStore::setAppFlag(const QString &name, bool value)
     if (name == QLatin1String("tray") && value && !appFlag(QStringLiteral("background")))
         return false;
     m_app.insert(name, value);
+    m_appWritten.insert(name);
     // Turning the background off turns the tray off with it.
-    if (name == QLatin1String("background") && !value)
+    if (name == QLatin1String("background") && !value) {
         m_app.insert(QStringLiteral("tray"), false);
+        m_appWritten.insert(QStringLiteral("tray"));
+    }
     const bool saved = save();
     Q_EMIT appFlagsChanged();
     return saved;
@@ -407,6 +475,7 @@ bool ConfigStore::setAgentsPanelProvider(const QString &id, bool on)
     if (!HwOmarchy::catalogIds().contains(id))
         return false;
     m_providers.insert(id, on);
+    m_providersWritten.insert(id);
     const bool saved = save();
     Q_EMIT appFlagsChanged();
     return saved;
@@ -422,6 +491,7 @@ bool ConfigStore::setKeybind(const QString &key)
     if (!HwOmarchy::validKeybind(key))
         return false;
     m_keybind = key;
+    m_keybindWritten = true;
     const bool saved = save();
     Q_EMIT appFlagsChanged();
     return saved;
@@ -537,6 +607,8 @@ QVariant ConfigStore::updateValue(const QString &key, const QVariant &input)
     }
     if (!ok)
         return value(key);
+    if (m_userWrites || key == PendingClearsKey || key == HistoryClearOwedKey)
+        m_written.insert(key, typed);
     scheduleSave();
     return typed;
 }
@@ -585,9 +657,19 @@ QByteArray ConfigStore::document() const
 
 bool ConfigStore::save()
 {
-    // Unreadable at open: open() has set the problem, and it stays.
-    if (m_file.isEmpty() || !m_writable)
+    if (m_file.isEmpty())
         return false;
+    // Unreadable at open (ledger 81): checked again. Still unreadable: the
+    // problem open() set stays, nothing is written. Now readable: its values
+    // are back (every key is emitted again, and the app values), the save
+    // goes ahead.
+    if (!m_writable) {
+        if (!reread())
+            return false;
+        Q_EMIT appFlagsChanged();
+        Q_EMIT recovered();
+        scheduleSave();
+    }
     const QFileInfo target(m_file);
     const QString folderPath = target.absolutePath();
     const QByteArray data = document();
@@ -647,11 +729,11 @@ QString ConfigStore::problemText() const
         return QString();
     case Problem::FolderOpen:
         return QStringLiteral("Settings can't be saved: the folder %1 is open to other users. Fix it with \"chmod 700 %2\", "
-                              "then restart Hearthwire.")
+                              "then apply your change again.")
             .arg(m_problemPath, shellWord(m_problemPath));
     case Problem::FileOpen:
         return QStringLiteral("Settings can't be saved: the file %1 is open to other users. Fix it with \"chmod 600 %2\", "
-                              "then restart Hearthwire.")
+                              "then apply your change again.")
             .arg(m_problemPath, shellWord(m_problemPath));
     case Problem::NotPrivate:
         return QStringLiteral("Settings can't be saved: %1 is a link, isn't yours, isn't a normal file or folder, or is too "
