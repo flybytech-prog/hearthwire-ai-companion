@@ -35,8 +35,8 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import stat
 import subprocess
+import urllib.parse
 from collections.abc import Sequence
 from typing import Optional
 
@@ -356,11 +356,11 @@ def wallet_locked(qdbus: str, wallet: str) -> Optional[bool]:
 
 
 def wallet_file_exists(data_base: str, wallet: str) -> bool:
-    """Whether kwalletd keeps a ``<wallet>.kwl`` below ``<data base>/kwalletd`` (a regular file, not followed)."""
-    try:
-        return stat.S_ISREG(os.lstat(os.path.join(data_base, "kwalletd", wallet + ".kwl")).st_mode)
-    except OSError:
-        return False
+    """Whether kwalletd keeps ``<wallet>.kwl`` below ``<data base>/kwalletd`` (Plasma 6, kwalletd6 and ksecretd
+    alike, checked on a VM), under the raw name or the percent-encoded one (``my wallet`` -> ``my%20wallet``).
+    A symlink to an existing file counts (dotfile managers); a dangling one does not."""
+    folder = os.path.join(data_base, "kwalletd")
+    return any(os.path.isfile(os.path.join(folder, name + ".kwl")) for name in (wallet, urllib.parse.quote(wallet, safe="")))
 
 
 def preflight(tools: dict[str, str], data_base: Optional[str] = None) -> str:
