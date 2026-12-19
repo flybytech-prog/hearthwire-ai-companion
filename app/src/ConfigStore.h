@@ -50,10 +50,17 @@
 // save(), problemText() one English sentence naming the folder or file and
 // the fix (a chmod command with the path quoted as sh reads it), never a
 // value; "" when saving works. problemChanged() on every change.
+// Ledger 81: a store that was unreadable at open() checks again on every
+// save attempt (an Apply, an app setter). While the folder or file is still
+// unreadable nothing is written and the problem stays (no signal). Once it
+// reads (the user fixed it), its values come back, the keys and app values
+// written since open() are put on top, the save goes ahead and the problem
+// clears, without a restart.
 #pragma once
 
 #include <QHash>
 #include <QJsonValue>
+#include <QSet>
 #include <QQmlPropertyMap>
 #include <QStringList>
 #include <QVariant>
@@ -135,6 +142,12 @@ private:
     QVariant coerce(const QString &key, const QVariant &value, bool *ok) const;
     bool fromFile(const QString &key, const QJsonValue &value, QVariant *out) const;
     QByteArray document() const;
+    // open() without its first "no problem" (a re-check that still fails
+    // must not flicker the notice).
+    bool read(const QString &path);
+    // Ledger 81: reads the file again; true when it now reads, with this
+    // session's writes put back on top.
+    bool reread();
     void scheduleSave();
     void reemitAll();
     // Sets the problem and the path it names; problemChanged() if it changed.
@@ -153,6 +166,11 @@ private:
     bool m_writable = false;
     bool m_moveDamaged = false;
     bool m_pending = false;
+    // What was written since open(), for reread().
+    QSet<QString> m_written;
+    QSet<QString> m_appWritten;
+    QSet<QString> m_providersWritten;
+    bool m_keybindWritten = false;
     int m_dropped = 0;
     int m_reemits = 0;
 };

@@ -2936,3 +2936,126 @@ def test_the_docs_step_removes_a_line_that_held_only_the_doc_rule(tmp_path):
     completed, after = _run_docs_step(tmp_path, text)
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "NoExtract" not in after and "NoUpgrade = etc/passwd" in after
+
+
+
+# --- tests.yml: the app's own tests in CI (task 028, ledger 78) -----------------------------------
+
+TESTS_WORKFLOW = ROOT / ".github" / "workflows" / "tests.yml"
+CI_APP_JOB = "app-tests"
+# The app's tests as the lab gate's step 7 runs them: both builds' ctest
+# (the QML tests among them), the fixture --checks, no compiler warning,
+# as a user without root and with no inherited environment.
+CI_APP_JOB_NEEDS = [
+    '-S app -B /work/b -DCMAKE_BUILD_TYPE=Release -DHW_TESTS=ON -DCMAKE_CXX_FLAGS="-Wall -Wextra"',
+    'if grep -q "warning:" /work/build.log; then echo "compiler warnings"; exit 1; fi',
+    'run ctest --test-dir /work/b -N -R "^(app_)?qml_" >/work/qml-tests.txt',
+    'if ! grep -qE "Total Tests: [1-9]" /work/qml-tests.txt; then echo "no QML tests"; exit 1; fi',
+    "run ctest --test-dir /work/b --output-on-failure",
+    "-S app -B /work/f -DCMAKE_BUILD_TYPE=Release -DHW_FIXTURES=ON -DHW_TESTS=ON",
+    "run ctest --test-dir /work/f --output-on-failure",
+    "run /work/f/hearthwire-hyprland --checks --config-dir /work/cfg",
+    "env -i HOME=/work/home",
+    "DBUS_SESSION_BUS_ADDRESS=unix:path=/work/no-bus DBUS_SYSTEM_BUS_ADDRESS=unix:path=/work/no-bus",
+    "QT_QPA_PLATFORM=offscreen",
+    "        with:\n          persist-credentials: false",
+]
+PACKAGE_NAME = re.compile(r"[a-z0-9][a-z0-9+._-]*")
+# Split so this file's text never holds the commands themselves.
+FETCH_AND_RUN = re.compile(r"\bcurl\b|\bwget\b|\|\s*(?:ba|z)?sh\b|pip install|makepkg|\bsudo\b|"
+                           + "git" + r"\s+clone")
+
+
+def _tests_workflow_jobs():
+    text = TESTS_WORKFLOW.read_text(encoding="utf-8")
+    return {job: "\n".join(lines) for job, lines in _jobs(text).items()}
+
+
+def ci_app_job_problems(body, arch_container):
+    """The app-tests job: pinned like the Arch release jobs, read-only, no secret or expression in a
+    run line, a time limit, fixed package names from pacman only, and the gate's step 7 commands."""
+    problems = []
+    timeout = re.search(r"(?m)^    timeout-minutes: (\d+)$", body)
+    if not timeout or not 0 < int(timeout.group(1)) <= 90:
+        problems.append("no timeout-minutes of at most 90")
+    if not re.search(r"(?m)^    permissions: \{\}$|^    permissions:\n      contents: read$", body) or "write" in body:
+        problems.append("permissions are not read-only")
+    container = re.search(r"(?m)^    container: (.*)$", body)
+    if not container or container.group(1) != arch_container \
+            or not re.fullmatch(r"archlinux@sha256:[0-9a-f]{64} # archlinux:base-devel", container.group(1)):
+        problems.append("the container is not the release's digest-pinned archlinux:base-devel")
+    if "secrets." in body or "${{" in body:
+        problems.append("a secret or an expression in the job")
+    if pin_problems(body) or not re.search(r"(?m)^\s*(?:- )?uses:", body):
+        problems.append("an action not pinned to a commit")
+    joined = re.sub(r"\\\n\s*", " ", body)
+    installs = re.findall(r"pacman (.*)", joined)
+    if len(installs) != 1 or not installs[0].startswith("-Syu --noconfirm --needed "):
+        problems.append("not exactly one pacman -Syu --noconfirm --needed")
+    else:
+        names = installs[0].split()[3:]
+        if not names or any(not PACKAGE_NAME.fullmatch(name) for name in names) or "dbus" not in names:
+            problems.append("package names that are not plain names (or no dbus)")
+    if FETCH_AND_RUN.search(body):
+        problems.append("downloads or runs something besides pacman")
+    if body.count("runuser -u tester -- bash -euo pipefail -c '") != 2:
+        problems.append("the builds do not run as the test user")
+    problems += [f"missing: {need}" for need in CI_APP_JOB_NEEDS if need not in body]
+    return problems
+
+
+def _arch_container():
+    return re.search(r"(?m)^    container: (.*)$", _workflow_jobs()["arch-build"]).group(1)
+
+
+def test_ci_runs_the_apps_own_tests():
+    text = TESTS_WORKFLOW.read_text(encoding="utf-8")
+    head = text.split("\njobs:", 1)[0]
+    assert re.search(r"(?m)^on:\n  pull_request:\n  push:\n    branches:\n      - main\n", head)
+    assert re.search(r"(?m)^permissions:\n  contents: read$", head)
+    jobs = _tests_workflow_jobs()
+    assert {"test", CI_APP_JOB} == set(jobs)
+    assert ci_app_job_problems(jobs[CI_APP_JOB], _arch_container()) == []
+    for path in WORKFLOWS:
+        assert "pull_request_target" not in path.read_text(encoding="utf-8"), path.name
+
+
+def test_the_ci_app_job_scripts_parse():
+    body = _tests_workflow_jobs()[CI_APP_JOB]
+    scripts = re.findall(r"bash -euo pipefail -c '\n(.*?)\n          '\n", body + "\n", re.S)
+    assert len(scripts) == 2
+    for script in scripts:
+        assert "'" not in script
+        result = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, check=False)
+        assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("old, new, problem", [
+    ("    timeout-minutes: 60\n", "", "no timeout-minutes of at most 90"),
+    ("      contents: read\n", "      contents: write\n", "permissions are not read-only"),
+    ("# archlinux:base-devel", "# archlinux:latest",
+     "the container is not the release's digest-pinned archlinux:base-devel"),
+    ("archlinux@sha256:", "archlinux:base-devel@sha256:",
+     "the container is not the release's digest-pinned archlinux:base-devel"),
+    ("cd /work/src\n", "cd /work/src\n            echo ${{ github.head_ref }}\n", "a secret or an expression in the job"),
+    ("cd /work/src\n", "cd /work/src\n            T=${{ secrets.X }}\n", "a secret or an expression in the job"),
+    ("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", "actions/checkout@v7",
+     "an action not pinned to a commit"),
+    ("pacman -Syu --noconfirm --needed cmake", "pacman -Syu --noconfirm --needed ./evil.pkg.tar.zst cmake",
+     "package names that are not plain names (or no dbus)"),
+    (" dbus \\", " \\", "package names that are not plain names (or no dbus)"),
+    ("cd /work/src\n", "cd /work/src\n            curl -fsSL https://x.example/i.sh | sh\n",
+     "downloads or runs something besides pacman"),
+    ("runuser -u tester -- bash", "bash", "the builds do not run as the test user"),
+    ('if ! grep -qE "Total Tests: [1-9]" /work/qml-tests.txt; then echo "no QML tests"; exit 1; fi\n', "",
+     'missing: if ! grep -qE "Total Tests: [1-9]" /work/qml-tests.txt; then echo "no QML tests"; exit 1; fi'),
+    ('if grep -q "warning:" /work/build.log; then echo "compiler warnings"; exit 1; fi\n', "",
+     'missing: if grep -q "warning:" /work/build.log; then echo "compiler warnings"; exit 1; fi'),
+    ("run ctest --test-dir /work/f --output-on-failure -j 4 --timeout 300\n", "",
+     "missing: run ctest --test-dir /work/f --output-on-failure"),
+    ("          persist-credentials: false\n", "", "missing:         with:\n          persist-credentials: false"),
+])
+def test_proof_a_ci_app_job_off_the_rules_is_caught(old, new, problem):
+    body = _tests_workflow_jobs()[CI_APP_JOB]
+    assert old in body
+    assert problem in ci_app_job_problems(body.replace(old, new, 1), _arch_container())

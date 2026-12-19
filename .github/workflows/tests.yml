@@ -44,3 +44,75 @@ jobs:
       - name: Run tests
         # In parallel: pytest-xdist is pinned in requirements-test.txt.
         run: QT_QPA_PLATFORM=offscreen python -m pytest -n auto
+
+  # Ledger 78: the hearthwire-hyprland app's own tests, as the lab gate's
+  # step 7 runs them: a release build and a fixture build of app/ with
+  # HW_TESTS=ON, each with its ctest (the C++ unit tests, the bus tests on
+  # their own private bus through dbus-run-session, and tests/qml under the
+  # stand-ins through the app's QuickTest runner), and the fixture build's
+  # --checks. Built and run as a user without root, with no inherited
+  # environment, offscreen, and both bus addresses on a socket nobody
+  # listens on (no bus but the tests' own).
+  app-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    container: archlinux@sha256:fa2d4ce3310ddd90a4208e5168be8ad367da5129af1245f38fd2d803bcbe3239 # archlinux:base-devel
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the build dependencies
+        # The gate image's packages for app/ (official repositories, signed).
+        run: |
+          pacman -Syu --noconfirm --needed cmake python dbus \
+            qt6-base qt6-declarative qt6-wayland qt6-svg qt6-5compat qt6-tools qt6-webengine \
+            desktop-file-utils noto-fonts breeze-icons hicolor-icon-theme
+
+      - name: Copy the tree for the test user
+        run: |
+          useradd --create-home tester
+          install -d -o tester -m 0700 /work
+          cp -a . /work/src
+          chown -R tester /work/src
+
+      - name: Build and test (release build, HW_TESTS=ON)
+        run: |
+          runuser -u tester -- bash -euo pipefail -c '
+            cd /work/src
+            install -d -m 0700 /work/home /work/tmp /work/xdg
+            run() {
+              env -i HOME=/work/home TMPDIR=/work/tmp XDG_RUNTIME_DIR=/work/xdg \
+                DBUS_SESSION_BUS_ADDRESS=unix:path=/work/no-bus DBUS_SYSTEM_BUS_ADDRESS=unix:path=/work/no-bus \
+                PATH=/usr/bin:/bin LANG=C.UTF-8 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$@"
+            }
+            run cmake -S app -B /work/b -DCMAKE_BUILD_TYPE=Release -DHW_TESTS=ON -DCMAKE_CXX_FLAGS="-Wall -Wextra"
+            status=0
+            run cmake --build /work/b -j "$(nproc)" >/work/build.log 2>&1 || status=$?
+            cat /work/build.log
+            if [ "$status" -ne 0 ]; then exit "$status"; fi
+            if grep -q "warning:" /work/build.log; then echo "compiler warnings"; exit 1; fi
+            # The QML tests are part of the run: never none.
+            run ctest --test-dir /work/b -N -R "^(app_)?qml_" >/work/qml-tests.txt
+            if ! grep -qE "Total Tests: [1-9]" /work/qml-tests.txt; then echo "no QML tests"; exit 1; fi
+            run ctest --test-dir /work/b --output-on-failure -j 4 --timeout 300
+          '
+
+      - name: Build and test (fixture build, HW_FIXTURES=ON HW_TESTS=ON) and its --checks
+        run: |
+          runuser -u tester -- bash -euo pipefail -c '
+            cd /work/src
+            run() {
+              env -i HOME=/work/home TMPDIR=/work/tmp XDG_RUNTIME_DIR=/work/xdg \
+                DBUS_SESSION_BUS_ADDRESS=unix:path=/work/no-bus DBUS_SYSTEM_BUS_ADDRESS=unix:path=/work/no-bus \
+                PATH=/usr/bin:/bin LANG=C.UTF-8 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software "$@"
+            }
+            run cmake -S app -B /work/f -DCMAKE_BUILD_TYPE=Release -DHW_FIXTURES=ON -DHW_TESTS=ON
+            run cmake --build /work/f -j "$(nproc)"
+            run ctest --test-dir /work/f --output-on-failure -j 4 --timeout 300
+            install -d -m 0700 /work/cfg
+            run /work/f/hearthwire-hyprland --checks --config-dir /work/cfg
+          '
