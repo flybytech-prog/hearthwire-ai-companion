@@ -6731,10 +6731,10 @@ def _split_view_problems(web, view):
     nav = [body for _, body in _blocks(web, NAV_HANDLER)]
     retry_calls = re.findall(r"\bcheckLocalOwner\s*\(", _function_body(web, "nextOwnerRetry") or "")
     if len(nav) != 1 or len(re.findall(SPLIT_NAV_CHECK, nav[0])) != 1 \
-            or len(re.findall(r"\bcheckLocalOwner\s*\(", web)) != 4 or len(retry_calls) != 1:
+            or len(re.findall(r"\bcheckLocalOwner\s*\(", web)) != 5 or len(retry_calls) != 1:
         problems.append("onNavigationRequested passes page.pane, page.site: "
                         "checkLocalOwner(page, url, ..., false, page.pane, page.site); the only other calls are "
-                        "syncViews' create and (006 round 2) nextOwnerRetry's")
+                        "syncViews' create, (006 round 2) nextOwnerRetry's and (028) nextOwnerRecheck's")
     # 7. The toolbar acts on a sign-in window only when it covers the active pane.
     if len(_hits(SPLIT_ACTIVE_VIEW, web)) != 1 or len(_hits(r"\bproperty\s+var\s+activeView\b", web)) != 1:
         problems.append("activeView: chatWeb.overlayActive ? chatWeb.overlayView : chatWeb.paneView")
@@ -12081,9 +12081,9 @@ def _owner_checked_problems(sites, web):
         problems.append(f"ChatWebView.ownerChecked must be exactly `{WEB_OWNER_CHECKED_BODY}`")
     if re.search(r"[\"']local[\"']", web):
         problems.append('ChatWebView.qml: no "local" literal; every owner path asks chatWeb.ownerChecked(site)')
-    if len(_hits(r"\bchatWeb\s*\.\s*ownerChecked\s*\(", web)) != 3 \
+    if len(_hits(r"\bchatWeb\s*\.\s*ownerChecked\s*\(", web)) != 4 \
             or len(_hits(r"\bChatSites\s*\.\s*ownerChecked\s*\(", web)) != 1:
-        problems.append("ChatWebView: ownerChecked in localViewMissing, retryLocalOwner and the view's creation, "
+        problems.append("ChatWebView: ownerChecked in localViewMissing, retryLocalOwner, recheckLocalOwners and the view's creation, "
                         "ChatSites.ownerChecked only inside chatWeb.ownerChecked")
     problems += _pin_problems(web, WEB_OWNER_PINS, "ChatWebView.qml")
     return problems
@@ -12239,7 +12239,7 @@ BLANK_LOCAL_VIEWS_BODY = (
 )
 # 006 round 2 (REV M-1): a problem also ends the Retry queue, so its message stays.
 OWNER_PROBLEM_BRANCH = ('if (problem !== "") { chatWeb.localOwnerProblem = problem chatWeb.ownerRetries = [] '
-                        "chatWeb.blankLocalViews(port) return }")
+                        "chatWeb.ownerRechecks = [] chatWeb.blankLocalViews(port) return }")
 
 
 def _blank_by_port_problems(web):
@@ -12647,7 +12647,8 @@ def test_retry_checks_only_failed_views_one_at_a_time():
     ("            chatWeb.checkLocalOwner(view, view.homeUrl, false, false, view.pane, view.site)\n",
      "            localOwner.cancel()\n            chatWeb.checkLocalOwner(view, view.homeUrl, false, false, view.pane, view.site)\n"),
     ("(port > 0 && port === failedPort))\n                queue.push(view)", "true)\n                queue.push(view)"),
-    ("            chatWeb.ownerRetries = []\n            chatWeb.blankLocalViews(port)", "            chatWeb.blankLocalViews(port)"),
+    ("            chatWeb.ownerRetries = []\n            chatWeb.ownerRechecks = []\n            chatWeb.blankLocalViews(port)",
+     "            chatWeb.ownerRechecks = []\n            chatWeb.blankLocalViews(port)"),
     ("        chatWeb.ownerRetries = queue\n        // A missing view",
      "        chatWeb.ownerRetries = queue\n        queue.forEach(function (view) { view.url = view.homeUrl })\n        // A missing view"),
     ("            chatWeb.ownerPending.retry = true\n", ""),
@@ -12658,6 +12659,80 @@ def test_retry_checks_only_failed_views_one_at_a_time():
 def test_proof_retry_queue_rule_catches(old, new):
     web = _mutated(CHAT_WEB_VIEW, old, new)
     assert _retry_queue_problems(web) or _blank_by_port_problems(web)
+
+
+# 028 ledger 59: when the popup shows the chat again, every shown owner-checked
+# page is checked again through the same gate: the same checkLocalOwner, the
+# same localOwnerFinished, so a failed check takes the failed-check branch
+# (OWNER_PROBLEM_BRANCH: message, queues ended, page blanked by port). A good
+# answer returns before anything is loaded, so a healthy page is never reloaded.
+RECHECK_BODY = (
+    '{ var queue = [] var panes = [["a", chatWeb.siteId], ["b", chatWeb.splitActive ? chatWeb.siteIdB : ""]] '
+    'for (var index = 0; index < panes.length; index++) { var site = panes[index][1] '
+    'var view = site !== "" && chatWeb.ownerChecked(site) ? chatWeb.viewFor(site, panes[index][0]) : null '
+    'if (view && view.homeUrl !== "") queue.push(view) } chatWeb.ownerRechecks = queue chatWeb.nextOwnerRecheck() }'
+)
+NEXT_OWNER_RECHECK_BODY = (
+    "{ while (!chatWeb.ownerPending && chatWeb.ownerRechecks.length > 0) { var queue = chatWeb.ownerRechecks.slice() "
+    "var view = queue.shift() chatWeb.ownerRechecks = queue if (chatWeb.viewList().indexOf(view) < 0) continue "
+    'var url = view.url.toString() if (url === "" || ChatSites.isAboutBlank(url) || '
+    "ChatSites.localOwnerPort({ siteId: view.site, customUrls: chatWeb.customUrls, userSites: chatWeb.userSites, "
+    "url: url }) === 0) continue chatWeb.checkLocalOwner(view, url, false, false, view.pane, view.site) "
+    "chatWeb.ownerPending.recheck = true } }"
+)
+RECHECK_GOOD_ANSWER = ('chatWeb.localOwnerProblem = "" Qt.callLater(chatWeb.nextOwnerRetry) '
+                       "Qt.callLater(chatWeb.nextOwnerRecheck) if (pending.recheck === true) return")
+RECHECK_VIEW_CALL = ("onCurrentChanged: { if (chatView.current) { chatView.start() chatView.focusLater() "
+                     "if (chatView.web) chatView.web.recheckLocalOwners() } }")
+
+
+def _recheck_problems(web, view):
+    problems = []
+    for name, expected in (("recheckLocalOwners", RECHECK_BODY), ("nextOwnerRecheck", NEXT_OWNER_RECHECK_BODY)):
+        body = _function_body(web, name)
+        if body is None or _squashed(body) != expected:
+            problems.append(f"ChatWebView.{name} must be exactly `{expected}`")
+    finished = _squashed(_function_body(web, "localOwnerFinished") or "")
+    # The failed-check branch comes first and is shared; only then does a recheck return.
+    branch = finished.find(_squashed(OWNER_PROBLEM_BRANCH))
+    good = finished.find(RECHECK_GOOD_ANSWER)
+    if branch < 0 or good < branch or finished.count(RECHECK_GOOD_ANSWER) != 1:
+        problems.append(f"localOwnerFinished: the failed-check branch first, then `{RECHECK_GOOD_ANSWER}`")
+    if len(_hits(r"\bownerRechecks\s*=(?!=)", web)) != 3 or len(_hits(r"\.\s*recheck\s*=(?!=)", web)) != 1 \
+            or len(_hits(r"\brecheckLocalOwners\b", web)) != 1 or len(_hits(r"\bnextOwnerRecheck\b", web)) != 3:
+        problems.append("ownerRechecks only in recheckLocalOwners, nextOwnerRecheck and the failed branch; "
+                        ".recheck set only by nextOwnerRecheck")
+    if re.search(r"\.\s*url\s*=(?!=)|\.\s*cancel\s*\(|\bvisitedSites\b",
+                 (_function_body(web, "recheckLocalOwners") or "") + (_function_body(web, "nextOwnerRecheck") or "")):
+        problems.append("a recheck loads, cancels or creates nothing itself")
+    if _squashed(RECHECK_VIEW_CALL) not in _squashed(view) or len(_hits(r"\brecheckLocalOwners\s*\(", view)) != 1:
+        problems.append(f"ChatView calls web.recheckLocalOwners() once, when it becomes current: `{RECHECK_VIEW_CALL}`")
+    return problems
+
+
+def test_a_recheck_runs_the_same_gate_and_failed_branch():
+    problems = _recheck_problems(_read_code(CHAT_WEB_VIEW), _read_code(CHAT_VIEW))
+    assert not problems, problems
+
+
+@pytest.mark.parametrize(("path", "old", "new"), [
+    (CHAT_WEB_VIEW, "        if (pending.recheck === true)\n            return\n", ""),
+    (CHAT_WEB_VIEW, "        if (pending.recheck === true)\n            return\n",
+     "        if (pending.recheck === true) {\n            view.url = pending.url\n            return\n        }\n"),
+    (CHAT_WEB_VIEW, "            chatWeb.ownerPending.recheck = true\n", ""),
+    (CHAT_WEB_VIEW, "            chatWeb.checkLocalOwner(view, url, false, false, view.pane, view.site)\n",
+     "            view.url = url\n"),
+    (CHAT_WEB_VIEW, "        while (!chatWeb.ownerPending && chatWeb.ownerRechecks.length > 0) {\n",
+     "        while (chatWeb.ownerRechecks.length > 0) {\n"),
+    (CHAT_WEB_VIEW, "            chatWeb.ownerRechecks = []\n            chatWeb.blankLocalViews(port)\n",
+     "            chatWeb.blankLocalViews(port)\n"),
+    (CHAT_WEB_VIEW, "            if (url === \"\" || ChatSites.isAboutBlank(url)", "            if (ChatSites.isAboutBlank(url)"),
+    (CHAT_VIEW, "                chatView.web.recheckLocalOwners()\n", "                chatView.web.focusView()\n"),
+])
+def test_proof_recheck_rule_catches(path, old, new):
+    web = _mutated(path, old, new) if path == CHAT_WEB_VIEW else _read_code(CHAT_WEB_VIEW)
+    view = _mutated(path, old, new) if path == CHAT_VIEW else _read_code(CHAT_VIEW)
+    assert _recheck_problems(web, view) or _blank_by_port_problems(web)
 
 
 # --- Task 007: backup automation, the menu and backup identity (plan §8.3) -------------------------

@@ -210,6 +210,17 @@ TestCase {
         compare(ChatStorage.profilePath("file:///run/user/1000", 7, "3"), "")
     }
 
+    // The "own sign-in per site" notice is owed only to a widget set up
+    // before; the app never had the old shared profile.
+    function test_migrationSetupDone() {
+        compare(ChatStorage.migrationSetupDone(true, false), true)
+        compare(ChatStorage.migrationSetupDone(true, true), false)
+        compare(ChatStorage.migrationSetupDone(false, false), false)
+        compare(ChatStorage.migrationSetupDone(false, true), false)
+        compare(ChatStorage.migrationSetupDone("yes", false), false)
+        compare(ChatStorage.migrationSetupDone(undefined, false), false)
+    }
+
     function test_installCommand() {
         compare(ChatStorage.installCommand(["gocryptfs"], "arch"), "sudo pacman -S --needed gocryptfs")
         compare(ChatStorage.installCommand(["gocryptfs-v2"], "arch"), "sudo pacman -S --needed gocryptfs")
@@ -218,6 +229,10 @@ TestCase {
         compare(ChatStorage.installCommand([], "arch"), "sudo pacman -S --needed gocryptfs")
         compare(ChatStorage.installCommand(["evil; rm"], "arch"), "sudo pacman -S --needed gocryptfs")
         compare(ChatStorage.installCommand(null, "arch"), "sudo pacman -S --needed gocryptfs")
+        compare(ChatStorage.installNeedsGocryptfs(["hearthwire-askpass"]), false)
+        compare(ChatStorage.installNeedsGocryptfs(["kdialog", "gocryptfs-v2"]), true)
+        compare(ChatStorage.installNeedsGocryptfs([]), true)
+        compare(ChatStorage.installNeedsGocryptfs(null), true)
     }
 
     // Each family's own package manager and package names (the packaging

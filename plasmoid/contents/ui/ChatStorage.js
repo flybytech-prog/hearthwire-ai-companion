@@ -450,6 +450,20 @@ function installCommand(missing, distro) {
     return family === "other" ? packages.join(" ") : INSTALL_COMMANDS[family] + " " + packages.join(" ")
 }
 
+// Whether the install card's title may name gocryptfs: it is missing, or the
+// list is empty or unusable (installCommand then falls back to gocryptfs).
+function installNeedsGocryptfs(missing) {
+    if (!Array.isArray(missing) || missing.length === 0)
+        return true
+    return missing.indexOf("gocryptfs") >= 0 || missing.indexOf("gocryptfs-v2") >= 0
+}
+
+// Whether the one-time "own sign-in per site" notice may be owed: only a
+// widget set up before; the app never had the old shared profile.
+function migrationSetupDone(setupComplete, isApp) {
+    return setupComplete === true && isApp !== true
+}
+
 // Helper error → message code the Chat tab shows ("" = nothing to say).
 function messageFor(error) {
     switch (error) {

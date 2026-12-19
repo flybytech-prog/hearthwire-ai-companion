@@ -44,6 +44,10 @@ PlasmaExtras.Representation {
         id: sitePicker
         Layout.fillWidth: true
         Layout.minimumWidth: Kirigami.Units.gridUnit * 5
+        // Plasma's ComboBox adds its background's width, which loops (a
+        // "Binding loop detected for property implicitWidth" warning); the
+        // text and its padding decide the width here.
+        implicitWidth: implicitContentWidth + leftPadding + rightPadding
         textRole: "name"
         valueRole: "id"
 
@@ -86,6 +90,8 @@ PlasmaExtras.Representation {
         id: picker
         Layout.fillWidth: true
         Layout.minimumWidth: Kirigami.Units.gridUnit * 5
+        // As SitePicker: no background term, which loops in Plasma's ComboBox.
+        implicitWidth: implicitContentWidth + leftPadding + rightPadding
         enabled: ollamaView.modelList.length > 0
         model: ollamaView.modelList
         textRole: "name"

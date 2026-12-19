@@ -1094,6 +1094,14 @@ TestCase {
         return part
     }
 
+    function test_missingWalletSaysSoAndNamesTheFix() {
+        var page = generalPage()
+        compare(page.vaultText("wallet-missing"),
+                "KDE Wallet has no wallet yet. Create one in KWalletManager or System Settings, then try again.")
+        // An unknown code still gets the generic text.
+        compare(page.vaultText("no-such-code"), "That didn't work. Nothing was changed.")
+    }
+
     function test_settingsHistoryBoxIsOffAndRunsNothing() {
         var page = generalPage()
         compare(page.cfg_usageHistoryEnabled, false)

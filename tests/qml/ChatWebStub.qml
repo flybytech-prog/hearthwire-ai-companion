@@ -39,6 +39,7 @@ Item {
     property var httpWarnedSites: []
     signal httpSiteAcknowledged(string origin)
     property int retries: 0
+    property int rechecks: 0
     property int homes: 0
     property int dismissals: 0
     property int opened: 0
@@ -50,6 +51,7 @@ Item {
     function reload() {}
     function home() { homes++ }
     function retryLocalOwner() { retries++ }
+    function recheckLocalOwners() { rechecks++ }
     function dismissLocalOwner() { dismissals++; localOwnerProblem = "" }
     function acceptExternal() { opened++; externalUrl = ""; externalHost = ""; externalInsecure = false }
     function clearExternal() { cancelled++; externalUrl = ""; externalHost = ""; externalInsecure = false }
