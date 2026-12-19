@@ -1002,11 +1002,17 @@ jobs:
         run: |
           pacman -U --noconfirm /tmp/old/hearthwire-helper-1.2.2-1-any.pkg.tar.zst /tmp/old/hearthwire-1.2.2-1-any.pkg.tar.zst
           # pacman asks "... are in conflict. Remove hearthwire-helper? [y/N]";
-          # --noconfirm takes its default, No, and nothing changes.
-          if pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE"; then
+          # --noconfirm takes its default, No, and nothing changes. Only that
+          # exact question counts (the README quotes it), no other failure.
+          if refused=$(pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE" 2>&1); then
             echo "::error::pacman installed the new widget without asking to remove hearthwire-helper"
             exit 1
           fi
+          printf '%s\n' "$refused"
+          case "$refused" in
+            *":: hearthwire-$VERSION-1 and hearthwire-helper-1.2.2-1 are in conflict. Remove hearthwire-helper? [y/N]"*) ;;
+            *) echo "::error::pacman refused the new widget for another reason"; exit 1 ;;
+          esac
           [ "$(pacman -Q hearthwire)" = "hearthwire 1.2.2-1" ] || exit 1
           [ "$(pacman -Q hearthwire-helper)" = "hearthwire-helper 1.2.2-1" ] || exit 1
           # --ask=4 (pacman's hidden option; 4 is ALPM_QUESTION_CONFLICT_PKG)
@@ -1020,12 +1026,19 @@ jobs:
         run: |
           pacman -U --noconfirm /tmp/old/hearthwire-1.2.2-1-any.pkg.tar.zst /tmp/old/hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst
           # pacman asks "... are in conflict. Remove hearthwire? [y/N]";
-          # --noconfirm takes its default, No, and nothing changes.
-          if pacman -U --noconfirm "/tmp/app/$APP_FILE"; then
+          # --noconfirm takes its default, No, and nothing changes. Only that
+          # exact question counts (the README quotes it), no other failure.
+          if refused=$(pacman -U --noconfirm "/tmp/app/$APP_FILE" 2>&1); then
             echo "::error::pacman installed the new app without asking to remove hearthwire"
             exit 1
           fi
+          printf '%s\n' "$refused"
+          case "$refused" in
+            *":: hearthwire-hyprland-$VERSION-1 and hearthwire-1.2.2-1 are in conflict. Remove hearthwire? [y/N]"*) ;;
+            *) echo "::error::pacman refused the new app for another reason"; exit 1 ;;
+          esac
           [ "$(pacman -Q hearthwire)" = "hearthwire 1.2.2-1" ] || exit 1
+          [ "$(pacman -Q hearthwire-hyprland)" = "hearthwire-hyprland 1.2.2-1" ] || exit 1
           pacman -U --noconfirm --ask=4 "/tmp/app/$APP_FILE"
           # The app is the widget now (Plasma came with the 1.2.2 widget).
           sh "/tmp/source/hearthwire-$VERSION/packaging/check-install.sh" --package hearthwire-hyprland "$VERSION"
