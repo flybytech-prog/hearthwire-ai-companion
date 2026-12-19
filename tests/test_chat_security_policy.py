@@ -1296,11 +1296,19 @@ def _pending_clear_problems(main, chat_view):
                         "only chatPrepareMissing queues prepare otherwise")
     # Clear <site>: stored first (and nothing else if that fails).
     clear = _function_body(main, "chatClearSite") or ""
-    stored = re.search(r"if\s*\(\s*!root\.chatRemovalPending\(\s*siteId\s*\)\s*&&\s*!root\.chatWritePendingClears\(\s*"
-                       r"root\.chatPendingClears\.concat\(\s*\[\s*siteId\s*\]\s*\)\s*\)\s*\)\s*return\b", clear)
+    # 028 round 3: the write's result is only reported (chatPendingNotStored);
+    # the clean-ups never depend on it, only on the in-memory pending state.
+    stored = re.search(r"if\s*\(\s*!root\.chatRemovalPending\(\s*siteId\s*\)\s*\)\s*"
+                       r"root\.chatPendingNotStored\s*=\s*!root\.chatWritePendingClears\(\s*"
+                       r"root\.chatPendingClears\.concat\(\s*\[\s*siteId\s*\]\s*\)\s*\)\s*"
+                       r"if\s*\(\s*!root\.chatRemovalPending\(\s*siteId\s*\)\s*\)\s*return\b", clear)
     narrowed = re.search(r"root\.chatFreshSites\s*=", clear)
     if not stored or not narrowed or stored.start() > narrowed.start():
-        problems.append("chatClearSite must store the owed delete (and stop if it can't) before anything else")
+        problems.append("chatClearSite must store the owed delete first, and stop only if the site is not pending "
+                        "afterwards; the write's result never decides the clean-ups")
+    if len(_hits(r"\bchatPendingNotStored\b", main)) != 2 or len(re.findall(r"\bchatWritePendingClears\(", clear)) != 1 \
+            or re.search(r"return\s+!?\s*root\.chatWritePendingClears", main):
+        problems.append("chatPendingNotStored is set only by chatClearSite's write and used nowhere else")
     # The debt ends only on an ok delete, or Clear chat data's ok remove.
     writes = []
     for text in re.findall(r"(?<!function )\bchatWritePendingClears\(([^\n]*)\)", main):
@@ -1348,6 +1356,11 @@ PENDING_CLEAR_MUTATIONS = {
                                         'root.chatEnqueue(["prepare"])'),
     "pending read loosely": (MAIN_QML, "return root.chatPendingClears.indexOf(siteId) >= 0",
                              "return root.chatPendingClears.indexOf(siteId) > 0"),
+    "clean-ups skipped when not stored": (MAIN_QML, "        if (!root.chatRemovalPending(siteId))\n            root.chatPendingNotStored = !root.chatWritePendingClears(root.chatPendingClears.concat([siteId]))\n"
+                                          "        if (!root.chatRemovalPending(siteId))\n            return\n",
+                                          "        if (!root.chatRemovalPending(siteId)\n                && !root.chatWritePendingClears(root.chatPendingClears.concat([siteId])))\n            return\n"),
+    "clean-ups decided by the write": (MAIN_QML, "        if (!root.chatRemovalPending(siteId))\n            return\n        root.chatRemoveTried",
+                                       "        if (root.chatPendingNotStored)\n            return\n        root.chatRemoveTried"),
     "torn down before stored": (MAIN_QML, "        root.chatRemoveTried = root.chatRemoveTried.filter(function (id) { return id !== siteId })\n"
                                 "        root.chatFreshSites = root.chatFreshSites.filter(function (id) { return id !== siteId })\n",
                                 ""),

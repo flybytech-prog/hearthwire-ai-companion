@@ -3564,6 +3564,30 @@ TestCase {
 
     // A failed delete keeps the site closed (never re-prepared with its old
     // sign-in) and says so; the next unlock tries again.
+    // 028 round 3 (audit M-1): while the app's store refuses saves the owed
+    // delete is only in memory, but Clear <site> data goes on exactly as when
+    // saving works: the clean-ups run and the delete is queued; the writer
+    // only reports "not stored".
+    function test_clearSiteWithRefusedSavesStillCleansUpAndQueuesTheDelete() {
+        var main = unlockedMain()
+        var generation = main.chatGeneration
+        verify(main.chatFreshSites.indexOf("claude") >= 0, "claude is prepared")
+        main.chatRemoveTried = ["claude"]
+        main.chatRemoveRewanted = ["claude"]
+        Plasmoid.setSettingsProblem("Settings can't be saved: the folder is open to other users.")
+        main.chatClearSite("claude")
+        Plasmoid.setSettingsProblem("")
+        compare(main.chatPendingClears, ["claude"], "owed in memory")
+        compare(main.chatFreshSites.indexOf("claude"), -1)
+        compare(main.chatRemoveTried.indexOf("claude"), -1)
+        compare(main.chatRemoveRewanted.indexOf("claude"), -1)
+        compare(main.chatPendingNotStored, true, "reported, not acted on")
+        main.chatSiteReleased("claude")
+        main.chatSiteWanted("claude")
+        expectStorage(main, webData("remove-site", " --generation " + generation + " --site claude"),
+                      testCase.okReply)
+    }
+
     function test_clearSiteFailureKeepsTheSiteClosed() {
         var main = unlockedMain()
         var generation = main.chatGeneration

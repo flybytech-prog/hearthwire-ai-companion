@@ -996,6 +996,10 @@ PlasmoidItem {
         root.chatRemoveBusySince = ({})
     }
 
+    // The last write of the owed-delete list was not stored (the app's store
+    // refuses saves): the delete is owed in memory only, until saving works.
+    property bool chatPendingNotStored: false
+
     // Stores the pending list at once; false when it can't be stored.
     function chatWritePendingClears(ids) {
         var text = ChatStorage.pendingClearsText(ids)
@@ -1070,8 +1074,13 @@ PlasmoidItem {
     function chatClearSite(siteId) {
         if (!ChatStorage.isSiteId(siteId) || !root.chatStorageReady)
             return
-        if (!root.chatRemovalPending(siteId)
-                && !root.chatWritePendingClears(root.chatPendingClears.concat([siteId])))
+        // The write's result only reports (chatPendingNotStored): with the
+        // app's store refusing saves the delete is owed in memory, and the
+        // clean-ups below must run all the same, as ChatView tears the site
+        // down whenever it is pending.
+        if (!root.chatRemovalPending(siteId))
+            root.chatPendingNotStored = !root.chatWritePendingClears(root.chatPendingClears.concat([siteId]))
+        if (!root.chatRemovalPending(siteId))
             return
         root.chatRemoveTried = root.chatRemoveTried.filter(function (id) { return id !== siteId })
         root.chatFreshSites = root.chatFreshSites.filter(function (id) { return id !== siteId })
