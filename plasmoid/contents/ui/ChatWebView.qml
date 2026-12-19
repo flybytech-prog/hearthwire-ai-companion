@@ -161,6 +161,8 @@ Item {
     property string localCreateSite: ""
     // Retry's views still to check, one at a time (REV M-1).
     property var ownerRetries: []
+    // Views whose loaded page is checked again (recheckLocalOwners), one at a time.
+    property var ownerRechecks: []
     // How long a pass is good for (ms); overridable by tests only.
     property int ownerPassLifetime: 10000
 
@@ -339,6 +341,9 @@ Item {
             chatWeb.ownerRetries = [replaced.view].concat(chatWeb.ownerRetries)
         // A late answer of an earlier check must not count for this one.
         localOwner.cancel()
+        // A recheck this check replaces waits for its turn again, first.
+        if (replaced && replaced.recheck === true && replaced.view)
+            chatWeb.ownerRechecks = [replaced.view].concat(chatWeb.ownerRechecks)
         chatWeb.ownerPending = { view: view, url: url, port: port, form: form, create: create,
                                  pane: pane === "b" ? "b" : "a", site: site, address: address }
         chatWeb.localOwnerPort = port
@@ -348,6 +353,41 @@ Item {
             if (chatWeb && chatWeb.ownerPending && chatWeb.ownerPending.url === url)
                 localOwner.start(port, address)
         })
+    }
+
+    // The popup shows again: the owner of every shown owner-checked page is
+    // checked once more (its listener may have changed hands since the page
+    // loaded). Same check, same failed-check branch as any load: a bad answer
+    // blanks the page; a good one changes nothing and never reloads.
+    function recheckLocalOwners() {
+        var queue = []
+        var panes = [["a", chatWeb.siteId], ["b", chatWeb.splitActive ? chatWeb.siteIdB : ""]]
+        for (var index = 0; index < panes.length; index++) {
+            var site = panes[index][1]
+            var view = site !== "" && chatWeb.ownerChecked(site) ? chatWeb.viewFor(site, panes[index][0]) : null
+            if (view && view.homeUrl !== "")
+                queue.push(view)
+        }
+        chatWeb.ownerRechecks = queue
+        chatWeb.nextOwnerRecheck()
+    }
+
+    // Starts the next recheck unless a check is running; never cancels one.
+    function nextOwnerRecheck() {
+        while (!chatWeb.ownerPending && chatWeb.ownerRechecks.length > 0) {
+            var queue = chatWeb.ownerRechecks.slice()
+            var view = queue.shift()
+            chatWeb.ownerRechecks = queue
+            if (chatWeb.viewList().indexOf(view) < 0)
+                continue
+            var url = view.url.toString()
+            if (url === "" || ChatSites.isAboutBlank(url)
+                    || ChatSites.localOwnerPort({ siteId: view.site, customUrls: chatWeb.customUrls,
+                                                  userSites: chatWeb.userSites, url: url }) === 0)
+                continue
+            chatWeb.checkLocalOwner(view, url, false, false, view.pane, view.site)
+            chatWeb.ownerPending.recheck = true
+        }
     }
 
     function localOwnerFinished(port, problem) {
@@ -361,15 +401,22 @@ Item {
             chatWeb.localOwnerProblem = problem
             chatWeb.ownerRetries = []
             chatWeb.blankLocalViews(port)
+            // Rechecks queued for other ports go on; a blank page is skipped.
+            Qt.callLater(chatWeb.nextOwnerRecheck)
             return
         }
-        chatWeb.localOwnerProblem = ""
         // The next view Retry waits to check, once this one is done.
         Qt.callLater(chatWeb.nextOwnerRetry)
+        Qt.callLater(chatWeb.nextOwnerRecheck)
         // A pane's owner-checked view still to create (its check waited for
         // this one).
         if (!pending.create && chatWeb.localViewMissing())
             Qt.callLater(chatWeb.syncViews)
+        // A recheck only confirms the page on screen: it never clears an
+        // earlier message (another port's) and never reloads.
+        if (pending.recheck === true)
+            return
+        chatWeb.localOwnerProblem = ""
         if (pending.create) {
             var site = pending.site
             if (chatWeb.siteIds.indexOf(site) < 0 || chatWeb.viewFor(site, pending.pane) !== null

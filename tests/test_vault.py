@@ -332,6 +332,8 @@ class Stubs:
         self.mountinfo = root / "mountinfo"
         self.mountinfo.write_text(BASE_MOUNTINFO)
         self.data = root / "data"
+        (self.data / "kwalletd").mkdir(parents=True)
+        (self.data / "kwalletd" / "kdewallet.kwl").write_bytes(b"")  # The wallet exists (add-key checks).
         self.runtime = runtime
         self.monkeypatch = monkeypatch
         for name in (*vault.TOOLS, *WALLET_TOOLS):
@@ -728,7 +730,6 @@ def test_unlock_refuses_a_symlinked_mountpoint(stubs, capsys, tmp_path):
 
 
 def test_symlinked_cipher_parent_is_refused(stubs, capsys, tmp_path):
-    stubs.data.mkdir()
     (tmp_path / "evil").mkdir()
     (stubs.data / "hearthwire").symlink_to(tmp_path / "evil")
     assert reply("status", capsys) == {"ok": False, "error": "symlink"}

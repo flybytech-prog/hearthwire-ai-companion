@@ -807,6 +807,8 @@ KCM.SimpleKCM {
             if (Host.isApp)
                 return i18n("The keyring didn't answer or was cancelled. Try again.")
             return i18n("KDE Wallet didn't answer or was cancelled. Try again.")
+        case "wallet-missing":
+            return i18n("KDE Wallet has no wallet yet. Create one in KWalletManager or System Settings, then try again.")
         case "deleted-wallet-left":
             return i18n("The encrypted folder was deleted, but its key could not be removed from KDE Wallet (folder Hearthwire, entry encrypted-chat-folder). Remove it in KWalletManager.")
         case "wallet-write-failed":

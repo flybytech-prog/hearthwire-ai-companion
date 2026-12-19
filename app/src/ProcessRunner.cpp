@@ -42,9 +42,11 @@ struct Rule {
     int exitCode = 0;
     QByteArray out;
     QByteArray err;
+    QString phase;
 };
 bool s_fixtures = false;
 QList<Rule> s_book;
+QString s_phase;
 
 // Task 015: the app's Omarchy flags (setOmarchyFlags()).
 bool s_agentsPanel = false;
@@ -96,6 +98,7 @@ ProcessRunner::~ProcessRunner()
 bool ProcessRunner::useFixtures(const QString &bookPath)
 {
     s_book.clear();
+    s_phase.clear();
     s_fixtures = !bookPath.isEmpty();
     if (!s_fixtures)
         return true;
@@ -117,6 +120,7 @@ bool ProcessRunner::useFixtures(const QString &bookPath)
         if (!file.isEmpty())
             rule.out = readFile(QDir(base).filePath(file));
         rule.err = object.value(QLatin1String("stderr")).toString().toUtf8();
+        rule.phase = object.value(QLatin1String("phase")).toString();
         s_book.append(rule);
     }
     return true;
@@ -125,6 +129,14 @@ bool ProcessRunner::useFixtures(const QString &bookPath)
 bool ProcessRunner::fixtures()
 {
     return s_fixtures;
+}
+
+bool ProcessRunner::setFixturePhase(const QString &phase)
+{
+    if (!s_fixtures)
+        return false;
+    s_phase = phase;
+    return true;
 }
 
 #ifdef HW_TEST_SEAMS
@@ -298,6 +310,8 @@ void ProcessRunner::start(const QString &source)
     }
     if (s_fixtures) {
         for (const Rule &rule : std::as_const(s_book)) {
+            if (!rule.phase.isEmpty() && rule.phase != s_phase)
+                continue;
             if (rule.pattern.match(source).hasMatch()) {
                 replyLater(source, reply(rule.exitCode, 0, rule.out, rule.err));
                 return;

@@ -88,9 +88,14 @@ public:
     Q_INVOKABLE void disconnectSource(const QString &source);
 
     // C++ only. A fixture book (JSON list of {match, exitCode, stdout |
-    // stdoutFile, stderr}; stdoutFile next to the book); "" = real runs.
+    // stdoutFile, stderr, phase}; stdoutFile next to the book); "" = real runs.
     static bool useFixtures(const QString &bookPath);
     static bool fixtures();
+    // C++ only, fixture books only (028 M-1 app row): a rule with a "phase"
+    // matches only while that phase is set ("" = none, the start; every
+    // useFixtures() goes back to it); rules without one always do. False,
+    // nothing changed, when no book is in use.
+    static bool setFixturePhase(const QString &phase);
 #ifdef HW_TEST_SEAMS
     // Test seam, only in test builds (task 026 audit-1 M1): the python3 the
     // helper runs with (absolute; tests point it at a fake).

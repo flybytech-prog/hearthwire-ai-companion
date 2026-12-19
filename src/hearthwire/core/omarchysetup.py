@@ -818,19 +818,26 @@ def _menu_binds(environ: Optional[Mapping[str, str]] = None) -> list[object]:
         return []
     found: list[object] = []
     for line in text.splitlines():
-        parts = re.split(r"\t+| {2,}", line.strip(), maxsplit=1)
-        names = [name.strip() for name in parts[0].split("+")]
+        # Omarchy 4.6.1 prints "SUPER SHIFT + Y   \u2192 YouTube" (checked in a VM): space separated modifiers, then the
+        # text after an arrow (U+2192; "->" and "=>" too). Older/other lines: key part, a tab or 2+ spaces, text.
+        arrow = _MENU_ARROW.match(line.strip())
+        if arrow:
+            parts = [arrow.group(1), arrow.group(2)]
+        else:
+            parts = re.split(r"\t+| {2,}", line.strip(), maxsplit=1)
+        names = [word for chunk in parts[0].split("+") for word in (chunk.split() or [""])]
         if len(names) < 1 or not all(_MENU_WORD.fullmatch(name) for name in names):
             continue
         modifiers, key = [name.upper() for name in names[:-1]], names[-1]
         if not set(modifiers) <= set(MODMASK) or len(set(modifiers)) != len(modifiers):
             continue
         found.append({"modmask": sum(MODMASK[name] for name in modifiers), "key": key,
-                      "description": parts[1] if len(parts) > 1 else ""})
+                      "description": parts[1].strip() if len(parts) > 1 else ""})
     return found
 
 
 _MENU_WORD = re.compile(r"[A-Za-z0-9_]{1,32}")
+_MENU_ARROW = re.compile(r"([\w+]+(?: [\w+]+)*)\s*(?:->|\u2192|=>)\s*(.*)")
 
 
 def _run(tool: str, argv: list[str], limit: int, timeout: float, environment: Mapping[str, str],

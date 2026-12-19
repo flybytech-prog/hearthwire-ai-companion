@@ -17,6 +17,12 @@ import Hearthwire.App
 // - Cancel, closing the window or picking another page with unsaved
 //   changes asks: Apply, Discard or Cancel.
 // Plasma 6.8 has no Defaults button for applets; neither has this.
+// Ledger 81 (028 review H1): the store may read its file again while a page
+// is open (it was unreadable at the start, then the user fixed it); its
+// recovered() makes the page stale: it showed defaults. A page with no
+// unsaved change opens again from the stored values at once; one with
+// changes writes only the keys the user changed on it (Apply or OK), then
+// opens again. Its writes are the user's (setUserWrites, ConfigStore.h).
 // After config.qml's categories come the app's own Omarchy page
 // (OmarchyPage.qml, task 015) and About (AboutPage.qml, task 012 R4 P2c),
 // always last: neither has cfg_ settings (the Omarchy page acts at once), so
@@ -66,6 +72,12 @@ ApplicationWindow {
     readonly property string notSavedText: notSaved.visible ? App.settingsProblem : ""
     // The category a prompt was opened for; null = the dialog is closing.
     property QtObject pendingItem: null
+    // The category shown, the values its page opened with, and whether the
+    // store has read its file again since (ledger 81).
+    property QtObject currentCategory: null
+    property var pageBase: ({})
+    property bool pageStale: false
+    property bool applying: false
 
     // i18n() is the app's context property (LocalizedContext).
     // qmllint disable unqualified
@@ -144,12 +156,48 @@ ApplicationWindow {
         // The page's own handling first, so it can still set cfg_ values.
         if (page.saveConfig)
             page.saveConfig()
-        config.keys().forEach(function (key) {
-            var cfgKey = "cfg_" + key
-            if (cfgKey in page)
+        var stale = dialog.pageStale
+        if (config.setUserWrites)
+            config.setUserWrites(true)
+        try {
+            config.keys().forEach(function (key) {
+                var cfgKey = "cfg_" + key
+                if (!(cfgKey in page))
+                    return
+                // A stale page: only what the user changed on it.
+                if (stale && dialog.sameValue(page[cfgKey], dialog.pageBase[key]))
+                    return
                 config[key] = page[cfgKey]
-        })
+            })
+        } finally {
+            if (config.setUserWrites)
+                config.setUserWrites(false)
+        }
         Plasmoid.configuration.writeConfig()
+    }
+
+    function sameValue(a, b) {
+        return a == b || String(a) == String(b)
+    }
+
+    // ConfigStore.recovered(): see the header.
+    function storeRecovered() {
+        if (!dialog.visible || !stack.currentItem || !dialog.currentCategory
+                || dialog.aboutShown || dialog.omarchyShown)
+            return
+        if (dialog.applying || applyButton.enabled) {
+            dialog.pageStale = true
+            return
+        }
+        dialog.open(dialog.currentCategory)
+    }
+
+    Connections {
+        target: Plasmoid.configuration
+        ignoreUnknownSignals: true
+        function onRecovered() {
+            dialog.storeRecovered()
+        }
     }
 
     function isConfigurationChanged() {
@@ -177,14 +225,19 @@ ApplicationWindow {
 
     function open(item) {
         dialog.currentSource = item.source
+        dialog.currentCategory = item
+        dialog.pageStale = false
         var props = { "title": item.name }
         // About and Omarchy: the app's own pages, no cfg_ properties.
         var page = item === dialog.omarchyCategory ? omarchyComponent : aboutComponent
         if (item !== dialog.aboutCategory && item !== dialog.omarchyCategory) {
             var config = Plasmoid.configuration
+            let base = {}
             config.keys().forEach(function (key) {
                 props["cfg_" + key] = config[key]
+                base[key] = config[key]
             })
+            dialog.pageBase = base
             page = Qt.resolvedUrl(dialog.packageBase + item.source)
         }
         if (stack.depth === 0)
@@ -216,9 +269,17 @@ ApplicationWindow {
     }
 
     function apply() {
-        dialog.saveConfig()
+        dialog.applying = true
+        try {
+            dialog.saveConfig()
+        } finally {
+            dialog.applying = false
+        }
         dialog.wasConfigurationChangedSignalSent = false
         applyButton.enabled = false
+        // Stale (ledger 81): the user's changes are saved; show the stored values.
+        if (dialog.pageStale && dialog.visible && dialog.currentCategory)
+            dialog.open(dialog.currentCategory)
     }
 
     function accept() {
@@ -278,6 +339,8 @@ ApplicationWindow {
             return
         stack.clear(StackView.Immediate)
         dialog.currentSource = ""
+        dialog.currentCategory = null
+        dialog.pageStale = false
     }
 
     Connections {

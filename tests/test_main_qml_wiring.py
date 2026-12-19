@@ -15,11 +15,11 @@ import pytest
 
 HARNESS = Path(__file__).resolve().parent / "mainqml"
 PATH = "/usr/lib/qt6:/usr/lib/qt6/bin:/usr/bin:/bin"
-# The 279 test functions of tst_main_wiring.qml, twenty-two of them run once for
-# each of their data rows (3, 24, 24, 6, 6, 4, 4, 3, 2, 8, 3, 5, 3, 2, 3, 13, 3, 4,
-# 2, 3, 2 and 2), plus QtTest's initTestCase and cleanupTestCase, which count as
-# passed even when no test ran.
-MIN_PASSED = 388
+# The exact number of passed rows qmltestrunner reports for tst_main_wiring.qml
+# (test functions, data rows, QtTest's initTestCase and cleanupTestCase): 397
+# after 028 round 3 (393 before this task's 4 new functions; the old figure 388
+# had 5 rows of slack). Raise it by one with every new test row.
+MIN_PASSED = 397
 
 
 def _run(command, env, cwd):
@@ -62,6 +62,13 @@ def test_real_main_qml_wiring(tmp_path):
     assert completed.returncode == 0, output
     totals = re.search(r"Totals: (\d+) passed, 0 failed", output)
     assert totals is not None and int(totals.group(1)) >= MIN_PASSED, output
+    # No binding loops (the ComboBoxes' implicitWidth ones were ledger 80). Two
+    # tests keep several main.qml objects alive over one shared stub
+    # configuration; they restore each other's chatProfileGeneration, which Plasma
+    # (one main.qml per widget) never does, so that one property is not counted.
+    loops = sorted({line.split("QML ", 1)[-1] for line in output.splitlines()
+                    if "Binding loop detected" in line and 'property "chatConfiguredGeneration"' not in line})
+    assert not loops, f"binding loops: {loops}"
 
 
 PROFILE_FOLDERS = HARNESS / "profilefolders" / "tst_profile_folders.qml"

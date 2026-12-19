@@ -1094,6 +1094,46 @@ TestCase {
         return part
     }
 
+    // From the helper's raw reply to the text under the Wallet row.
+    function test_missingWalletReplyReachesTheShownText() {
+        var page = generalPage()
+        // The page's own first status check ends before add-key can start.
+        var first = runningOn(page, "--vault status")
+        verify(first, "the first status check is running")
+        first.source.newData(first.command, {"exit code": 0, "stdout": "{\"ok\":true,\"state\":\"absent\"}"})
+        wait(0)
+        page.runVault("add-key", "wallet")
+        var running = runningOn(page, "--vault add-key")
+        verify(running, "add-key is running")
+        running.source.newData(running.command, {"exit code": 0, "stdout": "{\"ok\":false,\"error\":\"wallet-missing\"}"})
+        wait(0)
+        compare(page.vaultMessage, "wallet-missing")
+        compare(page.vaultText(page.vaultMessage),
+                "KDE Wallet has no wallet yet. Create one in KWalletManager or System Settings, then try again.")
+        compare(page.cfg_chatVaultUnlock !== "wallet", true)
+    }
+
+    // 028 review L-B: the pending-clears list counts as stored only when the
+    // settings store can save (the app's settingsProblem is "").
+    function test_pendingClearsAreNotStoredWhileTheStoreRefusesSaves() {
+        var main = loadMain({})
+        compare(main.chatWritePendingClears(["claude"]), true, "no problem key (the widget)")
+        Plasmoid.setSettingsProblem("")
+        compare(main.chatWritePendingClears(["claude", "chatgpt"]), true, "the app, saving works")
+        Plasmoid.setSettingsProblem("The settings folder is open to other users.")
+        compare(main.chatWritePendingClears(["claude"]), false, "the app, saving refused")
+        Plasmoid.setSettingsProblem("")
+        compare(main.chatWritePendingClears([]), true)
+    }
+
+    function test_missingWalletSaysSoAndNamesTheFix() {
+        var page = generalPage()
+        compare(page.vaultText("wallet-missing"),
+                "KDE Wallet has no wallet yet. Create one in KWalletManager or System Settings, then try again.")
+        // An unknown code still gets the generic text.
+        compare(page.vaultText("no-such-code"), "That didn't work. Nothing was changed.")
+    }
+
     function test_settingsHistoryBoxIsOffAndRunsNothing() {
         var page = generalPage()
         compare(page.cfg_usageHistoryEnabled, false)
@@ -3524,6 +3564,30 @@ TestCase {
 
     // A failed delete keeps the site closed (never re-prepared with its old
     // sign-in) and says so; the next unlock tries again.
+    // 028 round 3 (audit M-1): while the app's store refuses saves the owed
+    // delete is only in memory, but Clear <site> data goes on exactly as when
+    // saving works: the clean-ups run and the delete is queued; the writer
+    // only reports "not stored".
+    function test_clearSiteWithRefusedSavesStillCleansUpAndQueuesTheDelete() {
+        var main = unlockedMain()
+        var generation = main.chatGeneration
+        verify(main.chatFreshSites.indexOf("claude") >= 0, "claude is prepared")
+        main.chatRemoveTried = ["claude"]
+        main.chatRemoveRewanted = ["claude"]
+        Plasmoid.setSettingsProblem("Settings can't be saved: the folder is open to other users.")
+        main.chatClearSite("claude")
+        Plasmoid.setSettingsProblem("")
+        compare(main.chatPendingClears, ["claude"], "owed in memory")
+        compare(main.chatFreshSites.indexOf("claude"), -1)
+        compare(main.chatRemoveTried.indexOf("claude"), -1)
+        compare(main.chatRemoveRewanted.indexOf("claude"), -1)
+        compare(main.chatPendingNotStored, true, "reported, not acted on")
+        main.chatSiteReleased("claude")
+        main.chatSiteWanted("claude")
+        expectStorage(main, webData("remove-site", " --generation " + generation + " --site claude"),
+                      testCase.okReply)
+    }
+
     function test_clearSiteFailureKeepsTheSiteClosed() {
         var main = unlockedMain()
         var generation = main.chatGeneration

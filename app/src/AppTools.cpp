@@ -306,6 +306,27 @@ bool AppTools::setSettingsFolderMode(int mode) const
     return ::chmod(folder.constData(), mode_t(mode)) == 0;
 }
 
+bool AppTools::reopenSettings(const QStringList &keys) const
+{
+    ConfigStore *config = store();
+    if (!fixtures() || !config || file.isEmpty())
+        return false;
+    for (const QString &key : keys) {
+        if (!config->contains(key) || key.endsWith(QLatin1String("Default")))
+            return false;
+        config->insert(key, config->defaultValue(key));
+    }
+    config->open(file);
+    // Refused while unreadable; re-emits every key, so the widget sees them.
+    config->writeConfig();
+    return true;
+}
+
+bool AppTools::setFixturePhase(const QString &phase) const
+{
+    return fixtures() && ProcessRunner::setFixturePhase(phase);
+}
+
 QVariant AppTools::storedValue(const QString &key) const
 {
     if (!fixtures())

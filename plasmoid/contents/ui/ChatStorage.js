@@ -86,7 +86,7 @@ var HELPER_ERRORS = [
     "absent", "cancelled", "wrong-passphrase", "empty-passphrase", "init-failed",
     "mount-failed", "not-verified", "stale-mount", "busy", "not-locked", "no-runtime-dir",
     "damaged", "not-set-up", "wallet-disabled", "wallet-closed", "wallet-failed",
-    "wallet-mismatch", "wallet-write-failed", "legacy-data", "bad-frontend"
+    "wallet-mismatch", "wallet-write-failed", "wallet-missing", "legacy-data", "bad-frontend"
 ]
 
 // Only the exact word "wallet" means KDE Wallet; anything else (including
@@ -448,6 +448,28 @@ function installCommand(missing, distro) {
     if (packages.length === 0)
         packages.push(table["gocryptfs"])
     return family === "other" ? packages.join(" ") : INSTALL_COMMANDS[family] + " " + packages.join(" ")
+}
+
+// Why the settings store can't save, as the app's store reports it
+// (Plasmoid.configuration.settingsProblem, one sentence); "" when saving
+// works, and in the Plasma widget, whose configuration has no such key.
+function settingsProblem(config) {
+    var problem = config ? config.settingsProblem : ""
+    return typeof problem === "string" ? problem : ""
+}
+
+// Whether the install card's title may name gocryptfs: it is missing, or the
+// list is empty or unusable (installCommand then falls back to gocryptfs).
+function installNeedsGocryptfs(missing) {
+    if (!Array.isArray(missing) || missing.length === 0)
+        return true
+    return missing.indexOf("gocryptfs") >= 0 || missing.indexOf("gocryptfs-v2") >= 0
+}
+
+// Whether the one-time "own sign-in per site" notice may be owed: only a
+// widget set up before; the app never had the old shared profile.
+function migrationSetupDone(setupComplete, isApp) {
+    return setupComplete === true && isApp !== true
 }
 
 // Helper error → message code the Chat tab shows ("" = nothing to say).

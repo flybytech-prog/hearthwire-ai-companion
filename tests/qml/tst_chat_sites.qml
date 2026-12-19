@@ -2035,6 +2035,8 @@ TestCase {
             "http://A.example:80", "https://b.example:443", "a.example", 5, null, "http://c.example",
             "http://d.example:81"])
         compare(clean, ["http://a.example:80", "http://d.example:81"])
+        // An empty entry is not an origin, though httpWarnOrigin("") is "" too.
+        compare(ChatSites.cleanWarnedSites(["", "http://a.example:80", ""]), ["http://a.example:80"])
         compare(ChatSites.cleanWarnedSites("http://a.example:80"), [])
         compare(ChatSites.cleanWarnedSites(null), [])
         compare(ChatSites.cleanWarnedSites(undefined), [])

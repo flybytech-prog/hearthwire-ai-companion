@@ -23,6 +23,7 @@
 #include "AppTools.h"
 #include "ConfigStore.h"
 #include "PlasmoidHost.h"
+#include "ProcessRunner.h"
 #include "SingleInstance.h"
 
 using Claim = SingleInstance::Claim;
@@ -366,6 +367,49 @@ private Q_SLOTS:
         QVERIFY(!tools.setSettingsFolderMode(0755));
         QCOMPARE(QFile::permissions(dir.path()), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner
                                                      | QFileDevice::ReadUser | QFileDevice::WriteUser | QFileDevice::ExeUser);
+    }
+
+    // 028 audit-lows-2 Info-2: the fixture checks' reopenSettings is refused
+    // in a release build even with a store: false, no key reset, the store
+    // not opened again, nothing saved.
+    void reopenSettingsIsFixtureOnly()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath(QStringLiteral("hearthwire-hyprland/settings.json"));
+        ConfigStore store;
+        QVERIFY(store.loadSchema(QStringLiteral(HW_MAIN_XML)));
+        QVERIFY(store.open(file));
+        store.insert(QStringLiteral("usageMode"), QStringLiteral("used"));
+        store.insert(QStringLiteral("refreshInterval"), 900);
+        QVERIFY(store.save());
+        QFile saved(file);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        const QByteArray before = saved.readAll();
+        saved.close();
+        store.insert(QStringLiteral("refreshInterval"), 60);
+        PlasmoidHost host;
+        host.setConfiguration(&store);
+        AppTools tools(&host, nullptr);
+        tools.file = file;
+        QSignalSpy reemitted(&store, &ConfigStore::reemitted);
+        QVERIFY(!tools.reopenSettings({QStringLiteral("usageMode")}));
+        QVERIFY(!tools.reopenSettings({}));
+        // Nor can it switch the fixture book's phase (028 M-1 app row), even
+        // with a book in use (only a fixture build's main() loads one).
+        QFile book(dir.filePath(QStringLiteral("book.json")));
+        QVERIFY(book.open(QIODevice::WriteOnly));
+        book.write("[]");
+        book.close();
+        QVERIFY(ProcessRunner::useFixtures(book.fileName()));
+        const bool phaseSet = tools.setFixturePhase(QStringLiteral("vault"));
+        QVERIFY(ProcessRunner::useFixtures(QString()));
+        QVERIFY(!phaseSet);
+        QCOMPARE(store.value("usageMode"), QVariant(QStringLiteral("used")));
+        // Not read again from the file (900) either.
+        QCOMPARE(store.value("refreshInterval"), QVariant(60));
+        QCOMPARE(reemitted.count(), 0);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QCOMPARE(saved.readAll(), before);
     }
 
     // --background starts hidden only as the one copy others can reach.

@@ -1254,7 +1254,7 @@ def add_key(environ: Optional[Mapping[str, str]] = None) -> dict[str, object]:
         state = settle(ctx, app)
         if state in ("absent", "damaged"):
             raise HelperError(state)
-        wallet = walletkey.preflight(ctx.wallet_tools)
+        wallet = walletkey.preflight(ctx.wallet_tools, ctx.data_base)
         with _keys_dir(ctx, create=True) as keys:
             if keys is None:
                 raise HelperError("os-error")
