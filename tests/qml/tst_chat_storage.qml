@@ -221,6 +221,27 @@ TestCase {
         compare(ChatStorage.migrationSetupDone(undefined, false), false)
     }
 
+    // wallet-missing (add-key, KDE Wallet has no wallet file yet) is a known
+    // helper code: it must reach the settings page, not become "failed".
+    function test_parseReplyKeepsWalletMissing() {
+        compare(ChatStorage.parseReply("{\"ok\":false,\"error\":\"wallet-missing\"}"),
+                {ok: false, error: "wallet-missing"})
+        compare(ChatStorage.replyFor(0, "{\"ok\":false,\"error\":\"wallet-missing\"}"),
+                {ok: false, error: "wallet-missing"})
+        compare(ChatStorage.parseReply("{\"ok\":false,\"error\":\"wallet-nope\"}"),
+                {ok: false, error: "failed"})
+    }
+
+    // The store's problem text, "" for the widget (no such key) and any odd value.
+    function test_settingsProblem() {
+        compare(ChatStorage.settingsProblem({settingsProblem: "Folder open"}), "Folder open")
+        compare(ChatStorage.settingsProblem({settingsProblem: ""}), "")
+        compare(ChatStorage.settingsProblem({}), "")
+        compare(ChatStorage.settingsProblem({settingsProblem: 5}), "")
+        compare(ChatStorage.settingsProblem(null), "")
+        compare(ChatStorage.settingsProblem(undefined), "")
+    }
+
     function test_installCommand() {
         compare(ChatStorage.installCommand(["gocryptfs"], "arch"), "sudo pacman -S --needed gocryptfs")
         compare(ChatStorage.installCommand(["gocryptfs-v2"], "arch"), "sudo pacman -S --needed gocryptfs")

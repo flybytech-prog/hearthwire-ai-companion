@@ -1082,6 +1082,99 @@ TestCase {
         compare(b.url.toString(), "about:blank")
     }
 
+    // Local (port 9) in pane a and the added loopback site (port 7) in pane b,
+    // both with their pages loaded; the two first checks are answered.
+    function makeSplitLoaded() {
+        var web = makeLoop("local")
+        waitForPortCheck(1, 9)
+        answer(web, "self")
+        web.splitMinWidth = 300
+        web.siteIdB = testCase.loopSite.id
+        web.splitActive = true
+        waitForPortCheck(2, 7)
+        answer(web, "self")
+        verify(web.currentView !== null && web.currentViewB !== null)
+        tryVerify(function () { return web.currentViewB.url.toString() === testCase.loopSite.url }, 3000)
+        // Let both first loads settle (nothing listens; the error pages come).
+        wait(500)
+        compare(testCase.commands.length, 2)
+        return web
+    }
+
+    // 028 review M1: a good recheck of one port never clears the message of
+    // another port's failure.
+    function test_goodRecheckKeepsAnEarlierFailureMessage() {
+        var web = makeSplitLoaded()
+        var a = web.currentView
+        a.url = testCase.home + "x"
+        waitForPortCheck(3, 9)
+        answer(web, "other")
+        compare(web.localOwnerProblem, "other")
+        tryVerify(function () { return a.url.toString() === "about:blank" }, 5000)
+        web.recheckLocalOwners()
+        waitForPortCheck(4, 7)
+        answer(web, "self")
+        wait(200)
+        compare(web.localOwnerProblem, "other", "port 9 still failed")
+        compare(a.url.toString(), "about:blank")
+        compare(testCase.commands.length, 4)
+    }
+
+    // 028 audit L-1b: a failure on one port keeps the queued rechecks of the
+    // other ports (blank pages are skipped by themselves).
+    function test_failedRecheckKeepsQueuedRechecksOfOtherPorts() {
+        var web = makeSplitLoaded()
+        web.recheckLocalOwners()
+        waitForPortCheck(3, 9)
+        answer(web, "other")
+        compare(web.localOwnerProblem, "other")
+        waitForPortCheck(4, 7)
+        answer(web, "self")
+        wait(200)
+        compare(web.localOwnerProblem, "other")
+        compare(web.currentView.url.toString(), "about:blank")
+        compare(web.currentViewB.url.toString(), testCase.loopSite.url)
+        compare(testCase.commands.length, 4)
+    }
+
+    // 028 audit L-1a: a navigation check that replaces a running recheck
+    // puts that recheck back first; it is not lost.
+    function test_replacedRecheckIsQueuedAgain() {
+        var web = makeSplitLoaded()
+        web.recheckLocalOwners()
+        waitForPortCheck(3, 9)
+        web.currentViewB.url = testCase.loopSite.url + "c/1"
+        waitForPortCheck(4, 7)
+        answer(web, "self")
+        waitForPortCheck(5, 9)
+        answer(web, "self")
+        waitForPortCheck(6, 7)
+        answer(web, "self")
+        wait(100)
+        compare(web.localOwnerProblem, "")
+    }
+
+    // 028 audit Info-1: a pane that was skipped while a recheck held the one
+    // check slot is created when that recheck ends.
+    function test_paneSkippedDuringARecheckIsCreatedAfterIt() {
+        var web = makeLoop("local")
+        waitForPortCheck(1, 9)
+        answer(web, "self")
+        verify(web.currentView !== null)
+        web.recheckLocalOwners()
+        waitForPortCheck(2, 9)
+        web.splitMinWidth = 300
+        web.siteIdB = testCase.loopSite.id
+        web.splitActive = true
+        wait(100)
+        compare(testCase.commands.length, 2, "pane b waits for the running check")
+        compare(web.currentViewB, null)
+        answer(web, "self")
+        waitForPortCheck(3, 7)
+        answer(web, "self")
+        verify(web.currentViewB !== null)
+    }
+
     // A pass for an added loopback site's form post expires as Local's does.
     function test_loopbackAddedSitePassExpires() {
         testCase.tried = []

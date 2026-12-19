@@ -1005,7 +1005,10 @@ PlasmoidItem {
         // Plasma saves the configuration a moment later; this saves now.
         if (typeof Plasmoid.configuration.writeConfig === "function")
             Plasmoid.configuration.writeConfig()
+        // Not stored while the app's settings store refuses saves: the
+        // in-memory value would be gone after a restart.
         return Plasmoid.configuration.chatPendingSiteClears === text
+            && ChatStorage.settingsProblem(Plasmoid.configuration) === ""
     }
 
     // A site the Chat tab waits for has no fresh prepare while the

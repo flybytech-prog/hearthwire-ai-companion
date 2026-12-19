@@ -341,6 +341,9 @@ Item {
             chatWeb.ownerRetries = [replaced.view].concat(chatWeb.ownerRetries)
         // A late answer of an earlier check must not count for this one.
         localOwner.cancel()
+        // A recheck this check replaces waits for its turn again, first.
+        if (replaced && replaced.recheck === true && replaced.view)
+            chatWeb.ownerRechecks = [replaced.view].concat(chatWeb.ownerRechecks)
         chatWeb.ownerPending = { view: view, url: url, port: port, form: form, create: create,
                                  pane: pane === "b" ? "b" : "a", site: site, address: address }
         chatWeb.localOwnerPort = port
@@ -397,21 +400,23 @@ Item {
             // page loaded earlier can't keep talking to the new listener.
             chatWeb.localOwnerProblem = problem
             chatWeb.ownerRetries = []
-            chatWeb.ownerRechecks = []
             chatWeb.blankLocalViews(port)
+            // Rechecks queued for other ports go on; a blank page is skipped.
+            Qt.callLater(chatWeb.nextOwnerRecheck)
             return
         }
-        chatWeb.localOwnerProblem = ""
         // The next view Retry waits to check, once this one is done.
         Qt.callLater(chatWeb.nextOwnerRetry)
         Qt.callLater(chatWeb.nextOwnerRecheck)
-        // A recheck only confirms the page on screen; it is never reloaded.
-        if (pending.recheck === true)
-            return
         // A pane's owner-checked view still to create (its check waited for
         // this one).
         if (!pending.create && chatWeb.localViewMissing())
             Qt.callLater(chatWeb.syncViews)
+        // A recheck only confirms the page on screen: it never clears an
+        // earlier message (another port's) and never reloads.
+        if (pending.recheck === true)
+            return
+        chatWeb.localOwnerProblem = ""
         if (pending.create) {
             var site = pending.site
             if (chatWeb.siteIds.indexOf(site) < 0 || chatWeb.viewFor(site, pending.pane) !== null
