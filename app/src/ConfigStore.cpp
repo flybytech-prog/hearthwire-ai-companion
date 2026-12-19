@@ -375,14 +375,12 @@ bool ConfigStore::read(const QString &path)
 }
 
 // Ledger 81. The values read count as the user's (the app showed the
-// defaults only because it could not read them); what was written since
-// open() wins over them. A file that is now damaged is moved aside by the
+// defaults only because it could not read them); only the user's writes
+// since open() win over them (ConfigStore.h). A file that is now damaged is moved aside by the
 // save, as at open.
 bool ConfigStore::reread()
 {
-    QVariantHash written;
-    for (const QString &key : std::as_const(m_written))
-        written.insert(key, value(key));
+    const QHash<QString, QVariant> written = m_written;
     QVariantHash app;
     for (const QString &name : std::as_const(m_appWritten))
         app.insert(name, m_app.value(name, false));
@@ -585,7 +583,8 @@ QVariant ConfigStore::updateValue(const QString &key, const QVariant &input)
     }
     if (!ok)
         return value(key);
-    m_written.insert(key);
+    if (m_userWrites)
+        m_written.insert(key, typed);
     scheduleSave();
     return typed;
 }
@@ -644,6 +643,7 @@ bool ConfigStore::save()
         if (!reread())
             return false;
         Q_EMIT appFlagsChanged();
+        Q_EMIT recovered();
         scheduleSave();
     }
     const QFileInfo target(m_file);

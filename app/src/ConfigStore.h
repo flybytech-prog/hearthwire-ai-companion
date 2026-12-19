@@ -53,9 +53,14 @@
 // Ledger 81: a store that was unreadable at open() checks again on every
 // save attempt (an Apply, an app setter). While the folder or file is still
 // unreadable nothing is written and the problem stays (no signal). Once it
-// reads (the user fixed it), its values come back, the keys and app values
-// written since open() are put on top, the save goes ahead and the problem
-// clears, without a restart.
+// reads (the user fixed it), its values come back, the user's writes since
+// open() are put on top, recovered() is emitted, the save goes ahead and the
+// problem clears, without a restart. The user's writes (028 review L1) are
+// the app setters' and the main.xml keys written while setUserWrites(true)
+// (the Settings dialog's Apply/OK), with the value written then. Every other
+// write (the widget's own: a migration, a list or map built from the
+// defaults it was shown) loses to the file it could not read, as it did
+// when only a restart read the file again.
 #pragma once
 
 #include <QHash>
@@ -122,6 +127,8 @@ public:
     Q_INVOKABLE QStringList keys() const;
     Q_INVOKABLE void writeConfig();
     Q_INVOKABLE QVariant defaultValue(const QString &key) const { return m_defaults.value(key); }
+    // Ledger 81: the main.xml writes from now on are the user's (see above).
+    Q_INVOKABLE void setUserWrites(bool on) { m_userWrites = on; }
 
     // Saves now; false when not saved (unreadable file, unsafe folder, too
     // large, or an OS error).
@@ -134,6 +141,10 @@ Q_SIGNALS:
     // An "app" value changed (setAppFlag, setAgentsPanelProvider, setKeybind).
     void appFlagsChanged();
     void problemChanged();
+    // Ledger 81 (028 review H1): a save read the file again after it had
+    // been unreadable; the values are the file's (plus the user's writes).
+    // A settings page opened before shows stale values: reload it.
+    void recovered();
 
 protected:
     QVariant updateValue(const QString &key, const QVariant &input) override;
@@ -166,8 +177,9 @@ private:
     bool m_writable = false;
     bool m_moveDamaged = false;
     bool m_pending = false;
-    // What was written since open(), for reread().
-    QSet<QString> m_written;
+    // The user's writes since open(), for reread(): main.xml key -> value.
+    QHash<QString, QVariant> m_written;
+    bool m_userWrites = false;
     QSet<QString> m_appWritten;
     QSet<QString> m_providersWritten;
     bool m_keybindWritten = false;
