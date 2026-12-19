@@ -1094,6 +1094,38 @@ TestCase {
         return part
     }
 
+    // From the helper's raw reply to the text under the Wallet row.
+    function test_missingWalletReplyReachesTheShownText() {
+        var page = generalPage()
+        // The page's own first status check ends before add-key can start.
+        var first = runningOn(page, "--vault status")
+        verify(first, "the first status check is running")
+        first.source.newData(first.command, {"exit code": 0, "stdout": "{\"ok\":true,\"state\":\"absent\"}"})
+        wait(0)
+        page.runVault("add-key", "wallet")
+        var running = runningOn(page, "--vault add-key")
+        verify(running, "add-key is running")
+        running.source.newData(running.command, {"exit code": 0, "stdout": "{\"ok\":false,\"error\":\"wallet-missing\"}"})
+        wait(0)
+        compare(page.vaultMessage, "wallet-missing")
+        compare(page.vaultText(page.vaultMessage),
+                "KDE Wallet has no wallet yet. Create one in KWalletManager or System Settings, then try again.")
+        compare(page.cfg_chatVaultUnlock !== "wallet", true)
+    }
+
+    // 028 review L-B: the pending-clears list counts as stored only when the
+    // settings store can save (the app's settingsProblem is "").
+    function test_pendingClearsAreNotStoredWhileTheStoreRefusesSaves() {
+        var main = loadMain({})
+        compare(main.chatWritePendingClears(["claude"]), true, "no problem key (the widget)")
+        Plasmoid.setSettingsProblem("")
+        compare(main.chatWritePendingClears(["claude", "chatgpt"]), true, "the app, saving works")
+        Plasmoid.setSettingsProblem("The settings folder is open to other users.")
+        compare(main.chatWritePendingClears(["claude"]), false, "the app, saving refused")
+        Plasmoid.setSettingsProblem("")
+        compare(main.chatWritePendingClears([]), true)
+    }
+
     function test_missingWalletSaysSoAndNamesTheFix() {
         var page = generalPage()
         compare(page.vaultText("wallet-missing"),

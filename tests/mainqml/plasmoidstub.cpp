@@ -102,6 +102,13 @@ public:
         return true;
     }
 
+    // The app's store tells why it can't save in settingsProblem (a string,
+    // "" when saving works); Plasma's KConfigPropertyMap has no such key.
+    Q_INVOKABLE void setSettingsProblem(const QString &text)
+    {
+        m_configuration->insert(QStringLiteral("settingsProblem"), text);
+    }
+
     // The real applet's actions are never triggered in these tests; with
     // actionsAvailable a stand-in records the trigger instead.
     Q_INVOKABLE QObject *internalAction(const QString &name)
