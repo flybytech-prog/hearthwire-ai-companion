@@ -665,9 +665,10 @@ Your settings, sign-ins and Omarchy extras stay as they are.
 
 - **Fedora and Ubuntu** keep one `hearthwire` package; install the new file as
   usual.
-- **Going back to 1.1.0** on Arch: remove the new package first
+- **Going back to 1.1.0** on Arch: with the app, remove the new package first
   (`sudo pacman -R hearthwire-hyprland`), then install the 1.1.0 package.
-  Your data stays.
+  With only the widget, install the 1.1.0 `hearthwire` file directly with
+  `sudo pacman -U`; pacman downgrades it in place. Your data stays.
 
 ### Uninstall
 

@@ -2431,6 +2431,15 @@ OLD = {"helper": "/tmp/old/hearthwire-helper-1.2.2-1-any.pkg.tar.zst",
        "app": "/tmp/old/hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst"}
 # pacman's hidden --ask=4 (ALPM_QUESTION_CONFLICT_PKG) answers "Remove X? [y/N]" with y.
 ASK = "pacman -U --noconfirm --ask=4 "
+OLD_PACKAGES = {"helper": "hearthwire-helper", "widget": "hearthwire", "app": "hearthwire-hyprland"}
+# Review L1 / audit I2: pacman's exact question (format "%s-%s and %s-%s are in conflict. Remove
+# %s?", the new package first), as the README quotes it with the version filled in.
+CONFLICT_LINES = {
+    ("helper", "widget"): ":: hearthwire-$VERSION-1 and hearthwire-helper-1.2.2-1 are in conflict. "
+                          "Remove hearthwire-helper? [y/N]",
+    ("widget", "app"): ":: hearthwire-hyprland-$VERSION-1 and hearthwire-1.2.2-1 are in conflict. "
+                       "Remove hearthwire? [y/N]",
+}
 
 
 def _migration_scenario(steps, old, new, question):
@@ -2443,15 +2452,24 @@ def _migration_scenario(steps, old, new, question):
     lines = [line.strip() for line in step.splitlines()]
     plain = f'pacman -U --noconfirm "{new}"'
     if question:
-        # Refused without the answer (the question is there, its default No changes nothing), then
-        # installed with --ask=4, in that order.
-        refused = f"if {plain}; then"
+        # Refused without the answer (pacman asked exactly this question and its default No changed
+        # nothing), then installed with --ask=4, in that order.
+        refused = f'if refused=$({plain} 2>&1); then'
         if refused not in lines or f'{ASK}"{new}"' not in lines:
             return f"does not pin the --ask=4 answer for {'+'.join(old)} -> {new}"
-        if lines.index(refused) > lines.index(f'{ASK}"{new}"'):
+        start, end = lines.index(refused), lines.index(f'{ASK}"{new}"')
+        if start > end:
             return f"answers before it proves the question for {'+'.join(old)}"
         if not re.search(r"(?m)^\s*exit 1$", step.split(refused, 1)[1].split("fi\n", 1)[0]):
             return f"lets an unasked install of {new} pass"
+        between = lines[start:end]
+        match = f'*"{CONFLICT_LINES[old]}"*) ;;'
+        if match not in between or not re.fullmatch(r"\*\) .*exit 1 ;;", between[between.index(match) + 1]):
+            return f"does not check pacman's exact question for {'+'.join(old)} -> {new}"
+        for name in old:
+            kept = f'[ "$(pacman -Q {OLD_PACKAGES[name]})" = "{OLD_PACKAGES[name]} 1.2.2-1" ] || exit 1'
+            if kept not in between:
+                return f"does not prove {OLD_PACKAGES[name]} 1.2.2-1 stays after the refusal"
     elif plain not in lines or "--ask" in step:
         return f"does not move {'+'.join(old)} without a question"
     return None
@@ -2515,8 +2533,19 @@ MIGRATION_MUTATIONS = [
     ("sha256sum --check --strict - <<", "cat <<", "migration-test does not check the published files"),
     (f"{ASK}\"/tmp/package/$PACKAGE_FILE\"", "pacman -U --noconfirm \"/tmp/package/$PACKAGE_FILE\"",
      "migration-test does not pin the --ask=4 answer for helper+widget -> /tmp/package/$PACKAGE_FILE"),
-    ("if pacman -U --noconfirm \"/tmp/app/$APP_FILE\"; then", "if false; then",
+    ("if refused=$(pacman -U --noconfirm \"/tmp/app/$APP_FILE\" 2>&1); then", "if false; then",
      "migration-test does not pin the --ask=4 answer for widget+app -> /tmp/app/$APP_FILE"),
+    # Review L1 / audit I2: any failure is not enough, it must be pacman's exact question.
+    (CONFLICT_LINES[("helper", "widget")], "are in conflict",
+     "migration-test does not check pacman's exact question for helper+widget -> /tmp/package/$PACKAGE_FILE"),
+    ("Remove hearthwire? [y/N]", "Remove hearthwire?",
+     "migration-test does not check pacman's exact question for widget+app -> /tmp/app/$APP_FILE"),
+    ('*) echo "::error::pacman refused the new app for another reason"; exit 1 ;;', "*) ;;",
+     "migration-test does not check pacman's exact question for widget+app -> /tmp/app/$APP_FILE"),
+    ('[ "$(pacman -Q hearthwire-hyprland)" = "hearthwire-hyprland 1.2.2-1" ] || exit 1\n', "",
+     "migration-test does not prove hearthwire-hyprland 1.2.2-1 stays after the refusal"),
+    ('[ "$(pacman -Q hearthwire-helper)" = "hearthwire-helper 1.2.2-1" ] || exit 1\n', "",
+     "migration-test does not prove hearthwire-helper 1.2.2-1 stays after the refusal"),
     (f"pacman -U --noconfirm {OLD['widget']} {OLD['app']}\n", f"pacman -U --noconfirm {OLD['app']}\n",
      "migration-test installs widget+app 1.2.2 in one transaction 0 times"),
     (f"pacman -U --noconfirm \"/tmp/app/$APP_FILE\"\n", f"{ASK}\"/tmp/app/$APP_FILE\"\n",
@@ -2532,6 +2561,25 @@ def test_proof_a_migration_test_off_the_plan_is_caught(old, new, problem):
     mutated = jobs["migration-test"].replace(old, new)
     assert mutated != jobs["migration-test"]
     assert problem in migration_problems(dict(jobs, **{"migration-test": mutated}))
+
+
+def test_the_readme_goes_back_to_1_1_0_with_the_app_and_with_only_the_widget():
+    # Review L4: the app package must go first (1.1.0 had no app); a widget-only
+    # install downgrades in place with a plain pacman -U of the 1.1.0 file.
+    readme = README.read_text(encoding="utf-8")
+    back = readme[readme.index("**Going back to 1.1.0**"):readme.index("### Uninstall")]
+    assert "`sudo pacman -R hearthwire-hyprland`" in back
+    widget = back[back.index("With only the widget"):]
+    assert "1.1.0 `hearthwire` file directly with\n  `sudo pacman -U`" in widget
+    assert "--noconfirm" not in back and "--ask" not in back
+
+
+def test_the_readme_quotes_the_questions_the_migration_test_checks():
+    # Review L1: the README tells users to answer y to these exact lines.
+    readme = README.read_text(encoding="utf-8")
+    version = _pyproject_version()
+    for line in CONFLICT_LINES.values():
+        assert line.replace("$VERSION", version) in readme, line
 
 
 # The release assets (plan 017 section 2, plus the app package since plan 025, without the helper
