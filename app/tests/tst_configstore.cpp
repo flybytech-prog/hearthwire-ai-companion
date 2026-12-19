@@ -584,6 +584,68 @@ private Q_SLOTS:
         QCOMPARE(store.value("usageMode"), QVariant(QStringLiteral("used")));
     }
 
+    // 028 review L-A (privacy): chatPendingSiteClears and
+    // usageHistoryClearOwed record a deletion still owed. Neither side's
+    // debt is dropped at recovery, whoever wrote it: the widget's own writes
+    // while the file was unreadable are kept, and so are the file's, the
+    // site lists joined, the flag true if either holds it.
+    void aDeletionStillOwedSurvivesRecovery_data()
+    {
+        QTest::addColumn<QJsonObject>("stored");
+        QTest::addColumn<QString>("widget");
+        QTest::addColumn<QString>("sites");
+        QTest::addColumn<bool>("owed");
+        QTest::newRow("the widget's debt") << QJsonObject{{"chatPendingSiteClears", ""}, {"usageHistoryClearOwed", false}}
+                                           << "store.chatPendingSiteClears = \"grok\"; "
+                                                              "store.usageHistoryClearOwed = true; 0"
+                                           << "grok" << true;
+        QTest::newRow("the file's debt") << QJsonObject{{"chatPendingSiteClears", "claude,user-0123abcd"},
+                                                        {"usageHistoryClearOwed", true}}
+                                         << "store.chatPendingSiteClears = \"grok\"; store.chatPendingSiteClears = \"\"; "
+                                            "store.usageHistoryClearOwed = true; store.usageHistoryClearOwed = false; 0"
+                                         << "claude,user-0123abcd" << true;
+        QTest::newRow("both") << QJsonObject{{"chatPendingSiteClears", "claude,grok"}}
+                              << "store.chatPendingSiteClears = \"grok,devin\"; 0" << "claude,grok,devin" << false;
+        QTest::newRow("the dialog's write is the same") << QJsonObject{{"chatPendingSiteClears", "claude"}}
+                                                        << "store.setUserWrites(true); store.chatPendingSiteClears = \"grok\"; "
+                                                           "store.chatPendingSiteClears = \"\"; "
+                                                           "store.usageHistoryClearOwed = true; store.setUserWrites(false); 0"
+                                                        << "claude" << true;
+    }
+
+    void aDeletionStillOwedSurvivesRecovery()
+    {
+        QFETCH(QJsonObject, stored);
+        QFETCH(QString, widget);
+        QFETCH(QString, sites);
+        QFETCH(bool, owed);
+        writeFile(m_file, document(stored));
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0755), 0);
+        ConfigStore store;
+        load(store);
+        QVERIFY(!store.open(m_file));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("store", &store);
+        QQmlExpression writes(engine.rootContext(), nullptr, widget);
+        writes.evaluate();
+        QVERIFY(!writes.hasError());
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0700), 0);
+        QVERIFY(store.save());
+        const QJsonObject saved = QJsonDocument::fromJson(readAll(m_file)).object().value("settings").toObject();
+        QCOMPARE(saved.value("chatPendingSiteClears").toString(), sites);
+        QCOMPARE(saved.value("usageHistoryClearOwed").toBool(), owed);
+        QCOMPARE(store.value("chatPendingSiteClears"), QVariant(sites));
+        QCOMPARE(store.value("usageHistoryClearOwed"), QVariant(owed));
+        // A normal session afterwards: the widget's writes are plain values.
+        QQmlExpression paid(engine.rootContext(), nullptr,
+                            "store.chatPendingSiteClears = \"\"; store.usageHistoryClearOwed = false; 0");
+        paid.evaluate();
+        QVERIFY(store.save());
+        const QJsonObject after = QJsonDocument::fromJson(readAll(m_file)).object().value("settings").toObject();
+        QCOMPARE(after.value("chatPendingSiteClears").toString(), QString());
+        QCOMPARE(after.value("usageHistoryClearOwed").toBool(), false);
+    }
+
     // 028 review H1: recovered() comes once, from the save that read the
     // file again, with its values already back; never from a refused
     // re-check or a normal save. The Settings dialog reloads its page on it,
@@ -664,6 +726,37 @@ private Q_SLOTS:
         QCOMPARE(store.problem(), ConfigStore::Problem::None);
         QCOMPARE(changed.count(), 2);
         QCOMPARE(store.value("refreshInterval"), QVariant(98765));
+    }
+
+    // 028 review L-B: the widget reads Plasmoid.configuration.settingsProblem
+    // (ChatStorage.settingsProblem; main.qml's chatWritePendingClears says
+    // "not stored" while it is set). On the store: problemText(), followed by
+    // a binding, read-only, and never a settings key.
+    void qmlReadsTheProblemOnTheStore()
+    {
+        writeFile(m_file, document({{"refreshInterval", 98765}}));
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0755), 0);
+        ConfigStore store;
+        load(store);
+        QVERIFY(!store.open(m_file));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("store", &store);
+        QQmlComponent component(&engine);
+        component.setData("import QtQml\nQtObject { property string seen: store.settingsProblem }", QUrl());
+        std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        QVERIFY(!store.problemText().isEmpty());
+        QCOMPARE(object->property("seen").toString(), store.problemText());
+        QQmlExpression write(engine.rootContext(), nullptr, "store.settingsProblem = \"\"; 0");
+        write.evaluate();
+        QCOMPARE(object->property("seen").toString(), store.problemText());
+        QVERIFY(!store.keys().contains(QStringLiteral("settingsProblem")));
+        QVERIFY(!store.contains(QStringLiteral("settingsProblem")));
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0700), 0);
+        QVERIFY(store.save());
+        QCOMPARE(object->property("seen").toString(), QString());
+        const QJsonObject saved = QJsonDocument::fromJson(readAll(m_file)).object().value("settings").toObject();
+        QVERIFY(!saved.contains(QStringLiteral("settingsProblem")));
     }
 
     // 028 review L2: damaged when it can be read again: kept aside as at

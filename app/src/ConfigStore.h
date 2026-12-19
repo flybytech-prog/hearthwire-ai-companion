@@ -61,6 +61,18 @@
 // write (the widget's own: a migration, a list or map built from the
 // defaults it was shown) loses to the file it could not read, as it did
 // when only a restart read the file again.
+// 028 review L-A (privacy): chatPendingSiteClears and usageHistoryClearOwed
+// record a deletion still owed (a site profile, the usage history); dropping
+// either could open a cleared site profile again or keep history the user
+// asked to delete. Their writes are kept whoever made them (the widget
+// writes them itself, outside the dialog), and at recovery neither side's
+// debt is dropped: the file's sites then the session's, each once, and the
+// flag true if the file or the session holds it. At worst a delete already
+// done is tried once more.
+// Side effect of the user-write window: setUserWrites(true) to (false) is
+// synchronous, so a main.qml handler the dialog's writes trigger (an
+// on<Key>Changed that writes another key) runs inside it, and its writes
+// count as the user's too.
 #pragma once
 
 #include <QHash>
@@ -75,6 +87,10 @@ class ConfigStore : public QQmlPropertyMap
     Q_OBJECT
     // Full re-emit passes so far (tests and the fixture checks read it).
     Q_PROPERTY(int reemitCount READ reemitCount NOTIFY reemitted)
+    // 028 review L-B: problemText() for the widget, which reads it as
+    // Plasmoid.configuration.settingsProblem (ChatStorage.settingsProblem):
+    // a property, read-only, never a key or saved.
+    Q_PROPERTY(QString settingsProblem READ problemText NOTIFY problemChanged)
 
 public:
     enum class Status { Missing, Ok, Damaged, Unreadable };
