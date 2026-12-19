@@ -39,6 +39,7 @@
     "KDE Wallet",
     "KDE Wallet didn't answer or was cancelled. Try again.",
     "KDE Wallet has no key for the encrypted folder. Set it up again, or use your passphrase.",
+    "KDE Wallet has no wallet yet. Create one in KWalletManager or System Settings, then try again.",
     "KDE Wallet is set up. Apply to unlock with it.",
     "KDE Wallet is turned off. Turn it on in System Settings first.",
     "KDE Wallet is turned off. Use your passphrase instead.",

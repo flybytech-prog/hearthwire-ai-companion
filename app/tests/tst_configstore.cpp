@@ -469,7 +469,10 @@ private Q_SLOTS:
         QSignalSpy reemits(&store, &ConfigStore::reemitted);
         QQmlEngine engine;
         engine.rootContext()->setContextProperty("store", &store);
-        QQmlExpression first(engine.rootContext(), nullptr, "store.refreshInterval = 60; store.writeConfig(); 0");
+        // The Settings dialog marks its writes as the user's (setUserWrites).
+        QQmlExpression first(engine.rootContext(), nullptr,
+                             "store.setUserWrites(true); store.refreshInterval = 60; store.setUserWrites(false); "
+                             "store.writeConfig(); 0");
         first.evaluate();
         QVERIFY(!first.hasError());
         QTRY_COMPARE(reemits.count(), 1);
@@ -485,7 +488,9 @@ private Q_SLOTS:
         QCOMPARE(changed.count(), 0);
         QCOMPARE(readAll(m_file), before);
         QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0700), 0);
-        QQmlExpression second(engine.rootContext(), nullptr, "store.usageMode = \"used\"; store.writeConfig(); 0");
+        QQmlExpression second(engine.rootContext(), nullptr,
+                              "store.setUserWrites(true); store.usageMode = \"used\"; store.setUserWrites(false); "
+                              "store.writeConfig(); 0");
         second.evaluate();
         QVERIFY(!second.hasError());
         QCOMPARE(store.problem(), ConfigStore::Problem::None);
@@ -537,6 +542,169 @@ private Q_SLOTS:
         QCOMPARE(app.value("keybind").toString(), QStringLiteral("SUPER+SHIFT+H"));
         QCOMPARE(app.value("agentsPanelProviders").toObject().value("codex"), QJsonValue(true));
         QCOMPARE(modeOf(m_file), 0600);
+    }
+
+    // 028 review L1: a write the widget makes on its own while the file is
+    // unreadable (built from the defaults it was shown: a migration, the
+    // HTTP-warning list, the zoom map) never wins over the file it could not
+    // read; only the Settings dialog's writes (setUserWrites) and the app's
+    // own setters are the user's, and those go on top.
+    void onlyTheUsersWritesWinOverTheRecoveredFile()
+    {
+        QJsonObject settings{{"refreshInterval", 98765}, {"configSchemaVersion", 3}, {"chatSiteZoom", "{\"claude\":110}"},
+                             {"chatHttpWarnedSites", QJsonArray{"http://kept.example"}}};
+        writeFile(m_file, document(settings));
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0755), 0);
+        ConfigStore store;
+        load(store);
+        QVERIFY(!store.open(m_file));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("store", &store);
+        QQmlExpression widget(engine.rootContext(), nullptr,
+                              "store.refreshInterval = 300; store.configSchemaVersion = 3; "
+                              "store.chatSiteZoom = \"{\\\"grok\\\":90}\"; store.chatHttpWarnedSites = [\"http://new.example\"]; 0");
+        widget.evaluate();
+        QVERIFY(!widget.hasError());
+        QQmlExpression user(engine.rootContext(), nullptr,
+                            "store.setUserWrites(true); store.usageMode = \"used\"; store.setUserWrites(false); 0");
+        user.evaluate();
+        QVERIFY(!user.hasError());
+        // A widget write after the dialog's is not the user's either.
+        QQmlExpression later(engine.rootContext(), nullptr, "store.usageMode = \"remaining\"; 0");
+        later.evaluate();
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0700), 0);
+        QVERIFY(store.save());
+        QCOMPARE(store.problem(), ConfigStore::Problem::None);
+        const QJsonObject saved = QJsonDocument::fromJson(readAll(m_file)).object().value("settings").toObject();
+        QCOMPARE(saved.value("refreshInterval").toVariant(), QVariant(qlonglong(98765)));
+        QCOMPARE(saved.value("chatSiteZoom").toString(), QStringLiteral("{\"claude\":110}"));
+        QCOMPARE(saved.value("chatHttpWarnedSites").toArray(), QJsonArray{"http://kept.example"});
+        QCOMPARE(saved.value("usageMode").toString(), QStringLiteral("used"));
+        QCOMPARE(store.value("refreshInterval"), QVariant(98765));
+        QCOMPARE(store.value("usageMode"), QVariant(QStringLiteral("used")));
+    }
+
+    // 028 review H1: recovered() comes once, from the save that read the
+    // file again, with its values already back; never from a refused
+    // re-check or a normal save. The Settings dialog reloads its page on it,
+    // so Apply (the fix) then OK keeps what the file held.
+    void aRecoveringApplyThenOkKeepsTheStoredValues()
+    {
+        writeFile(m_file, document({{"refreshInterval", 98765}}));
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0755), 0);
+        ConfigStore store;
+        load(store);
+        QVERIFY(!store.open(m_file));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("store", &store);
+        // A page: every key as the dialog read it when the page opened.
+        QVariantMap page;
+        const auto openPage = [&] {
+            page.clear();
+            for (const QString &key : store.keys()) {
+                if (!key.endsWith(QLatin1String("Default")))
+                    page.insert(key, store.value(key));
+            }
+        };
+        openPage();
+        QCOMPARE(page.value("refreshInterval"), QVariant(300));
+        int recovered = 0;
+        QVariant seen;
+        connect(&store, &ConfigStore::recovered, this, [&] {
+            ++recovered;
+            seen = store.value("refreshInterval");
+            openPage();
+        });
+        // Apply and OK: every cfg_ value of the page, then writeConfig().
+        const auto apply = [&] {
+            engine.rootContext()->setContextProperty("page", page);
+            QQmlExpression write(engine.rootContext(), nullptr,
+                                 "store.setUserWrites(true); for (var key in page) store[key] = page[key]; "
+                                 "store.setUserWrites(false); store.writeConfig(); 0");
+            write.evaluate();
+            QVERIFY(!write.hasError());
+        };
+        page.insert("usageMode", "used");
+        apply();
+        QCOMPARE(recovered, 0);
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0700), 0);
+        apply();
+        QCOMPARE(recovered, 1);
+        QCOMPARE(seen, QVariant(98765));
+        QCOMPARE(page.value("refreshInterval"), QVariant(98765));
+        QCOMPARE(page.value("usageMode"), QVariant(QStringLiteral("used")));
+        apply();
+        QCOMPARE(recovered, 1);
+        QTest::qWait(20);
+        QCOMPARE(recovered, 1);
+        const QJsonObject saved = QJsonDocument::fromJson(readAll(m_file)).object().value("settings").toObject();
+        QCOMPARE(saved.value("refreshInterval").toVariant(), QVariant(qlonglong(98765)));
+        QCOMPARE(saved.value("usageMode").toString(), QStringLiteral("used"));
+    }
+
+    // 028 review L2: the folder fixed but the file still open: the notice
+    // moves from the folder to the file (one signal), then clears.
+    void theNoticeMovesFromTheFolderToTheFile()
+    {
+        writeFile(m_file, document({{"refreshInterval", 98765}}), 0644);
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0755), 0);
+        ConfigStore store;
+        load(store);
+        QVERIFY(!store.open(m_file));
+        QCOMPARE(store.problem(), ConfigStore::Problem::FolderOpen);
+        QSignalSpy changed(&store, &ConfigStore::problemChanged);
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0700), 0);
+        QVERIFY(!store.save());
+        QCOMPARE(store.problem(), ConfigStore::Problem::FileOpen);
+        QVERIFY(store.problemText().contains(m_file));
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(modeOf(m_file), 0644);
+        QCOMPARE(::chmod(QFile::encodeName(m_file).constData(), 0600), 0);
+        QVERIFY(store.save());
+        QCOMPARE(store.problem(), ConfigStore::Problem::None);
+        QCOMPARE(changed.count(), 2);
+        QCOMPARE(store.value("refreshInterval"), QVariant(98765));
+    }
+
+    // 028 review L2: damaged when it can be read again: kept aside as at
+    // open, the session's writes saved in a new file.
+    void aFileDamagedAtRecoveryIsKeptAside()
+    {
+        writeFile(m_file, document({{"refreshInterval", 98765}}));
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0755), 0);
+        ConfigStore store;
+        load(store);
+        QVERIFY(!store.open(m_file));
+        QVERIFY(!store.setAppFlag("background", true));
+        writeFile(m_file, "not json");
+        QVERIFY(store.save());
+        QCOMPARE(store.problem(), ConfigStore::Problem::None);
+        QCOMPARE(readAll(m_file + ".damaged"), QByteArray("not json"));
+        const QJsonObject saved = QJsonDocument::fromJson(readAll(m_file)).object();
+        QCOMPARE(saved.value("app").toObject().value("background"), QJsonValue(true));
+        QCOMPARE(saved.value("settings").toObject().value("refreshInterval").toVariant(), QVariant(qlonglong(300)));
+        QCOMPARE(modeOf(m_file), 0600);
+    }
+
+    // 028 review L2: the folder deleted as the "fix": made again 0700, the
+    // file 0600 with the session's writes.
+    void aDeletedFolderIsMadeAgain()
+    {
+        writeFile(m_file, document({{"refreshInterval", 98765}}));
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0755), 0);
+        ::umask(0);
+        ConfigStore store;
+        load(store);
+        QVERIFY(!store.open(m_file));
+        QVERIFY(!store.setKeybind("SUPER+SHIFT+H"));
+        QVERIFY(QDir(m_folder).removeRecursively());
+        QVERIFY(store.save());
+        QCOMPARE(store.problem(), ConfigStore::Problem::None);
+        QCOMPARE(modeOf(m_folder), 0700);
+        QCOMPARE(modeOf(m_file), 0600);
+        const QJsonObject saved = QJsonDocument::fromJson(readAll(m_file)).object();
+        QCOMPARE(saved.value("app").toObject().value("keybind").toString(), QStringLiteral("SUPER+SHIFT+H"));
+        QCOMPARE(saved.value("settings").toObject().value("refreshInterval").toVariant(), QVariant(qlonglong(300)));
     }
 
     // A link stays refused on every save, however often it is tried.

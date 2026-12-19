@@ -169,6 +169,10 @@ public:
     // Task 017 H2a: chmod of the settings folder (0..0777), so a check can
     // open it up and close it again; false in a release build.
     Q_INVOKABLE bool setSettingsFolderMode(int mode) const;
+    // Ledger 81 (028 review H1): the given main.xml keys back to their
+    // default (what the app shows when it can't read the file) and the file
+    // opened again, as at a start; false in a release build.
+    Q_INVOKABLE bool reopenSettings(const QStringList &keys) const;
     Q_INVOKABLE QVariant storedValue(const QString &key) const;
     // A value of the stored "app" object (task 015).
     Q_INVOKABLE QVariant storedAppValue(const QString &key) const;

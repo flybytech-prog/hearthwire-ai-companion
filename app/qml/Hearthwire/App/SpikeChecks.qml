@@ -420,6 +420,50 @@ Item {
         },
         function () {
             check("Int key keeps its type", config.refreshInterval === 900 && App.storedValue("refreshInterval") === 900)
+            // Ledger 81 (028 review H1): the app started with the settings
+            // folder open to others; Settings shows the defaults. After the
+            // fix, Apply saves and the open page reloads from the stored
+            // settings, so OK can't write the defaults it showed over them.
+            config.usageMode = "remaining"
+            return 100
+        },
+        function () {
+            check("the settings folder can be opened up for the start check", App.setSettingsFolderMode(493))
+            check("the store opens again as at a start with that folder",
+                  App.reopenSettings(["refreshInterval", "usageMode"]) && App.settingsProblem !== "" && config.refreshInterval === 300
+                  && config.usageMode === "remaining" && App.storedValue("usageMode") === "remaining")
+            Plasmoid.internalAction("configure").trigger()
+            return 800
+        },
+        function () {
+            check("Settings shows the defaults and the notice", settings.visible && page !== null
+                  && page.cfg_refreshInterval === 300 && settings.notSavedShown === true)
+            page.cfg_usageMode = "used"
+            settings.apply()
+            return 200
+        },
+        function () {
+            check("Apply while the folder is open stores nothing", settings.notSavedShown === true
+                  && App.storedValue("usageMode") === "remaining" && App.storedValue("refreshInterval") === 900)
+            check("the settings folder can be fixed", App.setSettingsFolderMode(448))
+            settings.apply()
+            return 300
+        },
+        function () {
+            check("Apply after the fix saves and clears the notice", settings.notSavedShown === false
+                  && App.storedValue("usageMode") === "used" && App.storedValue("refreshInterval") === 900
+                  && App.fileMode() === 384)
+            check("the open page reloads from the recovered settings", page !== null
+                  && page.cfg_refreshInterval === 900 && page.cfg_usageMode === "used" && settings.applyEnabled === false,
+                  "cfg_refreshInterval " + (page ? page.cfg_refreshInterval : "(no page)"))
+            settings.accept()
+            return 300
+        },
+        function () {
+            check("OK after the recovery keeps the stored settings", settings.visible === false
+                  && config.refreshInterval === 900 && App.storedValue("refreshInterval") === 900
+                  && App.storedValue("usageMode") === "used" && App.storedValue("chatSiteZoom") === "{\"claude\":110}",
+                  "stored refreshInterval " + App.storedValue("refreshInterval"))
             Plasmoid.internalAction("configure").trigger()
             return 800
         },
