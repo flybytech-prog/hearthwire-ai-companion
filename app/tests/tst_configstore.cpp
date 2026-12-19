@@ -388,10 +388,10 @@ private Q_SLOTS:
         QString expected;
         if (problem == int(ConfigStore::Problem::FolderOpen))
             expected = "Settings can't be saved: the folder " + m_folder + " is open to other users. Fix it with \"chmod 700 "
-                + m_folder + "\", then restart Hearthwire.";
+                + m_folder + "\", then apply your change again.";
         else if (problem == int(ConfigStore::Problem::FileOpen))
             expected = "Settings can't be saved: the file " + m_file + " is open to other users. Fix it with \"chmod 600 "
-                + m_file + "\", then restart Hearthwire.";
+                + m_file + "\", then apply your change again.";
         QCOMPARE(store.problemText(), expected);
         QVERIFY(!store.problemText().contains("planted-value-xyz"));
         QVERIFY(!store.problemText().contains("98765"));
@@ -449,6 +449,117 @@ private Q_SLOTS:
         QCOMPARE(changed.count(), 2);
     }
 
+    // Ledger 81: open() found the folder open to others. Every save attempt
+    // (an Apply) checks it again: while it is still open nothing is written
+    // and the notice stays (no signal); after chmod 700 the next Apply
+    // reads the file it could not read at open (its values come back), puts
+    // this session's writes on top, saves and clears the notice.
+    void aFolderFixedWhileRunningSavesOnTheNextApply()
+    {
+        QJsonObject root = QJsonDocument::fromJson(document({{"refreshInterval", 98765}, {"chatUserSites", "kept-xyz"}})).object();
+        root.insert("app", QJsonObject{{"omarchyBar", true}});
+        writeFile(m_file, QJsonDocument(root).toJson());
+        const QByteArray before = readAll(m_file);
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0755), 0);
+        ConfigStore store;
+        load(store);
+        QVERIFY(!store.open(m_file));
+        QCOMPARE(store.problem(), ConfigStore::Problem::FolderOpen);
+        QSignalSpy changed(&store, &ConfigStore::problemChanged);
+        QSignalSpy reemits(&store, &ConfigStore::reemitted);
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("store", &store);
+        QQmlExpression first(engine.rootContext(), nullptr, "store.refreshInterval = 60; store.writeConfig(); 0");
+        first.evaluate();
+        QVERIFY(!first.hasError());
+        QTRY_COMPARE(reemits.count(), 1);
+        // Still open: refused, nothing written or loosened, no signal.
+        QCOMPARE(store.problem(), ConfigStore::Problem::FolderOpen);
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(readAll(m_file), before);
+        QCOMPARE(modeOf(m_folder), 0755);
+        // Fixed only for the group: still refused.
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0701), 0);
+        QVERIFY(!store.save());
+        QCOMPARE(store.problem(), ConfigStore::Problem::FolderOpen);
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(readAll(m_file), before);
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0700), 0);
+        QQmlExpression second(engine.rootContext(), nullptr, "store.usageMode = \"used\"; store.writeConfig(); 0");
+        second.evaluate();
+        QVERIFY(!second.hasError());
+        QCOMPARE(store.problem(), ConfigStore::Problem::None);
+        QVERIFY(store.problemText().isEmpty());
+        QCOMPARE(changed.count(), 1);
+        QTRY_VERIFY(reemits.count() >= 2);
+        QCOMPARE(store.value("chatUserSites"), QVariant(QStringLiteral("kept-xyz")));
+        QCOMPARE(store.value("refreshInterval"), QVariant(60));
+        QVERIFY(store.appFlag("omarchyBar"));
+        const QJsonObject saved = QJsonDocument::fromJson(readAll(m_file)).object();
+        const QJsonObject settings = saved.value("settings").toObject();
+        QCOMPARE(settings.value("refreshInterval").toVariant(), QVariant(qlonglong(60)));
+        QCOMPARE(settings.value("usageMode").toString(), QStringLiteral("used"));
+        QCOMPARE(settings.value("chatUserSites").toString(), QStringLiteral("kept-xyz"));
+        QCOMPARE(saved.value("app").toObject().value("omarchyBar"), QJsonValue(true));
+        QCOMPARE(modeOf(m_folder), 0700);
+        QCOMPARE(modeOf(m_file), 0600);
+    }
+
+    // The same for a file open to others (chmod 600), with the app's own
+    // setters: the values set while it was refused are kept and saved.
+    void aFileFixedWhileRunningSavesOnTheNextWrite()
+    {
+        QJsonObject root = QJsonDocument::fromJson(document({{"refreshInterval", 98765}})).object();
+        root.insert("app", QJsonObject{{"agentsPanel", true}});
+        writeFile(m_file, QJsonDocument(root).toJson(), 0644);
+        const QByteArray before = readAll(m_file);
+        ConfigStore store;
+        load(store);
+        QVERIFY(!store.open(m_file));
+        QCOMPARE(store.problem(), ConfigStore::Problem::FileOpen);
+        QVERIFY(!store.setAppFlag("background", true));
+        QVERIFY(!store.setAgentsPanelProvider("codex", true));
+        QCOMPARE(readAll(m_file), before);
+        QCOMPARE(modeOf(m_file), 0644);
+        QCOMPARE(::chmod(QFile::encodeName(m_file).constData(), 0600), 0);
+        QSignalSpy flags(&store, &ConfigStore::appFlagsChanged);
+        QVERIFY(store.setKeybind("SUPER+SHIFT+H"));
+        QVERIFY(flags.count() >= 1);
+        QCOMPARE(store.problem(), ConfigStore::Problem::None);
+        QCOMPARE(store.value("refreshInterval"), QVariant(98765));
+        QVERIFY(store.appFlag("agentsPanel"));
+        QVERIFY(store.appFlag("background"));
+        const QJsonObject saved = QJsonDocument::fromJson(readAll(m_file)).object();
+        QCOMPARE(saved.value("settings").toObject().value("refreshInterval").toVariant(), QVariant(qlonglong(98765)));
+        const QJsonObject app = saved.value("app").toObject();
+        QCOMPARE(app.value("agentsPanel"), QJsonValue(true));
+        QCOMPARE(app.value("background"), QJsonValue(true));
+        QCOMPARE(app.value("keybind").toString(), QStringLiteral("SUPER+SHIFT+H"));
+        QCOMPARE(app.value("agentsPanelProviders").toObject().value("codex"), QJsonValue(true));
+        QCOMPARE(modeOf(m_file), 0600);
+    }
+
+    // A link stays refused on every save, however often it is tried.
+    void aLinkedFileStaysRefusedOnEverySave()
+    {
+        const QString real = QDir(m_dir.path()).filePath("relinked-target.json");
+        writeFile(real, document({}));
+        const QByteArray before = readAll(real);
+        QVERIFY(QDir().mkpath(m_folder));
+        QCOMPARE(::chmod(QFile::encodeName(m_folder).constData(), 0700), 0);
+        QVERIFY(QFile::link(real, m_file));
+        ConfigStore store;
+        load(store);
+        QVERIFY(!store.open(m_file));
+        QSignalSpy changed(&store, &ConfigStore::problemChanged);
+        QVERIFY(!store.save());
+        QVERIFY(!store.setAppFlag("background", true));
+        QCOMPARE(store.problem(), ConfigStore::Problem::NotPrivate);
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(readAll(real), before);
+        QVERIFY(QFileInfo(m_file).isSymLink());
+    }
+
     // A path a shell would split is quoted in the command, as sh reads it.
     void theFixCommandQuotesThePath()
     {
@@ -464,7 +575,7 @@ private Q_SLOTS:
         const QString quoted = "'" + QDir(m_dir.path()).filePath("it'\\''s a base") + "/hearthwire-hyprland'";
         QCOMPARE(store.problemText(), "Settings can't be saved: the folder " + folder
                                           + " is open to other users. Fix it with \"chmod 700 " + quoted
-                                          + "\", then restart Hearthwire.");
+                                          + "\", then apply your change again.");
     }
 
     void writesTheHelpersFormat()
