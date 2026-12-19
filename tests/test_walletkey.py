@@ -1139,4 +1139,29 @@ def test_add_key_says_so_when_the_wallet_was_never_created(stubs, capsys):
     (stubs.data / "kwalletd" / "kdewallet.kwl").unlink()
     assert reply("add-key", capsys) == {"ok": False, "error": "wallet-missing"}
     assert tools_called(stubs) == []
-    assert os.listdir(keys_dir(stubs)) == [] if keys_dir(stubs).exists() else True
+    assert not keys_dir(stubs).exists() or os.listdir(keys_dir(stubs)) == []
+
+
+def test_the_wallet_file_is_found_under_its_raw_or_percent_encoded_name(tmp_path):
+    folder = tmp_path / "kwalletd"
+    folder.mkdir()
+    assert not walletkey.wallet_file_exists(str(tmp_path), "my wallet")
+    (folder / "my%20wallet.kwl").write_bytes(b"")
+    assert walletkey.wallet_file_exists(str(tmp_path), "my wallet")
+    (folder / "plain.kwl").write_bytes(b"")
+    assert walletkey.wallet_file_exists(str(tmp_path), "plain")
+    (folder / "a b.kwl").write_bytes(b"")
+    assert walletkey.wallet_file_exists(str(tmp_path), "a b")
+
+
+def test_a_symlinked_wallet_file_counts_a_dangling_one_does_not(tmp_path):
+    folder = tmp_path / "kwalletd"
+    folder.mkdir()
+    (tmp_path / "real.kwl").write_bytes(b"")
+    (folder / "linked.kwl").symlink_to(tmp_path / "real.kwl")
+    (folder / "dangling.kwl").symlink_to(tmp_path / "nowhere.kwl")
+    (folder / "dir.kwl").mkdir()
+    assert walletkey.wallet_file_exists(str(tmp_path), "linked")
+    assert not walletkey.wallet_file_exists(str(tmp_path), "dangling")
+    assert not walletkey.wallet_file_exists(str(tmp_path), "dir")
+    assert not walletkey.wallet_file_exists(str(tmp_path), "absent")

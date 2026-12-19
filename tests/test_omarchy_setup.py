@@ -2174,3 +2174,26 @@ def test_a_menu_line_with_spaced_modifiers_counts(setup):
     add_menu(setup, "SUPER SHIFT + U                     \u2192 A Lua bind\n")
     setup.fake_file("binds.json", "[]")
     assert setup.add("SUPER+SHIFT+U") == {"ok": False, "error": "key-taken"}
+
+
+@pytest.mark.parametrize("arrow", ["\u2192", "->", "=>"])
+@pytest.mark.parametrize("gap", ["                           ", " "])
+def test_the_menu_arrow_and_gap_vary_but_our_line_is_still_ours(setup, arrow, gap):
+    """Omarchy 4.6.1 prints U+2192 after 3+ spaces (VM bytes: 342 206 222); "->" and "=>" and a single space too."""
+    add_menu(setup, "")
+    setup.fake_file("binds.json", "[]")
+    assert setup.add("SUPER+Y") == installed("SUPER+Y")
+    setup.hyprland_loads("fixed")
+    setup.fake_file("binds.json", json.dumps([{"modmask": 64, "key": "Y", "description": "Hearthwire"}]))
+    ours, mine = f"SUPER + Y{gap}{arrow} Hearthwire\n", f"SUPER + Y{gap}{arrow} Mine\n"
+    setup.fake_file("menu.txt", ours)
+    assert setup.run("status")["keyConflict"] is False
+    setup.fake_file("menu.txt", mine + ours)
+    assert setup.run("status")["keyConflict"] is True
+
+
+def test_a_single_space_menu_line_with_spaced_modifiers_counts(setup):
+    add_menu(setup, "SUPER SHIFT + U \u2192 A Lua bind\nSUPER + K  Keybindings -> not a key part\n")
+    setup.fake_file("binds.json", "[]")
+    assert setup.add("SUPER+SHIFT+U") == {"ok": False, "error": "key-taken"}
+    assert setup.add("SUPER+K") == {"ok": False, "error": "key-taken"}
