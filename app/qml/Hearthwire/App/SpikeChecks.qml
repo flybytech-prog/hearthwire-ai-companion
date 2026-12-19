@@ -350,6 +350,14 @@ Item {
                   && settings.notSavedText.indexOf("Settings can't be saved: the folder " + folder + " ") === 0
                   && settings.notSavedText.indexOf("chmod 700 ") > 0,
                   "'" + settings.notSavedText + "'")
+            // 028 review L-B: the widget sees the same problem on its
+            // configuration, so a deletion still owed isn't taken as stored.
+            check("the widget reads the problem on Plasmoid.configuration",
+                  config.settingsProblem === App.settingsProblem && config.settingsProblem !== ""
+                  && ChatStorage.settingsProblem(config) === App.settingsProblem,
+                  "'" + config.settingsProblem + "'")
+            check("main.qml: a pending site clear isn't stored while saves are refused",
+                  appWindow.plasmoidItem.chatWritePendingClears([]) === false)
             check("the settings folder can be closed again", App.setSettingsFolderMode(448))
             config.writeConfig()
             return 200
@@ -358,6 +366,8 @@ Item {
             check("the notice goes once a save works again",
                   settings.notSavedShown === false && App.settingsProblem === "" && App.fileMode() === 384,
                   "'" + settings.notSavedText + "'")
+            check("main.qml: a pending site clear is stored again once saves work",
+                  config.settingsProblem === "" && appWindow.plasmoidItem.chatWritePendingClears([]) === true)
             page.cfg_usageMode = "used"
             settings.cancel()
             return 200

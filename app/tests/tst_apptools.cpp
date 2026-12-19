@@ -368,6 +368,39 @@ private Q_SLOTS:
                                                      | QFileDevice::ReadUser | QFileDevice::WriteUser | QFileDevice::ExeUser);
     }
 
+    // 028 audit-lows-2 Info-2: the fixture checks' reopenSettings is refused
+    // in a release build even with a store: false, no key reset, the store
+    // not opened again, nothing saved.
+    void reopenSettingsIsFixtureOnly()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath(QStringLiteral("hearthwire-hyprland/settings.json"));
+        ConfigStore store;
+        QVERIFY(store.loadSchema(QStringLiteral(HW_MAIN_XML)));
+        QVERIFY(store.open(file));
+        store.insert(QStringLiteral("usageMode"), QStringLiteral("used"));
+        store.insert(QStringLiteral("refreshInterval"), 900);
+        QVERIFY(store.save());
+        QFile saved(file);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        const QByteArray before = saved.readAll();
+        saved.close();
+        store.insert(QStringLiteral("refreshInterval"), 60);
+        PlasmoidHost host;
+        host.setConfiguration(&store);
+        AppTools tools(&host, nullptr);
+        tools.file = file;
+        QSignalSpy reemitted(&store, &ConfigStore::reemitted);
+        QVERIFY(!tools.reopenSettings({QStringLiteral("usageMode")}));
+        QVERIFY(!tools.reopenSettings({}));
+        QCOMPARE(store.value("usageMode"), QVariant(QStringLiteral("used")));
+        // Not read again from the file (900) either.
+        QCOMPARE(store.value("refreshInterval"), QVariant(60));
+        QCOMPARE(reemitted.count(), 0);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QCOMPARE(saved.readAll(), before);
+    }
+
     // --background starts hidden only as the one copy others can reach.
     void startsHidden_data()
     {

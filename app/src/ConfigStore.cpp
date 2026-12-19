@@ -28,6 +28,26 @@ const QStringList AppFlags = {QStringLiteral("background"), QStringLiteral("agen
                               QStringLiteral("omarchyBar")};
 const QString ProvidersKey = QStringLiteral("agentsPanelProviders");
 const QString KeybindKey = QStringLiteral("keybind");
+// 028 review L-A: the records of a deletion still owed (ConfigStore.h).
+const QString PendingClearsKey = QStringLiteral("chatPendingSiteClears");
+const QString HistoryClearOwedKey = QStringLiteral("usageHistoryClearOwed");
+
+// Both debts at recovery: the flag if either holds it; the file's sites,
+// then this session's, each once ("" or ids separated by commas, as the
+// widget stores them; the widget reads the result strictly).
+QVariant owedBoth(const QString &key, const QVariant &stored, const QVariant &written)
+{
+    if (key == HistoryClearOwedKey)
+        return stored.toBool() || written.toBool();
+    QStringList sites;
+    for (const QVariant &text : {stored, written}) {
+        for (const QString &id : text.toString().split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+            if (!sites.contains(id))
+                sites << id;
+        }
+    }
+    return sites.join(QLatin1Char(','));
+}
 
 constexpr mode_t FolderMode = 0700;
 constexpr mode_t FileMode = 0600;
@@ -391,8 +411,12 @@ bool ConfigStore::reread()
     read(m_file);
     if (!m_writable)
         return false;
-    for (auto it = written.cbegin(); it != written.cend(); ++it)
-        insert(it.key(), it.value());
+    for (auto it = written.cbegin(); it != written.cend(); ++it) {
+        if (it.key() == PendingClearsKey || it.key() == HistoryClearOwedKey)
+            insert(it.key(), owedBoth(it.key(), value(it.key()), it.value()));
+        else
+            insert(it.key(), it.value());
+    }
     for (auto it = app.cbegin(); it != app.cend(); ++it)
         m_app.insert(it.key(), it.value());
     if (!appFlag(QStringLiteral("background")))
@@ -583,7 +607,7 @@ QVariant ConfigStore::updateValue(const QString &key, const QVariant &input)
     }
     if (!ok)
         return value(key);
-    if (m_userWrites)
+    if (m_userWrites || key == PendingClearsKey || key == HistoryClearOwedKey)
         m_written.insert(key, typed);
     scheduleSave();
     return typed;

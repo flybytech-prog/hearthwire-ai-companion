@@ -14,6 +14,10 @@
 # Stricter than step 7 in one point: a compiler warning fails the job (the
 # project rule is 0 warnings; step 7 counts them for the reviewer who reads
 # the gate's report, and nobody reads a CI log before a green check).
+# Not here: a qmllint of the build tree. The gate's step 7 runs one, but it
+# only reports a count for the reviewer and never fails, so a CI copy would
+# add time and no check (a QML warning while the app runs fails --checks,
+# which counts them).
 set -euo pipefail
 cd /repo
 w=/tmp/w
