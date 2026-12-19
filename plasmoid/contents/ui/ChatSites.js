@@ -334,7 +334,7 @@ function cleanWarnedSites(list) {
         return result
     for (var index = 0; index < list.length; index++) {
         var item = list[index]
-        if (typeof item !== "string" || item.length > 300)
+        if (typeof item !== "string" || item.length === 0 || item.length > 300)
             continue
         if (httpWarnOrigin(item) !== item || result.indexOf(item) >= 0)
             continue

@@ -2253,7 +2253,8 @@ PlasmoidItem {
 
     Component.onCompleted: {
         // Read before the first-run write below.
-        var setupDone = Plasmoid.configuration.initialSetupComplete === true
+        // The app never had the old shared profile: no migration notice there.
+        var setupDone = ChatStorage.migrationSetupDone(Plasmoid.configuration.initialSetupComplete, Host.isApp)
         if (Plasmoid.configuration.refreshInterval !== root.refreshInterval)
             Plasmoid.configuration.refreshInterval = root.refreshInterval
         // A fresh widget has nothing to migrate.

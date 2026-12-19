@@ -481,6 +481,9 @@ ColumnLayout {
         if (chatView.current) {
             chatView.start()
             chatView.focusLater()
+            // A local page may have lost its listener since it loaded.
+            if (chatView.web)
+                chatView.web.recheckLocalOwners()
         }
     }
     onWebWantedChanged: chatView.syncLoader()
@@ -1010,6 +1013,7 @@ ColumnLayout {
                     ? "dialog-warning" : "object-locked"
             }
             Kirigami.Heading {
+                objectName: "storageCardTitle"
                 Layout.fillWidth: true
                 level: 3
                 horizontalAlignment: Text.AlignHCenter
@@ -1022,7 +1026,9 @@ ColumnLayout {
                     case "unlock":
                         return i18n("Your saved sign-ins are locked")
                     case "install":
-                        return i18n("Stay signed in needs gocryptfs")
+                        return ChatStorage.installNeedsGocryptfs(chatView.missingTools)
+                            ? i18n("Stay signed in needs gocryptfs")
+                            : i18n("Stay signed in needs some tools")
                     case "held":
                         return i18n("The encrypted folder is still open")
                     case "damaged":

@@ -478,6 +478,23 @@ TestCase {
         compare(text.indexOf("with this command") >= 0, !data.generic, text)
     }
 
+    // The title names gocryptfs only when it is (or may be) what's missing.
+    function test_installCardTitleNamesGocryptfsOnlyWhenMissing_data() {
+        return [
+            {tag: "gocryptfs", missing: ["gocryptfs"], title: "Stay signed in needs gocryptfs"},
+            {tag: "v2", missing: ["fusermount3", "gocryptfs-v2"], title: "Stay signed in needs gocryptfs"},
+            {tag: "unknown", missing: [], title: "Stay signed in needs gocryptfs"},
+            {tag: "askpass", missing: ["hearthwire-askpass"], title: "Stay signed in needs some tools"},
+            {tag: "others", missing: ["kdialog", "fusermount3"], title: "Stay signed in needs some tools"}
+        ]
+    }
+
+    function test_installCardTitleNamesGocryptfsOnlyWhenMissing(data) {
+        var view = make({current: true, storageMode: "encrypted", card: {view: "install", message: ""}})
+        view.missingTools = data.missing
+        compare(findChild(view, "storageCardTitle").text, data.title)
+    }
+
     function test_installCardDefaultsToTheToolNames() {
         var view = make({current: true, storageMode: "encrypted", card: {view: "install", message: ""}})
         view.missingTools = ["qdbus6"]
@@ -486,6 +503,21 @@ TestCase {
     }
 
     // --- Local owner check messages (M2) -------------------------------------
+
+    // Each time the popup shows the chat again, a local page's owner is
+    // checked again (not at the first show, which loads the page itself).
+    function test_showingTheChatAgainRechecksTheLocalOwner() {
+        var view = make({current: true, siteId: "local", siteIds: ["local", "claude"]})
+        tryVerify(function () { return view.web !== null })
+        compare(view.web.rechecks, 0)
+        view.current = false
+        compare(view.web.rechecks, 0)
+        view.current = true
+        compare(view.web.rechecks, 1)
+        view.current = false
+        view.current = true
+        compare(view.web.rechecks, 2)
+    }
 
     function test_localOwnerMessages() {
         var view = make({current: true, siteId: "local", siteIds: ["local", "claude"]})

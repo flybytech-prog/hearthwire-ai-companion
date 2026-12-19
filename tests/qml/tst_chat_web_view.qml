@@ -152,6 +152,44 @@ TestCase {
         compare(testCase.commands.length, 3)
     }
 
+    // The popup shows again: a page loaded from this computer is checked
+    // again, and one whose listener changed hands is blanked without a reload.
+    function test_recheckBlanksAPageWhoseListenerChangedHands() {
+        var web = makeLocalView()
+        var view = web.currentView
+        var before = testCase.commands.length
+        web.recheckLocalOwners()
+        waitForCheck(before + 1)
+        answer(web, "other")
+        compare(web.localOwnerProblem, "other")
+        tryVerify(function () { return view.url.toString() === "about:blank" }, 5000)
+    }
+
+    // A good answer leaves the page alone: no reload, no message.
+    function test_recheckKeepsAHealthyPage() {
+        var web = makeLocalView()
+        var view = web.currentView
+        var before = testCase.commands.length
+        testCase.tried = []
+        web.recheckLocalOwners()
+        waitForCheck(before + 1)
+        answer(web, "self")
+        wait(300)
+        compare(web.localOwnerProblem, "")
+        compare(view.url.toString(), testCase.home)
+        compare(testCase.tried, [], "a healthy page was reloaded")
+        compare(testCase.commands.length, before + 1)
+    }
+
+    // No page yet: nothing to check.
+    function test_recheckWithoutAPageRunsNothing() {
+        var web = make()
+        waitForCheck(1)
+        web.recheckLocalOwners()
+        wait(100)
+        compare(testCase.commands.length, 1)
+    }
+
     // A check that never answers loads nothing; the timeout fails closed.
     function test_noAnswerLoadsNothing() {
         var web = make()
