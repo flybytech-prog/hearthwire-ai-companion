@@ -24,7 +24,7 @@
 # with the helper (packaging/arch-hyprland/PKGBUILD installs it next to the
 # app), not here; tests and planted plugins never install.
 cmake_minimum_required(VERSION 3.21)
-project(hearthwire-hyprland VERSION 1.2.2 LANGUAGES CXX)
+project(hearthwire-hyprland VERSION 1.3.0 LANGUAGES CXX)
 include(GNUInstallDirs)
 
 if(CMAKE_BINARY_DIR STREQUAL CMAKE_SOURCE_DIR)

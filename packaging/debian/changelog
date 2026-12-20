@@ -1,3 +1,10 @@
+hearthwire (1.3.0-1) resolute; urgency=medium
+
+  * No change for the Ubuntu package. On Arch the widget is now one package
+    with the helper inside, and the Hyprland/Omarchy app carries the widget.
+
+ -- flybytech-prog <104578369+flybytech-prog@users.noreply.github.com>  Fri, 18 Dec 2026 12:00:00 +0000
+
 hearthwire (1.2.2-1) resolute; urgency=medium
 
   * No change for the widget. On Arch the Hyprland/Omarchy app now ships

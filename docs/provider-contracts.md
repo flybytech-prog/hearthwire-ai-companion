@@ -1409,7 +1409,8 @@ in the browser's own command line. The widget passes it in single quotes:
 The Hyprland / Omarchy app always starts the helper with `python3 -P -s`
 (`-s` leaves the user site off `sys.path`), so a helper installed by
 `scripts/install.sh` into `~/.local` is not used by the app, only the packaged
-helper (inside the `hearthwire-hyprland` package since 1.2.2).
+helper (inside the `hearthwire-hyprland` package since 1.2.2; since 1.3.0 also
+inside the Arch `hearthwire` widget package, which has no separate helper package).
 
 ### How the plasmoid uses it (H2d)
 

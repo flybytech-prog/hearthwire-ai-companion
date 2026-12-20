@@ -3,16 +3,18 @@
 ChatStorage.js ``TOOL_PACKAGES`` maps each tool the Chat tab can report
 missing (``MISSING_TOOLS`` for Stay signed in, ``WALLET_TOOLS`` for Unlock
 with KDE Wallet) to a package per distro family. Those names must be exactly
-the optional packages of packaging/arch/PKGBUILD (optdepends of
-hearthwire-helper and hearthwire together, since the widget needs both),
+the optional packages of packaging/arch/PKGBUILD (the one hearthwire
+package, the helper inside since task 027),
 packaging/fedora/hearthwire.spec (Suggests) and packaging/debian/control
 (Suggests), apart from the ones for features the widget never reports as a
 missing tool. A difference in either direction fails.
 
 The app's packaging/arch-hyprland/PKGBUILD (the helper inside since task
-025) may suggest only packages an Arch hint names (or a non-hint one), must
-suggest every one hearthwire-helper suggests, and its package name is the
-one the askpass hint gives for Arch.
+025, the widget's files too since task 027) may suggest only packages an
+Arch hint names, a non-hint one or one the widget package depends on (for
+the widget it carries), must suggest every one the widget package suggests
+(apart from what the app depends on), and its package name is the one the
+askpass hint gives for Arch.
 """
 
 import json
@@ -93,13 +95,15 @@ def app_problems(storage, app_pkgbuild, pkgbuild):
         problems.append(f"the app package is {parsed['variables'].get('pkgname')!r}, the askpass hint names "
                         f"{APP_ONLY_HINTS['hearthwire-askpass']['arch']!r}")
     hinted = {package for tool, package in tables.get("arch", {}).items() if tool in tools}
-    helper = set(arch_optional(pkgbuild, ["hearthwire-helper"]))
-    extra = set(arch_optional(app_pkgbuild)) - hinted - NOT_TOOL_HINTS["arch"]
+    widget = read_pkgbuild(pkgbuild)
+    widget_depends = {re.split(r"[<>=]", entry, maxsplit=1)[0] for entry in widget["variables"].get("depends") or []}
+    app_depends = {re.split(r"[<>=]", entry, maxsplit=1)[0] for entry in parsed["variables"].get("depends") or []}
+    extra = set(arch_optional(app_pkgbuild)) - hinted - NOT_TOOL_HINTS["arch"] - (widget_depends - app_depends)
     if extra:
         problems.append(f"arch-hyprland suggests {sorted(extra)}, which no widget hint names")
-    missing = helper - set(arch_optional(app_pkgbuild)) - {"ollama"}
+    missing = set(arch_optional(pkgbuild)) - set(arch_optional(app_pkgbuild)) - app_depends
     if missing:
-        problems.append(f"arch-hyprland does not suggest the helper's {sorted(missing)}")
+        problems.append(f"arch-hyprland does not suggest the widget package's {sorted(missing)}")
     return problems
 
 
@@ -162,6 +166,11 @@ def test_the_app_package_suggests_only_hinted_packages():
     ("  'ollama: ", "  'zenity: prompts'\n  'ollama: "),
     ("  'fuse3: Stay signed in (encrypted chat sign-ins)'\n", ""),
     ("pkgname=hearthwire-hyprland", "pkgname=hearthwire-app"),
+    # The widget's tools and Plasma depends, for the widget files the app carries (task 027).
+    ("  'kwallet: the Plasma widget: Unlock with KDE Wallet (kwallet-query)'\n", ""),
+    ("  'qt6-tools: the Plasma widget: Unlock with KDE Wallet (qdbus6)'\n", ""),
+    ("  'kdialog: the Plasma widget: Stay signed in (passphrase prompts)'\n", ""),
+    ("  'kirigami: the Plasma widget'\n", "  'kirigami: the Plasma widget'\n  'plasma-desktop: the Plasma widget'\n"),
 ])
 def test_proof_an_app_package_off_the_hints_fails(old, new):
     storage, pkgbuild = _texts()[:2]
@@ -201,14 +210,14 @@ MUTATIONS = [
      'var WALLET_TOOLS = ["kwallet-query", "qdbus6", "openssl"]'),
     (0, '    "debian": {', '    "ubuntu": {'),
     # The packaging suggests a tool package no hint names, or drops one a hint names.
-    (1, "    'openssl: setting up Unlock with KDE Wallet or the keyring'\n", ""),
-    (1, "    'qt6-tools: Unlock with KDE Wallet (qdbus6)'", "    'qt6-qttools: Unlock with KDE Wallet (qdbus6)'"),
-    (1, "    'kdialog: Stay signed in (passphrase prompts)'\n",
-     "    'kdialog: Stay signed in (passphrase prompts)'\n    'zenity: Stay signed in (passphrase prompts)'\n"),
-    (1, "    'ollama: built-in Ollama chat (or ollama-cuda / ollama-rocm)'\n", ""),
-    # Each package of the split counts: the helper's libsecret, the widget's kwallet.
-    (1, "    'libsecret: providers that keep their sign-in in Secret Service, and the keyring unlock (secret-tool)'\n", ""),
-    (1, "    'kwallet: Unlock with KDE Wallet (kwallet-query)'\n", ""),
+    (1, "  'openssl: setting up Unlock with KDE Wallet or the keyring'\n", ""),
+    (1, "  'qt6-tools: Unlock with KDE Wallet (qdbus6)'", "  'qt6-qttools: Unlock with KDE Wallet (qdbus6)'"),
+    (1, "  'kdialog: Stay signed in (passphrase prompts)'\n",
+     "  'kdialog: Stay signed in (passphrase prompts)'\n  'zenity: Stay signed in (passphrase prompts)'\n"),
+    (1, "  'ollama: built-in Ollama chat (or ollama-cuda / ollama-rocm)'\n", ""),
+    # The helper's libsecret, the widget's kwallet: one package suggests both.
+    (1, "  'libsecret: providers that keep their sign-in in Secret Service, and the keyring unlock (secret-tool)'\n", ""),
+    (1, "  'kwallet: Unlock with KDE Wallet (kwallet-query)'\n", ""),
     (2, "Suggests:       fuse3\n", ""),
     (2, "Suggests:       kf6-kwallet\n", "Suggests:       kf6-kwallet\nSuggests:       kwalletmanager\n"),
     (2, "Suggests:       libsecret\n", ""),
