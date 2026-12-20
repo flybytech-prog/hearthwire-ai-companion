@@ -9,14 +9,17 @@
 # --helper-only: only the helper and its icon (an Arch system without Plasma,
 # e.g. with hearthwire-hyprland alone: its widget files do nothing there).
 # --package NAME (Arch): the one package that holds every file, by default
-# hearthwire. hearthwire-hyprland carries the same files and provides
-# hearthwire; with it the name hearthwire must resolve to NAME too.
+# hearthwire. hearthwire-hyprland carries the same files.
 # Optional features (Chat tab, Stay signed in, KDE Wallet unlock) are reported
 # as warnings only, since a package only recommends or suggests them.
 #
 # On Arch one package per computer (task 027): every file must belong to that
-# package (pacman -Qo), it must be this version, and the 1.2 helper package's
-# name, hearthwire-helper, must resolve to it (no separate helper package).
+# package (pacman -Qo), it must be this version, the 1.2 helper package's
+# name, hearthwire-helper, must resolve to it (no separate helper package),
+# and the other of hearthwire and hearthwire-hyprland must be neither
+# installed nor provided (neither package provides the other's name, or
+# pacman would install one of them from a transaction with both instead of
+# refusing the pair).
 set -eu
 
 usage() {
@@ -82,17 +85,24 @@ if [ "$arch" -eq 1 ]; then
         *) fail "$package $version is not installed ('$line')" ;;
     esac
     # pacman -Qq answers a provided name with the package that provides it: the
-    # 1.2 helper package's name (and the widget's, with the app) must be this
-    # package's, never a separate package of its own.
-    for name in hearthwire-helper hearthwire; do
-        [ "$name" != "$package" ] || continue
-        provider=$(pacman -Qq "$name" 2>/dev/null || true)
-        if [ "$provider" = "$package" ]; then
-            pass "$name is provided by $package"
-        else
-            fail "$name is '$provider', expected $package (no separate $name package)"
-        fi
-    done
+    # 1.2 helper package's name must be this package's, never a separate
+    # package of its own.
+    provider=$(pacman -Qq hearthwire-helper 2>/dev/null || true)
+    if [ "$provider" = "$package" ]; then
+        pass "hearthwire-helper is provided by $package"
+    else
+        fail "hearthwire-helper is '$provider', expected $package (no separate hearthwire-helper package)"
+    fi
+    # One package per computer: the other one is neither installed nor provided.
+    case "$package" in
+    hearthwire) other=hearthwire-hyprland ;;
+    *) other=hearthwire ;;
+    esac
+    if found=$(pacman -Qq "$other" 2>/dev/null); then
+        fail "$other is '$found', expected no package (one package per computer)"
+    else
+        pass "no $other next to $package"
+    fi
 fi
 
 icon=/usr/share/icons/hicolor/scalable/apps/hearthwire.svg

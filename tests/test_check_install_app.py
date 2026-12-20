@@ -16,9 +16,12 @@ separate package; the file list holds the helper's Python package too.
 
 Task 027: one package per computer. The app also carries the Plasma widget
 package's files (the plasmoid, its settings icons, the alert events), so it
-provides hearthwire and hearthwire-helper of its own version, conflicts with
-both and replaces hearthwire-helper; the plasmoid's file list comes from the
-source tree next to the script, as the package was built from it.
+provides hearthwire-helper of its own version, conflicts with hearthwire and
+hearthwire-helper and replaces hearthwire-helper. It never provides
+hearthwire: pacman would then drop the widget package from a transaction
+with both and install the app alone instead of refusing the pair
+(diagnose-coinstall). The plasmoid's file list comes from the source tree
+next to the script, as the package was built from it.
 """
 
 import os
@@ -133,10 +136,10 @@ PYTHON_LIST = "".join(PYTHON + line + "\n" for line in (
     f"site-packages/hearthwire-{VERSION}.dist-info/METADATA", f"site-packages/hearthwire-{VERSION}.dist-info/RECORD",
     f"site-packages/hearthwire-{VERSION}.dist-info/entry_points.txt"))
 INSTALLED = f"hearthwire-hyprland {VERSION}-1\n"
-PROVIDES = "hearthwire-helper hearthwire-hyprland\nhearthwire hearthwire-hyprland\n"
+PROVIDES = "hearthwire-helper hearthwire-hyprland\n"
 INFO = f"""Name            : hearthwire-hyprland
 Version         : {VERSION}-1
-Provides        : hearthwire={VERSION}-1  hearthwire-helper={VERSION}-1
+Provides        : hearthwire-helper={VERSION}-1
 Depends On      : python>=3.14  hicolor-icon-theme  qt6-base>=6.12  qt6-declarative>=6.12  qt6-wayland>=6.12  qt6-svg>=6.12  qt6-webengine>=6.12
 Conflicts With  : hearthwire  hearthwire-helper
 Replaces        : hearthwire-helper
@@ -460,11 +463,13 @@ def test_a_file_list_other_than_the_contract_fails(system, change, expected):
 
 
 @pytest.mark.parametrize(("field", "value", "expected"), [
-    ("Provides", "hearthwire-helper=1.2.2-1", "Provides is 'hearthwire-helper=1.2.2-1', expected "
-     "'hearthwire=1.2.2-1  hearthwire-helper=1.2.2-1'"),
-    ("Provides", "hearthwire  hearthwire-helper", "Provides is 'hearthwire  hearthwire-helper', expected"),
-    ("Provides", "hearthwire=1.2.2  hearthwire-helper=1.2.2", "Provides is 'hearthwire=1.2.2  hearthwire-helper=1.2.2'"),
-    ("Provides", "hearthwire=1.2.1-1  hearthwire-helper=1.2.1-1", "Provides is 'hearthwire=1.2.1-1  hearthwire-helper"),
+    # Never hearthwire (diagnose-coinstall).
+    ("Provides", "hearthwire=1.2.2-1  hearthwire-helper=1.2.2-1", "Provides is 'hearthwire=1.2.2-1  "
+     "hearthwire-helper=1.2.2-1', expected 'hearthwire-helper=1.2.2-1'"),
+    ("Provides", "hearthwire-helper=1.2.2-1  hearthwire", "Provides is 'hearthwire-helper=1.2.2-1  hearthwire', expected"),
+    ("Provides", "hearthwire-helper", "Provides is 'hearthwire-helper', expected"),
+    ("Provides", "hearthwire-helper=1.2.2", "Provides is 'hearthwire-helper=1.2.2', expected"),
+    ("Provides", "hearthwire-helper=1.2.1-1", "Provides is 'hearthwire-helper=1.2.1-1', expected"),
     ("Provides", "None", "Provides is 'None', expected"),
     ("Conflicts With", "None", "Conflicts With is 'None', expected 'hearthwire  hearthwire-helper'"),
     ("Conflicts With", "hearthwire-helper", "Conflicts With is 'hearthwire-helper', expected"),
@@ -481,14 +486,21 @@ def test_the_relations_must_be_exactly_the_widgets_and_the_helpers(system, tmp_p
     assert any(expected in line for line in _failures(completed)), completed.stderr
 
 
-@pytest.mark.parametrize("name", ["hearthwire-helper", "hearthwire"])
-def test_the_helper_and_widget_names_must_resolve_to_the_app(system, tmp_path, name):
+def test_the_helper_name_must_resolve_to_the_app(system, tmp_path):
     # pacman finds no package of that name and no provider.
-    (tmp_path / "provides").write_text("".join(line + "\n" for line in PROVIDES.splitlines()
-                                               if not line.startswith(name + " ")), encoding="utf-8")
+    (tmp_path / "provides").write_text("", encoding="utf-8")
     completed = system[3]()
     assert completed.returncode == 1
-    assert any(f"{name} is '', expected hearthwire-hyprland" in line
+    assert any("hearthwire-helper is '', expected hearthwire-hyprland" in line
+               for line in _failures(completed)), completed.stderr
+
+
+def test_the_widget_name_must_not_resolve_to_the_app(system, tmp_path):
+    # The app providing hearthwire: pacman answers the name with the app (diagnose-coinstall).
+    (tmp_path / "provides").write_text(PROVIDES + "hearthwire hearthwire-hyprland\n", encoding="utf-8")
+    completed = system[3]()
+    assert completed.returncode == 1
+    assert any("hearthwire is 'hearthwire-hyprland', expected no package (one package per computer)" in line
                for line in _failures(completed)), completed.stderr
 
 
@@ -498,7 +510,7 @@ def test_a_separate_widget_package_next_to_the_app_fails(system):
     packages.write_text(INSTALLED + f"hearthwire {VERSION}-1\n", encoding="utf-8")
     completed = run()
     assert completed.returncode == 1
-    assert any("hearthwire is 'hearthwire', expected hearthwire-hyprland" in line
+    assert any("hearthwire is 'hearthwire', expected no package (one package per computer)" in line
                for line in _failures(completed)), completed.stderr
 
 

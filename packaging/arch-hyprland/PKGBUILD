@@ -11,10 +11,11 @@
 #
 # One Hearthwire package per computer: this package also carries every file
 # of the Plasma widget's package, hearthwire (the helper, the plasmoid, its
-# icons and alert events; they do nothing without Plasma), so it provides
-# hearthwire and the 1.2 hearthwire-helper of its own version and conflicts
-# with both: pacman offers to remove an installed one when this package comes
-# in. With Plasma, the widget runs from these files.
+# icons and alert events; they do nothing without Plasma), so it conflicts
+# with hearthwire and the 1.2 hearthwire-helper and provides the helper of its
+# own version: pacman offers to remove an installed one when this package
+# comes in, and refuses both packages in one transaction. With Plasma, the
+# widget runs from these files.
 #
 # The package installs files only: no install scriptlet runs, and removing
 # it never touches anything in a home folder (the Omarchy extras you turned
@@ -74,9 +75,12 @@ optdepends=(
   'kwallet: the Plasma widget: Unlock with KDE Wallet (kwallet-query)'
   'qt6-tools: the Plasma widget: Unlock with KDE Wallet (qdbus6)'
 )
-# The widget package and the 1.2 helper package, exactly this version: this
-# package takes the place of both (plan 027 section 1).
-provides=("hearthwire=$pkgver-$pkgrel" "hearthwire-helper=$pkgver-$pkgrel")
+# This package takes the place of the widget package and the 1.2 helper
+# package (plan 027 section 1): it provides the helper of exactly this
+# version and conflicts with both. It never provides hearthwire: pacman would
+# then drop the widget package from a transaction with both and install this
+# one alone, instead of refusing the pair.
+provides=("hearthwire-helper=$pkgver-$pkgrel")
 conflicts=('hearthwire' 'hearthwire-helper')
 replaces=('hearthwire-helper')
 # No separate -debug package: the release ships this one file per build.

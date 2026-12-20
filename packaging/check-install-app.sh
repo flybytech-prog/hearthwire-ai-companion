@@ -2,9 +2,11 @@
 # After hearthwire-hyprland alone is installed in a fresh Arch container:
 # check every file the app package installs (path, type, mode, owner root),
 # the helper and the Plasma widget's files inside it (task 027: one package
-# per computer; it provides hearthwire and hearthwire-helper of exactly its
-# own version, conflicts with both and replaces hearthwire-helper, so neither
-# is installed as a package of its own; the plasmoid's file list is the
+# per computer; it provides hearthwire-helper of exactly its own version,
+# conflicts with hearthwire and hearthwire-helper and replaces
+# hearthwire-helper, so neither is installed as a package of its own, and it
+# never provides hearthwire, so pacman refuses the widget package next to it
+# even in one transaction; the plasmoid's file list is the
 # source tree's plasmoid/ next to this script), the folders above
 # hearthwire-askpass (the helper
 # takes askpass only from a root-owned path no one else can write to), the
@@ -171,24 +173,30 @@ installed() {
 }
 if command -v pacman >/dev/null 2>&1; then
     installed "$app"
-    # The helper and the widget are inside: pacman answers the names
-    # hearthwire-helper and hearthwire with the package that provides them, the
-    # app (a separate package would answer with its own name).
-    for name in hearthwire-helper hearthwire; do
-        provider=$(pacman -Qq "$name" 2>/dev/null || true)
-        if [ "$provider" = "$app" ]; then
-            pass "$name is provided by $app"
-        else
-            fail "$name is '$provider', expected $app (inside it, no separate package)"
-        fi
-    done
-    # Exactly the relations of plan 027 section 1: the widget and the 1.2
-    # helper package of the app's own VERSION-RELEASE (pacman -Qi joins the
-    # values with two spaces, in the PKGBUILD's order).
+    # The helper is inside: pacman answers the name hearthwire-helper with the
+    # package that provides it, the app (a separate package would answer with
+    # its own name).
+    provider=$(pacman -Qq hearthwire-helper 2>/dev/null || true)
+    if [ "$provider" = "$app" ]; then
+        pass "hearthwire-helper is provided by $app"
+    else
+        fail "hearthwire-helper is '$provider', expected $app (inside it, no separate package)"
+    fi
+    # The widget's files are inside too, but the name hearthwire answers
+    # nothing: no widget package, and the app does not provide it (pacman
+    # would then install the app alone from a transaction with both).
+    if found=$(pacman -Qq hearthwire 2>/dev/null); then
+        fail "hearthwire is '$found', expected no package (one package per computer)"
+    else
+        pass "no hearthwire next to $app"
+    fi
+    # Exactly the relations of plan 027 section 1: the 1.2 helper package of
+    # the app's own VERSION-RELEASE (pacman -Qi joins the values with two
+    # spaces, in the PKGBUILD's order).
     release=$(pacman -Q "$app" 2>/dev/null || true)
     release=${release#"$app "}
     info=$(LC_ALL=C pacman -Qi "$app" 2>/dev/null || true)
-    for pair in "Provides|hearthwire=$release  hearthwire-helper=$release" \
+    for pair in "Provides|hearthwire-helper=$release" \
         "Conflicts With|hearthwire  hearthwire-helper" "Replaces|hearthwire-helper"; do
         field=${pair%%|*}
         want=${pair#*|}
