@@ -28,6 +28,26 @@ MEMBERSHIP_KEY = "cursorAuth/stripeMembershipType"
 ACCESS_SERVICE = "cursor-access-token"
 REFRESH_SERVICE = "cursor-refresh-token"
 
+# Cursor 3.27 and later store the editor's tokens as `cursor-safe-storage:v1:`
+# followed by ciphertext from Electron's safe storage, whose key belongs to
+# Cursor alone. A sealed value is a sign-in that can't be read, not a token,
+# so it is never sent anywhere (no Bearer, no refresh). From
+# burakgon/ai-usage-kde-widget #4 (MIT).
+SEALED_VALUE_PREFIX = "cursor-safe-storage:"
+SEALED_MESSAGE = (
+    "Cursor's editor sign-in is encrypted and can't be read. "
+    "Signing in to the Cursor CLI (`agent login`) may help."
+)
+
+
+def is_sealed(value: Optional[str]) -> bool:
+    return bool(value) and value.startswith(SEALED_VALUE_PREFIX)
+
+
+@dataclass(frozen=True)
+class SealedLogin:
+    """Cursor is signed in, but only with sealed values and no readable login."""
+
 
 @dataclass(frozen=True)
 class CursorCredentialSource:
@@ -64,14 +84,23 @@ class CursorAuthStore:
             Path.home() / ".cursor" / "User" / "globalStorage" / "state.vscdb",
         ]
 
-    def load(self) -> Optional[CursorCredentials]:
+    def load(self) -> CursorCredentials | SealedLogin | None:
         keychain_access = non_empty(self.secrets.lookup(ACCESS_SERVICE))
         keychain_refresh = non_empty(self.secrets.lookup(REFRESH_SERVICE))
+        # One sealed value seals the whole login: the other is not used alone,
+        # or a refreshed token would be written back unsealed beside it.
+        sealed = is_sealed(keychain_access) or is_sealed(keychain_refresh)
+        if sealed:
+            keychain_access = keychain_refresh = None
         for path in self.database_paths():
             sqlite_access = non_empty(self.sqlite.read(path, ACCESS_KEY))
             sqlite_refresh = non_empty(self.sqlite.read(path, REFRESH_KEY))
             if sqlite_access is None and sqlite_refresh is None:
                 continue
+            if is_sealed(sqlite_access) or is_sealed(sqlite_refresh):
+                # The editor's sign-in; a readable keychain (CLI) login wins.
+                sealed = True
+                break
             membership = (self.sqlite.read(path, MEMBERSHIP_KEY) or "").lower()
             sqlite_subject = self._subject(sqlite_access)
             keychain_subject = self._subject(keychain_access)
@@ -104,7 +133,7 @@ class CursorAuthStore:
                     expected_access_token=keychain_access,
                 ),
             )
-        return None
+        return SealedLogin() if sealed else None
 
     def needs_refresh(self, access_token: Optional[str]) -> bool:
         expiration = jwt_expiration(access_token or "")
@@ -169,10 +198,12 @@ class CursorProvider:
         self._sent_refresh_tokens: dict[str, Optional[ProviderUsage]] = {}
 
     def is_configured(self) -> bool:
-        return self._auth.load() is not None
+        return isinstance(self._auth.load(), CursorCredentials)
 
     def fetch(self) -> ProviderUsage:
         credentials = self._auth.load()
+        if isinstance(credentials, SealedLogin):
+            return unauthenticated(PROVIDER_ID, DISPLAY, ICON, SEALED_MESSAGE)
         if credentials is None:
             return unauthenticated(
                 PROVIDER_ID, DISPLAY, ICON,

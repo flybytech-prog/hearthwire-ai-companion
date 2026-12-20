@@ -43,8 +43,11 @@ or streamed) fails the request instead of being read into memory.
 
 `Retry-After` accepts seconds or an HTTP date and defaults to five minutes
 when missing or unparseable. The resulting cooldown is clamped to between now
-and 24 hours from now.
-Cooldowns are held in Plasma memory and are not written to disk.
+and one hour from now (task 030; it was 24 hours), so a bad header can't
+park a provider for long. GitHub's `x-ratelimit-reset` (epoch seconds) gets
+the same clamp.
+Cooldowns are held in Plasma memory and are not written to disk, except
+Claude Code's read pace, which every helper run shares (see Claude Code).
 
 Every provider clamps a window's `used_percent` to 0..100 before it reaches
 the snapshot (task 028), so "Used" and "Left" modes always agree. A provider
@@ -96,6 +99,33 @@ change and must be called out in review.
 The `user:profile` scope is required when scope metadata exists.
 `CLAUDE_CODE_OAUTH_TOKEN` setup tokens are intentionally ignored.
 
+Read pace (task 030, from burakgon/ai-usage-kde-widget #5, MIT). Anthropic
+answers frequent usage reads with long runs of `429`s, so the helper reads
+Claude at most once per 15 minutes, counted across every helper run (the
+widget's, the Hyprland app's, whose reply also feeds the bar file, and each
+manual refresh). Within the
+15 minutes a run sends nothing and returns the last reading unchanged:
+status `ok`, with the `last_updated` of the read that produced it. A `429`
+waits for its `Retry-After` (at most an hour) or the backoff, whichever is
+later: 5 minutes, doubling with each consecutive `429` (10, 20, 40) up to 60.
+Meanwhile each run returns the same `rate_limited` reply with that
+`retry_at`, and sends nothing. A good read resets the backoff; any other
+failure starts no wait. A window of the last reading that has reset since
+ends the 15-minute wait (one extra read per reset). A new sign-in (the
+credentials file rewritten, by inode, modification time and size) ends any wait,
+also one that finishes while a read is under way; only the run's own token
+refresh is not taken for a new sign-in. Runs take turns under a
+cross-process lock (`claude.read.lock`, up to 30 seconds; a run that can't
+get its turn reports `transient`). The pace lives in a private file, see
+[Privacy](privacy.md). No JSON fields change.
+
+A usage `403` whose body has `error.details.error_code` =
+`oauth_not_allowed_for_organization` is the organization's own setting:
+it reports `unauthenticated` with "Your Claude organization doesn't allow
+OAuth sign-ins, so its usage can't be read. Signing in again won't change
+this." The refresh token is not spent and the sign-in is left as it is.
+Any other `401`/`403` still tries one refresh.
+
 ## Codex
 
 - Auth: `$CODEX_HOME/auth.json` exclusively when set; otherwise
@@ -130,6 +160,17 @@ failure is reported at once. Each helper run sends a given refresh token at
 most once. The access token is written back with compare-before-write against
 the value as read (surrounding whitespace ignored).
 
+Cursor 3.27 and later seal the editor's sign-in: its `state.vscdb` values
+start with `cursor-safe-storage:` (`v1:` today) followed by ciphertext only
+Cursor can open. A sealed value is never sent anywhere (no `Bearer`, no
+refresh), and one sealed value seals the whole login. A readable Secret
+Service login (the Cursor CLI's) is used instead when present; otherwise
+the provider reports `unauthenticated` with "Cursor's editor sign-in is
+encrypted and can't be read. Signing in to the Cursor CLI (`agent login`)
+may help." It helps when the CLI keeps its login in the Secret Service; the
+CLI's file login (`~/.config/cursor/auth.json`) is not read yet (planned
+for 2.0).
+
 ## Antigravity
 
 - Auth: Secret Service service `gemini`, username `antigravity`
@@ -161,6 +202,12 @@ The derived access-token cache is documented in [Privacy](privacy.md).
 
 Unlimited and zero-entitlement buckets are not rendered.
 
+GitHub sends its rate limits as `429`, or as `403` with
+`x-ratelimit-remaining: 0` or a `Retry-After`. Both report `rate_limited`
+(the last good reading stays), never "token expired". The wait is the
+`Retry-After`, else `x-ratelimit-reset`, else five minutes, at most an hour.
+Any other `401`/`403` reports the token as expired.
+
 ## Devin
 
 - Auth: `~/.local/share/devin/credentials.toml`, then the Linux Devin
@@ -171,6 +218,10 @@ Unlimited and zero-entitlement buckets are not rendered.
 - Metrics: Daily, Weekly
 
 A usage `429` reports `rate_limited` with its `Retry-After`.
+
+Proto3 JSON leaves out zero values, so a quota with a reset time
+(`*QuotaResetAtUnix`) but no `*QuotaRemainingPercent` has none left: it is
+shown as 100 % used, not dropped or reported as a changed response.
 
 ## Grok
 
@@ -2255,12 +2306,12 @@ begin with `HEARTHWIRE_`, so no program the helper starts ever sees them.
 | `updatedAt` | write time, `YYYY-MM-DDTHH:MM:SSZ` (UTC) |
 | `ready` | true only for status `ok` |
 | `tierLabel` | the plan as a fixed tier: `Free`, `Go`, `Plus`, `Pro`, `Individual`, `Max`, `Ultra`, `Team`, `Business`, `Enterprise`, `Edu` or `SuperGrok` (case and spaces ignored, `_` counts as a space, and a trailing 1-3 digit `Nx` suffix such as `5x` or `20x` is dropped; the aliases `hobby` is `Free`, `prolite`, `pro+` and `Individual Pro` are `Pro`, `Teams` is `Team` and `SuperGrok Heavy` is `SuperGrok`); any other plan name is `Other`, no plan is `""` |
-| `limits` | at most 16 entries, each exactly `{"label":S,"percent":F,"resetsAt":S}`. `percent` is the used fraction 0.0 to 1.0 (`used_percent / 100`, clamped, 4 decimals); `label` is the window caption, or `Limit`; `resetsAt` is `YYYY-MM-DDTHH:MM:SSZ` (UTC) or `""`. |
-| `limitsStale` | `false` |
+| `limits` | at most 16 entries, each exactly `{"label":S,"percent":F,"resetsAt":S}`. `percent` is the used fraction 0.0 to 1.0 (`used_percent / 100`, clamped, 4 decimals); `label` is the window caption, or `Limit`; a caption `<Name> · <N>h` or `<Name> · <N>d` (Claude's and Codex's `Session · 5h`, `Weekly · 7d`) is written `<Name> (<N>-hour)` / `<Name> (<N>-day)`, the form Omarchy's panel reads as Session and Weekly (task 030); `resetsAt` is `YYYY-MM-DDTHH:MM:SSZ` (UTC) or `""`. |
+| `limitsStale` | true when the status is `ok` and the reading (`last_updated`) is more than 20 minutes old at write time (Claude's 15-minute read pace plus a margin), else `false` |
 | `limitsFetchedAt` | the reading's `last_updated` as integer epoch milliseconds, `0` when unknown |
-| `retryAdvised` | true only for failure kind `transient` or `rate_limited` |
+| `retryAdvised` | always `false` (task 030: `true` makes Omarchy start its update script for our id every 30 s, and that script has no collector for it; the app's own refresh retries) |
 | `usageStatusText` | fixed text: `""` for ok; `Waiting for auth` for unauthenticated; `Sign-in expired` for an authentication failure; otherwise `<Name> limits unavailable` |
-| `authHelpText` | one fixed English line |
+| `authHelpText` | "Sign in with the provider CLI, then Hearthwire shows its limits here." for unauthenticated or an authentication failure; "These numbers may be out of date: Hearthwire hasn't refreshed them recently." when `limitsStale` (Omarchy shows its "not current" mark only with a non-empty help text and uses it as the hover text); otherwise `""` |
 | `hasLocalStats`, `hasPromptStats` | always `false` (a missing key reads as true in Omarchy's panel) |
 
   Omarchy's stats keys are left out on purpose (the panel defaults them).

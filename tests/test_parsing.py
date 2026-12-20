@@ -45,11 +45,18 @@ def test_retry_after_and_jwt_expiration():
     )
 
 
-def test_retry_after_is_clamped_to_a_day_and_never_raises():
+def test_retry_after_is_clamped_to_an_hour_and_never_raises():
+    # Task 030: a Retry-After is waited for at most an hour (was a day), so a
+    # bad or hostile header can't park a provider for long. From
+    # burakgon/ai-usage-kde-widget #4 (MIT).
     now = datetime(2027, 1, 15, tzinfo=timezone.utc)
-    day = timedelta(hours=24)
-    for value in ("inf", "1e20", "Fri, 31 Dec 9999 23:59:59 GMT", "86401"):
-        assert retry_datetime(value, now) - now == day, value
+    hour = timedelta(hours=1)
+    for value in (
+        "inf", "1e20", "Fri, 31 Dec 9999 23:59:59 GMT", "86401", "3601",
+        "Fri, 15 Jan 2027 05:00:00 GMT",
+    ):
+        assert retry_datetime(value, now) - now == hour, value
+    assert retry_datetime("3600", now) - now == hour
     for value in ("-5", "-inf", "Wed, 21 Oct 2015 07:28:00 GMT"):
         assert retry_datetime(value, now) == now, value
     for value in ("nan", None, "", "   ", "garbage", "Fri, 99 Foo"):

@@ -84,9 +84,25 @@ regular file, and is owned by the current user.
 
 To keep two helper runs from refreshing the same token, the helper creates
 empty lock files named `<provider>.lock` in `$XDG_RUNTIME_DIR/hearthwire/`
-(falling back to `<temp dir>/hearthwire-<uid>/`). The directory is mode
+(falling back to `<temp dir>/hearthwire-<uid>/` when `XDG_RUNTIME_DIR` is
+unset, relative, or not a folder owned by you and closed to everyone else).
+The directory is mode
 `0700` and each file is mode `0600`. The files hold no data; only their
-advisory lock is used.
+advisory lock is used. Claude Code's paced reads (task 030) take turns under
+`claude.read.lock` in the same directory.
+
+Claude Code's read pace is kept in `claude-pacing.json` in that directory
+(mode `0600`), so the widget, the app and manual refreshes together read
+Claude at most once per 15 minutes. It holds the last Claude reading field
+by field (plan, windows with their percent and reset time, the extra-usage
+amount), when the next read may happen, how many `429`s came in a row, and
+the credentials file's inode, modification time and size (to notice a new
+sign-in). It never holds a token, a raw response, a file path or an account
+name. It is usually in the runtime folder, which is cleared at log-out; in
+the temp-folder fallback it stays until that folder is cleaned. Deleting it
+only allows the next read at once. It is written as a new file that replaces
+whatever is at its name, never through a link, and a non-file there (a link,
+a pipe, a folder) is ignored when reading.
 
 To find CLIs and profile directories, the helper may start the user's login
 shell once per run. That shell prints only the allow-listed variables
@@ -1491,8 +1507,11 @@ after each usage refresh:
   `~/.local/state/hearthwire/bar/usage.json`, which the bar module reads.
 
 What is in them: the provider's display name followed by "(Hearthwire)", the
-plan name, for each limit its caption, the percent used and the reset time,
-the time of the reading, and a fixed sentence such as "Waiting for auth". The
+plan name, for each limit its caption (`Session · 5h` is written
+`Session (5-hour)`, the form Omarchy reads), the percent used and the reset
+time, the time of the reading, whether that reading is out of date, and fixed
+sentences such as "Waiting for auth" or "These numbers may be out of date:
+Hearthwire hasn't refreshed them recently." The
 bar file holds the highest percent used over all tracked providers, a colour
 class (normal, warn, critical) and a tooltip with one line per provider.
 
@@ -1514,8 +1533,10 @@ How long: the files stay until you switch the item off or remove it. Turning
 the Agents panel off, or one provider off, deletes those records at once.
 **Remove** of the bar module deletes the bar file. The files hold only the
 latest reading; nothing older is kept. They are updated only while the app
-runs, so with the app closed they go stale: the bar shows `–` after 30
-minutes without an update.
+runs, so with the app closed they go stale: the bar shows `–` after 125
+minutes without an update. Omarchy's panel has no such rule: a record is
+marked out of date only when it was written with an old reading, so with the
+app closed the panel keeps showing the last numbers without a mark.
 
 Who can read them: you, and any program running as you. Omarchy's panel shows
 the records to whoever sees your screen. If you turn on Omarchy's own agent

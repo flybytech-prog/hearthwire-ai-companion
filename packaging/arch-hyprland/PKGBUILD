@@ -6,7 +6,7 @@
 # yourself from the same source tarball as the widget's package
 # (packaging/arch/PKGBUILD):
 #
-#   packaging/source-archive.sh v1.3.0 packaging/arch-hyprland
+#   packaging/source-archive.sh v1.3.1 packaging/arch-hyprland
 #   cd packaging/arch-hyprland && makepkg -si
 #
 # One Hearthwire package per computer: this package also carries every file
@@ -22,7 +22,7 @@
 # on in Settings have their own Remove).
 
 pkgname=hearthwire-hyprland
-pkgver=1.3.0
+pkgver=1.3.1
 pkgrel=1
 pkgdesc="AI companion app for Hyprland and Omarchy: AI subscription usage meters and chats with AI sites"
 arch=('x86_64')

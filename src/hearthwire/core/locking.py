@@ -25,9 +25,23 @@ class CredentialLockTimeout(Exception):
 def lock_directory(environ: Optional[Mapping[str, str]] = None) -> Path:
     values = os.environ if environ is None else environ
     runtime = values.get("XDG_RUNTIME_DIR") or ""
-    if runtime and os.path.isabs(runtime) and os.path.isdir(runtime):
+    if runtime and os.path.isabs(runtime) and _owned_and_closed(runtime):
         return Path(runtime) / "hearthwire"
     return Path(tempfile.gettempdir()) / f"hearthwire-{os.getuid()}"
+
+
+def _owned_and_closed(directory: str) -> bool:
+    """True for a directory owned by this user with no group or other bits.
+    Any other XDG_RUNTIME_DIR counts as missing (task 030 audit-1 L1)."""
+    try:
+        info = os.stat(directory)
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == os.getuid()
+        and info.st_mode & 0o077 == 0
+    )
 
 
 def _private_directory(directory: Path) -> bool:
@@ -49,16 +63,23 @@ def _private_directory(directory: Path) -> bool:
     )
 
 
-def _open_lock_file(provider_id: str, environ: Optional[Mapping[str, str]]) -> int:
-    """Return a descriptor for the lock file, or -1 when locking is unavailable."""
+def private_state_directory(environ: Optional[Mapping[str, str]] = None) -> Optional[Path]:
+    """The lock directory, created 0700 if missing, or None unless it is a real
+    directory owned by this user and closed to everyone else."""
     directory = lock_directory(environ)
-    if not _private_directory(directory):
+    return directory if _private_directory(directory) else None
+
+
+def _open_lock_file(name: str, environ: Optional[Mapping[str, str]]) -> int:
+    """Return a descriptor for the lock file, or -1 when locking is unavailable."""
+    directory = private_state_directory(environ)
+    if directory is None:
         return -1
     flags = os.O_RDWR | os.O_CREAT
     flags |= getattr(os, "O_NOFOLLOW", 0)
     flags |= getattr(os, "O_CLOEXEC", 0)
     try:
-        descriptor = os.open(directory / f"{provider_id}.lock", flags, 0o600)
+        descriptor = os.open(directory / name, flags, 0o600)
     except OSError:
         return -1
     try:
@@ -89,7 +110,40 @@ def credential_lock(
     """
     if provider_id not in PROVIDER_IDS:
         raise ValueError("Unsupported provider for credential lock.")
-    descriptor = _open_lock_file(provider_id, environ)
+    with _file_lock(f"{provider_id}.lock", timeout, environ, sleep, monotonic):
+        yield
+
+
+@contextmanager
+def read_lock(
+    provider_id: str,
+    *,
+    timeout: float = 30.0,
+    environ: Optional[Mapping[str, str]] = None,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> Iterator[None]:
+    """Serialize one provider's paced usage reads across processes (task 030).
+
+    A separate file from the credential lock, so a read that refreshes its
+    token can take the credential lock inside it. Same fallback: without a
+    safe lock file the body runs unlocked.
+    """
+    if provider_id not in PROVIDER_IDS:
+        raise ValueError("Unsupported provider for read lock.")
+    with _file_lock(f"{provider_id}.read.lock", timeout, environ, sleep, monotonic):
+        yield
+
+
+@contextmanager
+def _file_lock(
+    name: str,
+    timeout: float,
+    environ: Optional[Mapping[str, str]],
+    sleep: Callable[[float], None],
+    monotonic: Callable[[], float],
+) -> Iterator[None]:
+    descriptor = _open_lock_file(name, environ)
     if descriptor < 0:
         yield
         return

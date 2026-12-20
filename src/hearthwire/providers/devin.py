@@ -205,8 +205,12 @@ class DevinProvider:
         plan_info = plan_status.get("planInfo")
         plan_info = plan_info if isinstance(plan_info, dict) else {}
         hides_daily = plan_info.get("hideDailyQuota") is True
-        daily_remaining = number(plan_status.get("dailyQuotaRemainingPercent"))
-        weekly_remaining = number(plan_status.get("weeklyQuotaRemainingPercent"))
+        daily_remaining = _remaining_percent(
+            plan_status, "dailyQuotaRemainingPercent", "dailyQuotaResetAtUnix",
+        )
+        weekly_remaining = _remaining_percent(
+            plan_status, "weeklyQuotaRemainingPercent", "weeklyQuotaResetAtUnix",
+        )
         weekly_reset = provider_datetime(plan_status.get("weeklyQuotaResetAtUnix"))
         windows: list[UsageWindow] = []
         if not hides_daily and daily_remaining is not None:
@@ -254,3 +258,13 @@ class DevinProvider:
             if value.tzinfo is None
             else value.astimezone(timezone.utc)
         )
+
+
+def _remaining_percent(plan_status: dict, share_key: str, reset_key: str) -> Optional[float]:
+    """The share of a quota left. Proto3 JSON leaves out a zero, so a quota
+    with a reset time and no share has none left (fully used). Ported from
+    burakgon/ai-usage-kde-widget #4 (MIT)."""
+    value = plan_status.get(share_key)
+    if value is None:
+        return 0.0 if provider_datetime(plan_status.get(reset_key)) is not None else None
+    return number(value)

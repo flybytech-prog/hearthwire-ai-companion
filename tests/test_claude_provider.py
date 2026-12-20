@@ -140,7 +140,10 @@ def test_claude_retries_401_and_persists_rotated_credentials(tmp_path):
     assert saved["claudeAiOauth"]["refreshToken"] == "new-refresh"
 
 
-def test_claude_429_reports_retry_without_persisting_backend_cooldown():
+def test_claude_429_waits_out_its_backoff_before_the_next_read():
+    # Task 030 item 2: this used to read again at once (no cooldown kept by
+    # the helper). Now the first 429 waits at least 5 minutes, also when
+    # Retry-After asks for less, and no request is sent meanwhile.
     credentials, store = _credentials()
     calls = 0
 
@@ -159,9 +162,10 @@ def test_claude_429_reports_retry_without_persisting_backend_cooldown():
     second = provider.fetch()
 
     assert first.status == ProviderStatus.RATE_LIMITED
-    assert first.retry_at == NOW + timedelta(seconds=120)
+    assert first.retry_at == NOW + timedelta(minutes=5)
     assert second.status == ProviderStatus.RATE_LIMITED
-    assert calls == 2
+    assert second.retry_at == NOW + timedelta(minutes=5)
+    assert calls == 1
 
 
 def test_claude_invalid_grant_is_authentication_failure():
@@ -261,7 +265,11 @@ def test_claude_concurrent_instances_send_one_refresh(tmp_path):
     assert posts == ["old-refresh"]
     assert results["first"].status == ProviderStatus.OK
     assert results["second"].status == ProviderStatus.OK
-    assert seen == ["Bearer new-access", "Bearer new-access"]
+    # Task 030 item 2: the second run waits for the first's read and then
+    # shows that reading instead of reading Claude again (15-minute pace).
+    # The first run's own token refresh is not taken for a new sign-in.
+    assert seen == ["Bearer new-access"]
+    assert results["second"].windows == results["first"].windows
     assert _saved_tokens(path) == ("new-access", "new-refresh")
 
 

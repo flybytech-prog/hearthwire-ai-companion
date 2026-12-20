@@ -6,7 +6,7 @@
 %global plugin io.github.flybytechprog.hearthwire
 
 Name:           hearthwire
-Version:        1.3.0
+Version:        1.3.1
 Release:        1%{?dist}
 Summary:        AI companion for KDE Plasma 6 with AI usage meters and AI chats
 
@@ -105,6 +105,12 @@ install -Dpm 0644 assets/hearthwire.notifyrc %{buildroot}%{_datadir}/knotificati
 %{_datadir}/knotifications6/hearthwire.notifyrc
 
 %changelog
+* Sun Dec 20 2026 flybytech-prog <104578369+flybytech-prog@users.noreply.github.com> - 1.3.1-1
+- Helper fixes: Claude reads are paced and a rate limit is no longer an
+  error, Cursor's encrypted editor sign-in is reported clearly, Copilot
+  rate limits are reported as such, Devin 100% usage is shown correctly
+- Omarchy Agents panel fixes (no change for Fedora)
+
 * Fri Dec 18 2026 flybytech-prog <104578369+flybytech-prog@users.noreply.github.com> - 1.3.0-1
 - Helper fixes: provider fixes (Devin rate limit, Grok, Cursor, Antigravity,
   Claude credentials file), used % kept within 0..100, a missing KDE Wallet

@@ -1,0 +1,9 @@
+{
+  "userStatus": {
+    "planStatus": {
+      "dailyQuotaResetAtUnix": 1800000000,
+      "weeklyQuotaResetAtUnix": 1800100000,
+      "planInfo": {"planName": "Teams", "hideDailyQuota": false}
+    }
+  }
+}

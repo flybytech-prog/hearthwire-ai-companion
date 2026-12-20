@@ -18,7 +18,7 @@ from test_frontend import mutant
 # caption has markup: "limit"), Copilot's name has markup (its id), Devin -5 -> 0 and 59.5 -> 60 (newline: "limit").
 FIXTURE_BAR = {
     "format": "hearthwire-bar", "version": 1, "updatedAt": "2026-11-30T12:34:56Z", "text": "100%",
-    "tooltip": "Claude Code: Session 42%, Weekly 89%\nCodex: limit 100%\nCursor: Waiting for auth\n"
+    "tooltip": "Claude Code: Session (5-hour) 42%, Weekly (7-day) 89%\nCodex: limit 100%\nCursor: Waiting for auth\n"
                "copilot: Sign-in expired\nDevin: Daily 0%, limit 60%",
     "class": "critical",
 }
@@ -102,7 +102,7 @@ def test_strings_outside_the_charset_are_replaced(panel):
 
 
 BAR_MUTATIONS = {
-    "labels unchecked": ("parts.append(f\"{_plain(window.get('caption'), RECORD_CHARSET, 'limit')} {whole}%\")",
+    "labels unchecked": ("parts.append(f\"{_plain(_label(window.get('caption')), RECORD_CHARSET, 'limit')} {whole}%\")",
                          "parts.append(f\"{window.get('caption')} {whole}%\")"),
     "names unchecked": ('        name = _plain(provider.get("display_name"), RECORD_CHARSET, str(provider["provider_id"]))',
                         '        name = str(provider.get("display_name"))'),

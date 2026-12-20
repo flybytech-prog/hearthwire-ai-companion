@@ -17,9 +17,9 @@
    "available_metrics": ["session", "weekly"],
    "billing_usage": {"kind": "bounded_spend", "used_amount": 12.5, "limit_amount": 50.0, "currency_code": "USD"},
    "windows": [
-    {"caption": "Session", "kind": "session", "used_percent": 42.0, "color": "#3daee9",
+    {"caption": "Session · 5h", "kind": "session", "used_percent": 42.0, "color": "#3daee9",
      "resets_at": "2026-12-01T03:00:00+00:00"},
-    {"caption": "Weekly", "kind": "weekly", "used_percent": 88.5, "color": "#da4453",
+    {"caption": "Weekly · 7d", "kind": "weekly", "used_percent": 88.5, "color": "#da4453",
      "resets_at": "2026-12-05T10:30:00+02:00"}
    ]
   },
