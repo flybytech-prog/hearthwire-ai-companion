@@ -15,6 +15,7 @@ import fcntl
 import json
 import os
 import stat
+import threading
 from datetime import datetime, timedelta, timezone
 
 from conftest import fixture
@@ -329,3 +330,61 @@ def test_a_window_that_has_reset_ends_the_wait(tmp_path):
     assert still.last_updated == T0
     assert after.last_updated == T0 + timedelta(minutes=2)
     assert after.windows[0].resets_at == datetime(2027, 1, 15, 5, 2, tzinfo=timezone.utc)
+
+
+
+# --- round 3 (audit-1) -----------------------------------------------------------
+
+def test_a_link_at_the_pacing_path_is_replaced_never_written_through(tmp_path):
+    # Audit-1 L1: a symlink planted at the state path (say, to a sign-in
+    # file) must be replaced by the state file; its target stays as it was.
+    path = _credentials_file(tmp_path)
+    stand_in = tmp_path / "stand-in.json"
+    stand_in.write_text('{"sanitized": "stand-in"}', encoding="utf-8")
+    stand_in.chmod(0o600)
+    before = stand_in.read_bytes()
+    _run(path, Server(_usage_reply(503, {})), T0)  # creates the lock directory
+    _state_file().symlink_to(stand_in)
+
+    _run(path, Server(_usage_reply()), T0)
+
+    assert stand_in.read_bytes() == before
+    assert not _state_file().is_symlink()
+    assert stat.S_IMODE(os.lstat(_state_file()).st_mode) == 0o600
+
+
+def test_a_fifo_at_the_pacing_path_never_blocks_a_read(tmp_path):
+    # Audit-1 L2: opening a FIFO without O_NONBLOCK waits for a writer, while
+    # holding the read lock. It must be refused at once.
+    path = _credentials_file(tmp_path)
+    _run(path, Server(_usage_reply(503, {})), T0)
+    os.mkfifo(_state_file(), 0o600)
+    server = Server(_usage_reply())
+    results = []
+    run = threading.Thread(target=lambda: results.append(_run(path, server, T0)), daemon=True)
+
+    run.start()
+    run.join(5)
+    blocked = run.is_alive()
+    if blocked:  # Red: release the blocked open so the run can end.
+        os.close(os.open(_state_file(), os.O_WRONLY | os.O_NONBLOCK))
+        run.join(5)
+
+    assert not blocked
+    assert results and results[0].status == ProviderStatus.OK
+    assert server.calls == 1
+
+
+def test_a_rewrite_that_keeps_inode_and_time_but_not_size_is_a_new_sign_in(tmp_path):
+    # Audit-1 optional: the size joins the login stamp (as upstream).
+    path = _credentials_file(tmp_path)
+    server = Server(_usage_reply(), _usage_reply())
+    _run(path, server, T0)
+    info = os.stat(path)
+
+    _credentials_file(tmp_path, access="sanitized-a-longer-other-account")
+    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    assert os.stat(path).st_ino == info.st_ino
+    _run(path, server, T0 + timedelta(minutes=1))
+
+    assert server.calls == 2

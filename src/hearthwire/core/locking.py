@@ -25,9 +25,23 @@ class CredentialLockTimeout(Exception):
 def lock_directory(environ: Optional[Mapping[str, str]] = None) -> Path:
     values = os.environ if environ is None else environ
     runtime = values.get("XDG_RUNTIME_DIR") or ""
-    if runtime and os.path.isabs(runtime) and os.path.isdir(runtime):
+    if runtime and os.path.isabs(runtime) and _owned_and_closed(runtime):
         return Path(runtime) / "hearthwire"
     return Path(tempfile.gettempdir()) / f"hearthwire-{os.getuid()}"
+
+
+def _owned_and_closed(directory: str) -> bool:
+    """True for a directory owned by this user with no group or other bits.
+    Any other XDG_RUNTIME_DIR counts as missing (task 030 audit-1 L1)."""
+    try:
+        info = os.stat(directory)
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == os.getuid()
+        and info.st_mode & 0o077 == 0
+    )
 
 
 def _private_directory(directory: Path) -> bool:

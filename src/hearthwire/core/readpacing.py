@@ -4,8 +4,9 @@ Anthropic answers frequent usage reads with long runs of 429s. The widget,
 the Hyprland app and each manual refresh start their own helper run, so a
 limit kept in one front end's memory still lets the others read. The pace
 is therefore kept here, in one small private file per provider under the
-lock directory (``$XDG_RUNTIME_DIR/hearthwire/``, mode 0700; the file is
-0600 and is gone after a reboot or log-out):
+lock directory (usually ``$XDG_RUNTIME_DIR/hearthwire/``, cleared at
+log-out; mode 0700; the file is 0600, written as a new file that replaces
+whatever is at its name and never through a link):
 
 - after a good read, the next read waits ``interval``; until then each run
   gets that reading back, as it was (its ``last_updated`` unchanged),
@@ -139,7 +140,12 @@ class ReadPacing:
             "wait_until": _iso(state.get("wait_until")),
             "reply": _usage_dict(reply) if isinstance(reply, ProviderUsage) else None,
         }
-        atomic_write_private(path, json.dumps(document, separators=(",", ":")) + "\n")
+        # Never through a link planted at the path (audit-1 L1).
+        atomic_write_private(
+            path,
+            json.dumps(document, separators=(",", ":")) + "\n",
+            follow_symlinks=False,
+        )
 
     def _backoff(self, strikes: int) -> timedelta:
         doublings = min(max(strikes - 1, 0), 16)
@@ -209,19 +215,22 @@ def _has_reset(reply: ProviderUsage, now: datetime) -> bool:
 
 
 def file_login_stamp(path: Optional[Path]) -> Optional[str]:
-    """Which sign-in a credential file holds, without reading it: its inode and
-    modification time. A new sign-in rewrites the file, which ends any wait."""
+    """Which sign-in a credential file holds, without reading it: its inode,
+    modification time and size. A new sign-in rewrites the file, which ends
+    any wait."""
     if path is None:
         return None
     try:
         info = os.stat(path)
     except OSError:
         return None
-    return f"{info.st_ino}:{info.st_mtime_ns}"
+    return f"{info.st_ino}:{info.st_mtime_ns}:{info.st_size}"
 
 
 def _read_private(path: Path) -> Optional[str]:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    # O_NONBLOCK: a FIFO at the path is refused by the S_ISREG check below
+    # instead of waiting for a writer under the read lock (audit-1 L2).
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
         descriptor = os.open(path, flags)
     except OSError:

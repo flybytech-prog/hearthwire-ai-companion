@@ -103,3 +103,22 @@ def test_unknown_provider_is_rejected():
     with pytest.raises(ValueError):
         with credential_lock("../../etc/passwd"):
             pass
+
+
+def test_a_runtime_dir_open_to_others_is_not_used(tmp_path, monkeypatch):
+    # Task 030 audit-1 L1: an XDG_RUNTIME_DIR that isn't private to this user
+    # is treated like a missing one (per-user temp folder).
+    monkeypatch.setattr(locking.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    runtime = tmp_path / "run"
+    runtime.mkdir()
+    runtime.chmod(0o777)
+    assert lock_directory({"XDG_RUNTIME_DIR": str(runtime)}) == (
+        tmp_path / "tmp" / f"hearthwire-{os.getuid()}"
+    )
+    runtime.chmod(0o750)
+    assert lock_directory({"XDG_RUNTIME_DIR": str(runtime)}) == (
+        tmp_path / "tmp" / f"hearthwire-{os.getuid()}"
+    )
+    runtime.chmod(0o700)
+    assert lock_directory({"XDG_RUNTIME_DIR": str(runtime)}) == runtime / "hearthwire"
+
