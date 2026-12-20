@@ -24,9 +24,10 @@
   Arch widget package, the app package, rpm, deb, the source tarball, both
   PKGBUILDs from it), all in SHA256SUMS and the attestation.
 - Task 025: hearthwire-hyprland is one prebuilt package with the helper
-  inside. Task 027: it carries the widget's files too (provides hearthwire
-  and hearthwire-helper of its VERSION-RELEASE, conflicts with both, replaces
-  hearthwire-helper); hyprland-test installs it alone, hyprland-widget-test
+  inside. Task 027: it carries the widget's files too (provides
+  hearthwire-helper of its VERSION-RELEASE, conflicts with hearthwire and
+  hearthwire-helper, replaces hearthwire-helper; never provides hearthwire,
+  see diagnose-coinstall); hyprland-test installs it alone, hyprland-widget-test
   proves it is the Plasma widget (and that pacman refuses the widget package
   next to it), migration-test moves the published 1.2.2 files (sha256-pinned)
   to the new packages with pacman's pinned --ask=4 answer.
@@ -542,9 +543,12 @@ def test_check_install_knows_the_one_package():
         assert owned in text
     assert len(re.findall(r"owned_by [^\n]* hearthwire(-helper)?$", text, re.MULTILINE)) == 0
     # The 1.2 helper package's name resolves to the one package (pacman -Qq answers a provided name
-    # with its provider), and so does hearthwire when the app is the package.
-    assert 'provider=$(pacman -Qq "$name" 2>/dev/null || true)' in text
-    assert "for name in hearthwire-helper hearthwire; do" in text
+    # with its provider); the other of the two packages is neither installed nor provided
+    # (diagnose-coinstall: the app never provides hearthwire, the widget never hearthwire-hyprland).
+    assert 'provider=$(pacman -Qq hearthwire-helper 2>/dev/null || true)' in text
+    assert "for name in hearthwire-helper hearthwire; do" not in text
+    assert '    hearthwire) other=hearthwire-hyprland ;;\n    *) other=hearthwire ;;\n' in text
+    assert 'if found=$(pacman -Qq "$other" 2>/dev/null); then' in text
 
 
 # --- Arch: the widget PKGBUILD and the app PKGBUILD (task 017, one package per computer since 027) ---
@@ -558,13 +562,15 @@ WIDGET_DEPENDS = ["plasma-workspace", "libplasma", "plasma5support", "kirigami",
                   "qt6-declarative"]
 # Plan 027 section 1 (Option A): hearthwire is the widget with the helper inside; the separate
 # hearthwire-helper package is gone (1.2.x installs answer y to pacman's "Remove hearthwire-helper?").
-WIDGET_RELATIONS = {"provides": [f"{HELPER}={{version}}-{{release}}"], "conflicts": [HELPER, APP], "replaces": [HELPER]}
+# The app's name first: pacman names the first matching conflict in its question and its refusal.
+WIDGET_RELATIONS = {"provides": [f"{HELPER}={{version}}-{{release}}"], "conflicts": [APP, HELPER], "replaces": [HELPER]}
 WIDGET_MAKEDEPENDS = {"python-build", "python-installer", "python-setuptools", "python-wheel"}
 # The app carries the widget's files (inert without Plasma): the widget's Plasma depends are its
 # optdepends, qt6-declarative it depends on anyway.
 APP_PLASMA_OPTIONAL = set(WIDGET_DEPENDS) - {"qt6-declarative"}
-APP_RELATIONS = {"provides": ["hearthwire={version}-{release}", f"{HELPER}={{version}}-{{release}}"],
-                 "conflicts": ["hearthwire", HELPER], "replaces": [HELPER]}
+# Never provides hearthwire (see test_the_widget_and_the_app_never_provide_each_others_name).
+APP_RELATIONS = {"provides": [f"{HELPER}={{version}}-{{release}}"], "conflicts": ["hearthwire", HELPER],
+                 "replaces": [HELPER]}
 # Task 025: the helper is inside, so the helper's depends too (python also runs
 # find_package(Python3) and app/tools/sync_plasmoid.py in the build).
 APP_DEPENDS = {"python", "hicolor-icon-theme", "qt6-base", "qt6-declarative", "qt6-wayland", "qt6-svg",
@@ -756,6 +762,21 @@ def test_the_app_pkgbuild_is_the_contract():
     assert app_problems(APP_PKGBUILD.read_text(encoding="utf-8"), _pyproject_version()) == []
 
 
+def test_the_widget_and_the_app_never_provide_each_others_name():
+    # Task 027 (diagnose-coinstall): when two targets of one pacman transaction conflict and one
+    # provides the other's name, libalpm drops the other from the targets with only a warning and
+    # installs the rest (pacman 7.1 lib/libalpm/sync.c 536-570): pacman -U of both packages then
+    # succeeded with the app alone. Neither may provide the other's name, so pacman refuses them
+    # ("unresolvable package conflicts detected"), in one transaction or one after the other. Each
+    # conflicts with the other by name, first, so pacman's question and refusal name that package.
+    widget = read_pkgbuild(PKGBUILD.read_text(encoding="utf-8"))
+    app = read_pkgbuild(APP_PKGBUILD.read_text(encoding="utf-8"))
+    for parsed, name, other in ((widget, "hearthwire", APP), (app, APP, "hearthwire")):
+        provided = {_bare(entry) for entry in package_field(parsed, name, "provides") or []}
+        assert provided == {HELPER}, f"{name} provides {sorted(provided)}"
+        assert (package_field(parsed, name, "conflicts") or [None])[0] == other
+
+
 WIDGET_MUTATIONS = [
     # The 1.2 split back, or another name.
     ("pkgname=hearthwire\n", "pkgname=('hearthwire-helper' 'hearthwire')\n"),
@@ -776,8 +797,11 @@ WIDGET_MUTATIONS = [
     ('provides=("hearthwire-helper=$pkgver-$pkgrel")\n', ""),
     ('provides=("hearthwire-helper=$pkgver-$pkgrel")', "provides=('hearthwire-helper')"),
     ('provides=("hearthwire-helper=$pkgver-$pkgrel")', 'provides=("hearthwire-helper=$pkgver")'),
-    ("conflicts=('hearthwire-helper' 'hearthwire-hyprland')", "conflicts=('hearthwire-helper')"),
-    ("conflicts=('hearthwire-helper' 'hearthwire-hyprland')", "conflicts=('hearthwire-hyprland')"),
+    ("conflicts=('hearthwire-hyprland' 'hearthwire-helper')", "conflicts=('hearthwire-helper')"),
+    ("conflicts=('hearthwire-hyprland' 'hearthwire-helper')", "conflicts=('hearthwire-hyprland')"),
+    ("conflicts=('hearthwire-hyprland' 'hearthwire-helper')", "conflicts=('hearthwire-helper' 'hearthwire-hyprland')"),
+    # Never the app's name (pacman would drop the app from a transaction with both, diagnose-coinstall).
+    ('provides=("hearthwire-helper=$pkgver-$pkgrel")', 'provides=("hearthwire-helper=$pkgver-$pkgrel" "hearthwire-hyprland")'),
     ("replaces=('hearthwire-helper')\n", ""),
     ("replaces=('hearthwire-helper')", "replaces=('hearthwire-helper' 'hearthwire-hyprland')"),
     # Every file of the helper and the widget in the one package.
@@ -817,18 +841,19 @@ APP_MUTATIONS = [
     ("  'hicolor-icon-theme'\n", ""),
     ("  'python-installer'\n", ""),
     ("  'python-build'\n", "  'python-build'\n  'python-pip'\n"),
-    # Plan 027 section 1: provides both packages of this version-release, conflicts with both,
-    # replaces the helper package.
-    ('provides=("hearthwire=$pkgver-$pkgrel" "hearthwire-helper=$pkgver-$pkgrel")\n', ""),
-    ('provides=("hearthwire=$pkgver-$pkgrel" "hearthwire-helper=$pkgver-$pkgrel")',
-     'provides=("hearthwire-helper=$pkgver-$pkgrel")'),
-    ('provides=("hearthwire=$pkgver-$pkgrel" "hearthwire-helper=$pkgver-$pkgrel")',
-     "provides=('hearthwire' 'hearthwire-helper')"),
-    ('provides=("hearthwire=$pkgver-$pkgrel" "hearthwire-helper=$pkgver-$pkgrel")',
-     'provides=("hearthwire=$pkgver" "hearthwire-helper=$pkgver")'),
+    # Plan 027 section 1: provides the helper package of this version-release, conflicts with both
+    # packages, replaces the helper package. Never provides hearthwire (diagnose-coinstall: pacman
+    # would then drop the widget from a transaction with both and install the app alone).
+    ('provides=("hearthwire-helper=$pkgver-$pkgrel")\n', ""),
+    ('provides=("hearthwire-helper=$pkgver-$pkgrel")',
+     'provides=("hearthwire=$pkgver-$pkgrel" "hearthwire-helper=$pkgver-$pkgrel")'),
+    ('provides=("hearthwire-helper=$pkgver-$pkgrel")', "provides=('hearthwire' 'hearthwire-helper')"),
+    ('provides=("hearthwire-helper=$pkgver-$pkgrel")', "provides=('hearthwire-helper')"),
+    ('provides=("hearthwire-helper=$pkgver-$pkgrel")', 'provides=("hearthwire-helper=$pkgver")'),
     ("conflicts=('hearthwire' 'hearthwire-helper')\n", ""),
     ("conflicts=('hearthwire' 'hearthwire-helper')", "conflicts=('hearthwire-helper')"),
     ("conflicts=('hearthwire' 'hearthwire-helper')", "conflicts=('hearthwire')"),
+    ("conflicts=('hearthwire' 'hearthwire-helper')", "conflicts=('hearthwire-helper' 'hearthwire')"),
     ("replaces=('hearthwire-helper')\n", ""),
     ("replaces=('hearthwire-helper')", "replaces=('hearthwire' 'hearthwire-helper')"),
     # The widget package's own steps: the helper, the plasmoid, the icons, the events.
@@ -2329,10 +2354,10 @@ def app_job_problems(jobs):
     downloads = sorted(re.search(r"(?m)^          name: (\S+)$", step).group(1) for step in _downloads(widget))
     if downloads != ["package-arch", "package-hyprland", "source"]:
         problems.append(f"hyprland-widget-test takes {downloads}, expected the source, the widget and the app")
-    installs = [line.strip() for line in re.findall(r"(?m)^\s*(?:if )?pacman -U [^\n]*$", widget)]
-    if installs != ['if pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE" "/tmp/app/$APP_FILE"; then',
-                    'pacman -U --noconfirm "/tmp/app/$APP_FILE"']:
+    installs = [line.strip() for line in re.findall(r"(?m)^\s*(?:if refused=\$\()?pacman -U [^\n]*$", widget)]
+    if installs != [f"{PAIR_REFUSED}", 'pacman -U --noconfirm "/tmp/app/$APP_FILE"']:
         problems.append("hyprland-widget-test does not refuse the widget next to the app, then install the app alone")
+    problems += _pair_refusal_problems(widget)
     plasma = " ".join(re.findall(r"(?m)^\s*pacman -S --noconfirm --needed --asdeps ([^\n]*)$",
                                  re.sub(r"\\\n\s*", " ", widget))).split()
     if not set(WIDGET_DEPENDS) <= set(plasma):
@@ -2349,6 +2374,31 @@ def app_job_problems(jobs):
         if re.search(r"HELPER_FILE|package-arch-helper|hearthwire-helper-", body):
             problems.append(f"{job} takes the hearthwire-helper package")
     return problems
+
+
+# Task 027 (diagnose-coinstall): a refusal is pacman's exact one, not any failure. If one of the
+# two provided the other's name, pacman would drop that one from the targets with a warning and
+# install the other (exit 0); a failure for another reason (a missing depends) must not pass either.
+PAIR_REFUSED = 'if refused=$(pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE" "/tmp/app/$APP_FILE" 2>&1); then'
+PAIR_REFUSAL_LINES = ("error: unresolvable package conflicts detected",
+                      ":: hearthwire-$VERSION-1 and hearthwire-hyprland-$VERSION-1 are in conflict")
+
+
+def _pair_refusal_problems(widget):
+    step = next((step for step in _steps(widget) if PAIR_REFUSED in step), "")
+    lines = [line.strip() for line in step.splitlines()]
+    problem = ["hyprland-widget-test does not check pacman's exact refusal of the pair"]
+    if PAIR_REFUSED not in lines or not re.search(r"(?m)^\s*exit 1$", step.split(PAIR_REFUSED, 1)[1].split("fi\n", 1)[0]):
+        return problem
+    after = lines[lines.index(PAIR_REFUSED):]
+    for expected in PAIR_REFUSAL_LINES:
+        match = f'*"{expected}"*) ;;'
+        if match not in after or not re.fullmatch(r"\*\) .*exit 1 ;;", after[after.index(match) + 1]):
+            return problem
+    for name in ("hearthwire", "hearthwire-hyprland"):
+        if name not in step.split("for name in ", 1)[-1].split(";", 1)[0].split():
+            return ["hyprland-widget-test does not prove neither package is installed after the refusal"]
+    return []
 
 
 def test_the_app_is_built_and_install_tested_in_its_own_pinned_containers():
@@ -2390,8 +2440,20 @@ APP_MUTATIONS_C = [
      'hyprland-test does not run check-install-app.sh with and without the options'),
     ("hyprland-test", " --package hearthwire-hyprland ", " ",
      "hyprland-test does not run check-install.sh with and without the options"),
-    ("hyprland-widget-test", 'if pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE" "/tmp/app/$APP_FILE"; then',
-     'if false; then', "hyprland-widget-test does not refuse the widget next to the app, then install the app alone"),
+    ("hyprland-widget-test", PAIR_REFUSED, 'if false; then',
+     "hyprland-widget-test does not refuse the widget next to the app, then install the app alone"),
+    # Task 027 (diagnose-coinstall): pacman's exact refusal, never any failure.
+    ("hyprland-widget-test", PAIR_REFUSAL_LINES[0], "error:",
+     "hyprland-widget-test does not check pacman's exact refusal of the pair"),
+    ("hyprland-widget-test", PAIR_REFUSAL_LINES[1], "are in conflict",
+     "hyprland-widget-test does not check pacman's exact refusal of the pair"),
+    ("hyprland-widget-test", '*) echo "::error::pacman refused the pair for another reason"; exit 1 ;;', "*) ;;",
+     "hyprland-widget-test does not check pacman's exact refusal of the pair"),
+    ("hyprland-widget-test", '  echo "::error::pacman installed a package from a transaction with both"\n            exit 1\n',
+     '  echo "::error::pacman installed a package from a transaction with both"\n',
+     "hyprland-widget-test does not check pacman's exact refusal of the pair"),
+    ("hyprland-widget-test", "for name in hearthwire hearthwire-hyprland; do", "for name in hearthwire; do",
+     "hyprland-widget-test does not prove neither package is installed after the refusal"),
     ("hyprland-widget-test", 'pacman -U --noconfirm "/tmp/app/$APP_FILE"\n',
      'pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE" "/tmp/app/$APP_FILE"\n',
      "hyprland-widget-test does not refuse the widget next to the app, then install the app alone"),

@@ -54,9 +54,12 @@ optdepends=(
 )
 # The helper is inside: the name the 1.2 widget depended on, of exactly this
 # version, and the 1.2 helper package goes (pacman asks first). The app
-# package holds the same files, so only one of the two can be installed.
+# package holds the same files, so only one of the two can be installed:
+# neither provides the other's name (pacman would drop one of them from a
+# transaction with both, and install the other), and the app's name comes
+# first, so pacman's question and refusal name it.
 provides=("hearthwire-helper=$pkgver-$pkgrel")
-conflicts=('hearthwire-helper' 'hearthwire-hyprland')
+conflicts=('hearthwire-hyprland' 'hearthwire-helper')
 replaces=('hearthwire-helper')
 source=("$pkgname-$pkgver.tar.gz")
 # The tarball is made locally from the tag (see above); the release workflow

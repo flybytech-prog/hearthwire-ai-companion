@@ -877,12 +877,26 @@ jobs:
       - name: Refuse the widget package next to the app
         run: |
           pacman -Syu --noconfirm
-          # One package per computer (plan 027): the two conflict, so pacman
-          # must refuse them in one transaction and install neither.
-          if pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE" "/tmp/app/$APP_FILE"; then
-            echo "::error::pacman installed the widget package and the app package together"
+          # One package per computer (plan 027): the two conflict and neither
+          # provides the other's name, so pacman must refuse them in one
+          # transaction and install neither. (Were one to provide the other's
+          # name, pacman would drop that one from the targets with only a
+          # warning and install the other: task 027 diagnose-coinstall.)
+          if refused=$(pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE" "/tmp/app/$APP_FILE" 2>&1); then
+            printf '%s\n' "$refused"
+            echo "::error::pacman installed a package from a transaction with both"
             exit 1
           fi
+          printf '%s\n' "$refused"
+          # pacman's own refusal, not a failure for another reason.
+          case "$refused" in
+            *"error: unresolvable package conflicts detected"*) ;;
+            *) echo "::error::pacman refused the pair for another reason"; exit 1 ;;
+          esac
+          case "$refused" in
+            *":: hearthwire-$VERSION-1 and hearthwire-hyprland-$VERSION-1 are in conflict"*) ;;
+            *) echo "::error::pacman did not name the widget package and the app package"; exit 1 ;;
+          esac
           for name in hearthwire hearthwire-hyprland; do
             if pacman -Q "$name"; then
               echo "::error::$name is installed after the refused transaction"
