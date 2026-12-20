@@ -8,7 +8,8 @@ lock directory (``$XDG_RUNTIME_DIR/hearthwire/``, mode 0700; the file is
 0600 and is gone after a reboot or log-out):
 
 - after a good read, the next read waits ``interval``; until then each run
-  gets that reading back, as it was (its ``last_updated`` unchanged);
+  gets that reading back, as it was (its ``last_updated`` unchanged),
+  unless one of its windows has reset since, which ends the wait;
 - after a rate limit, the wait is the provider's (already capped) retry time
   or the backoff, whichever is later: ``first_backoff`` doubling with each
   consecutive limit up to ``max_backoff``. Until then each run gets the same
@@ -75,13 +76,15 @@ class ReadPacing:
     def turn(self, login: Callable[[], Optional[str]], now: datetime) -> Iterator["Turn"]:
         """Hold this provider's read lock while one run decides and reads.
 
-        ``login`` stamps the current sign-in. It is asked under the lock, and
-        again after the read, so a token refresh by the run before (or by
-        this read) is not mistaken for a new sign-in. Raises
-        ``CredentialLockTimeout`` when another run holds the lock too long.
+        ``login`` stamps the current sign-in. It is asked under the lock, so
+        the previous run's token refresh is not mistaken for a new sign-in,
+        and again after a read that rotated the token itself (see
+        ``Turn.settle``). Raises ``CredentialLockTimeout`` when another run
+        holds the lock too long.
         """
         with read_lock(self.provider_id, timeout=self._lock_timeout, environ=self._environ):
-            yield Turn(self, self._load(login(), now), login, now)
+            stamp = login()
+            yield Turn(self, self._load(stamp, now), login, stamp, now)
 
     # --- the state file ---------------------------------------------------
 
@@ -113,7 +116,12 @@ class ReadPacing:
         wait_until = _moment(state.get("wait_until"))
         longest = max(self.interval, self.max_backoff)
         reply = _usage_from(state.get("reply"), self.provider_id)
-        if wait_until is not None and reply is not None and now < wait_until <= now + longest:
+        if (
+            wait_until is not None
+            and reply is not None
+            and now < wait_until <= now + longest
+            and not _has_reset(reply, now)
+        ):
             result["wait_until"] = wait_until
             result["reply"] = reply
         return result
@@ -146,23 +154,33 @@ class Turn:
         pacing: ReadPacing,
         state: dict[str, Any],
         login: Callable[[], Optional[str]],
+        stamp: Optional[str],
         now: datetime,
     ):
         self._pacing = pacing
         self._state = state
         self._login = login
+        self._stamp = stamp
         self._now = now
 
     @property
     def paced(self) -> Optional[ProviderUsage]:
         return self._state.get("reply")
 
-    def settle(self, usage: ProviderUsage) -> ProviderUsage:
+    def settle(self, usage: ProviderUsage, *, rotated: bool = False) -> ProviderUsage:
         """Record a read's outcome; returns the reply to give (a rate limit
-        gets its wait stretched to the backoff)."""
+        gets its wait stretched to the backoff).
+
+        ``rotated``: this run read with a sign-in it refreshed or reloaded
+        itself, so the file now holds that sign-in and is stamped again.
+        Otherwise the stamp from the start of the turn is kept: a file that
+        changed during the read (``claude /login`` to another account) is
+        another sign-in than the one the reading belongs to, and its next
+        run must read at once.
+        """
         pacing = self._pacing
         now = self._now
-        stamp = self._login()
+        stamp = self._login() if rotated else self._stamp
         strikes = self._state.get("strikes", 0)
         if usage.status == ProviderStatus.OK:
             pacing._save({"login": stamp, "strikes": 0, "wait_until": now + pacing.interval, "reply": usage})
@@ -179,6 +197,15 @@ class Turn:
             # still counts as consecutive.
             pacing._save({"login": stamp, "strikes": strikes})
         return usage
+
+
+def _has_reset(reply: ProviderUsage, now: datetime) -> bool:
+    """A stored reading with a window that has reset since is out of date, so
+    the wait gives way to a real read (one extra read per reset; review-1 L2)."""
+    return any(
+        window.resets_at is not None and window.resets_at <= now
+        for window in reply.windows
+    )
 
 
 def file_login_stamp(path: Optional[Path]) -> Optional[str]:

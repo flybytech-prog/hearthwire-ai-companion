@@ -110,8 +110,11 @@ waits for its `Retry-After` (at most an hour) or the backoff, whichever is
 later: 5 minutes, doubling with each consecutive `429` (10, 20, 40) up to 60.
 Meanwhile each run returns the same `rate_limited` reply with that
 `retry_at`, and sends nothing. A good read resets the backoff; any other
-failure starts no wait. A new sign-in (the credentials file rewritten, by
-inode and modification time) ends any wait. Runs take turns under a
+failure starts no wait. A window of the last reading that has reset since
+ends the 15-minute wait (one extra read per reset). A new sign-in (the
+credentials file rewritten, by inode and modification time) ends any wait,
+also one that finishes while a read is under way; only the run's own token
+refresh is not taken for a new sign-in. Runs take turns under a
 cross-process lock (`claude.read.lock`, up to 30 seconds; a run that can't
 get its turn reports `transient`). The pace lives in a private file, see
 [Privacy](privacy.md). No JSON fields change.
@@ -163,8 +166,10 @@ Cursor can open. A sealed value is never sent anywhere (no `Bearer`, no
 refresh), and one sealed value seals the whole login. A readable Secret
 Service login (the Cursor CLI's) is used instead when present; otherwise
 the provider reports `unauthenticated` with "Cursor's editor sign-in is
-encrypted and can't be read. Run `agent login` to sign in to the Cursor
-CLI." The CLI's file login (`~/.config/cursor/auth.json`) is not read yet.
+encrypted and can't be read. Signing in to the Cursor CLI (`agent login`)
+may help." It helps when the CLI keeps its login in the Secret Service; the
+CLI's file login (`~/.config/cursor/auth.json`) is not read yet (planned
+for 2.0).
 
 ## Antigravity
 
