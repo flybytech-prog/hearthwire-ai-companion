@@ -15,7 +15,7 @@ import copy
 import json
 import os
 import stat
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -28,29 +28,38 @@ SNAPSHOT = json.loads(fixture("omarchy_usage_snapshot.json").read_text(encoding=
 NOW = datetime(2026, 11, 30, 12, 34, 56, tzinfo=timezone.utc)
 PROVIDERS = "--providers=claude,codex,cursor,copilot,devin"
 AUTH = "Sign in with the provider CLI, then Hearthwire shows its limits here."
+STALE = "These numbers may be out of date: Hearthwire hasn't refreshed them recently."
 OMARCHY_RECORD = b'{"schemaVersion":1,"id":"claude","name":"Claude","limits":[]}'
 
 
 def expected(provider_id):
-    """Hand-worked from the fixture (limitsFetchedAt: `date -u -d 2026-11-30T12:00:00Z +%s` = 1796040000)."""
+    """Hand-worked from the fixture (limitsFetchedAt: `date -u -d 2026-11-30T12:00:00Z +%s` = 1796040000).
+
+    Task 030 item 7 (Omarchy 4.6.1 lab VM): the fixture holds the real captions "Session · 5h" and
+    "Weekly · 7d", which Omarchy reads as Session and Weekly only as "Session (5-hour)" and
+    "Weekly (7-day)"; retryAdvised is always false (true made Omarchy re-run every 30 s); Claude's
+    reading is 34 min old at NOW (more than 20), so it is marked stale with its own help text;
+    authHelpText is the sign-in line only for a sign-in problem."""
     base = {"schemaVersion": 1, "id": f"hearthwire-{provider_id}", "updatedAt": "2026-11-30T12:34:56Z",
-            "limitsStale": False, "authHelpText": AUTH, "hasLocalStats": False, "hasPromptStats": False}
+            "limitsStale": False, "authHelpText": "", "retryAdvised": False,
+            "hasLocalStats": False, "hasPromptStats": False}
     return {**base, **{
         "claude": {"name": "Claude Code (Hearthwire)", "ready": True, "tierLabel": "Max",
-                   "limits": [{"label": "Session", "percent": 0.42, "resetsAt": "2026-12-01T03:00:00Z"},
-                              {"label": "Weekly", "percent": 0.885, "resetsAt": "2026-12-05T08:30:00Z"}],
-                   "limitsFetchedAt": 1796040000123, "retryAdvised": False, "usageStatusText": ""},
+                   "limits": [{"label": "Session (5-hour)", "percent": 0.42, "resetsAt": "2026-12-01T03:00:00Z"},
+                              {"label": "Weekly (7-day)", "percent": 0.885, "resetsAt": "2026-12-05T08:30:00Z"}],
+                   "limitsFetchedAt": 1796040000123, "usageStatusText": "",
+                   "limitsStale": True, "authHelpText": STALE},
         "codex": {"name": "Codex (Hearthwire)", "ready": False, "tierLabel": "Other",
                   "limits": [{"label": "Limit", "percent": 1.0, "resetsAt": ""}],
-                  "limitsFetchedAt": 1796030100000, "retryAdvised": True, "usageStatusText": "Codex limits unavailable"},
+                  "limitsFetchedAt": 1796030100000, "usageStatusText": "Codex limits unavailable"},
         "cursor": {"name": "Cursor (Hearthwire)", "ready": False, "tierLabel": "", "limits": [],
-                   "limitsFetchedAt": 0, "retryAdvised": False, "usageStatusText": "Waiting for auth"},
+                   "limitsFetchedAt": 0, "usageStatusText": "Waiting for auth", "authHelpText": AUTH},
         "copilot": {"name": "GitHub Copilot (Hearthwire)", "ready": False, "tierLabel": "Other", "limits": [],
-                    "limitsFetchedAt": 0, "retryAdvised": False, "usageStatusText": "Sign-in expired"},
+                    "limitsFetchedAt": 0, "usageStatusText": "Sign-in expired", "authHelpText": AUTH},
         "devin": {"name": "Devin (Hearthwire)", "ready": False, "tierLabel": "Team",
                   "limits": [{"label": "Daily", "percent": 0.0, "resetsAt": ""},
                              {"label": "Limit", "percent": 0.595, "resetsAt": "2026-12-02T00:00:00Z"}],
-                  "limitsFetchedAt": 0, "retryAdvised": True, "usageStatusText": "Devin limits unavailable"},
+                  "limitsFetchedAt": 0, "usageStatusText": "Devin limits unavailable"},
     }[provider_id]}
 
 
@@ -162,7 +171,7 @@ RECORD_MUTATIONS = {
     "a field copied from the provider": ('        "hasPromptStats": False,\n    }',
                                          '        "hasPromptStats": False,\n'
                                          '        **{k: v for k, v in provider.items() if k == "error_message"},\n    }'),
-    "a label unchecked": ('            "label": _plain(window.get("caption"), RECORD_CHARSET, "Limit"),',
+    "a label unchecked": ('            "label": _plain(_label(window.get("caption")), RECORD_CHARSET, "Limit"),',
                           '            "label": str(window.get("caption")),'),
     "a name unchecked": ('    display = _plain(provider.get("display_name"), RECORD_CHARSET, catalog_name)',
                          '    display = str(provider.get("display_name"))'),
@@ -703,3 +712,73 @@ def test_a_provider_outside_this_run_is_never_written(panel):
 def test_tier_label_is_a_fixed_tier_or_other(plan, tier):
     provider = {"provider_id": "claude", "display_name": "Claude Code", "status": "ok", "plan": plan}
     assert agentspanel.record(provider, NOW)["tierLabel"] == tier
+
+
+
+# --- task 030 item 7: what Omarchy 4.6.1 does with a record (lab VM, vm-omarchy-panel.md) -------------------
+
+
+def _one_record(panel, provider):
+    panel.snapshot = {**panel.snapshot, "providers": [provider]}
+    panel.monkeypatch.setenv("HEARTHWIRE_AGENTS_PANEL", provider["provider_id"])
+    panel.run("--json", f"--providers={provider['provider_id']}")
+    return panel.records()[f"hearthwire-{provider['provider_id']}.json"]
+
+
+def _ok(provider_id="claude", minutes_old=1, captions=("Session · 5h", "Weekly · 7d")):
+    fetched = NOW - timedelta(minutes=minutes_old)
+    return {
+        "provider_id": provider_id, "display_name": "Claude Code", "plan": "max", "status": "ok",
+        "failure_kind": None, "error_message": None, "retry_at": None, "last_updated": fetched.isoformat(),
+        "windows": [{"caption": caption, "kind": "k", "used_percent": 10.0, "resets_at": None}
+                    for caption in captions],
+    }
+
+
+def test_real_window_captions_read_as_session_and_weekly_in_omarchy(panel):
+    # Omarchy's windowTitle() calls a label with "session" or an "N-hour" span Session, and one with
+    # "week" or "7-day" Weekly; "Session · 5h" used to fail the charset and became "Limit".
+    record = _one_record(panel, _ok())
+    assert [limit["label"] for limit in record["limits"]] == ["Session (5-hour)", "Weekly (7-day)"]
+
+
+def test_other_captions_keep_their_plain_text_or_fall_back(panel):
+    record = _one_record(panel, _ok(captions=("Sonnet", "Spark · 12x", "Fable · 5h <b>")))
+    assert [limit["label"] for limit in record["limits"]] == ["Sonnet", "Limit", "Limit"]
+
+
+@pytest.mark.parametrize("kind", ["transient", "rate_limited", "invalid_response", "storage", "authentication"])
+def test_retry_is_never_advised(panel, kind):
+    # retryAdvised true made Omarchy start its update script every 30 s for our id, which has no collector.
+    provider = {**_ok(), "status": "rate_limited" if kind == "rate_limited" else "error",
+                "failure_kind": kind, "windows": [], "last_updated": None}
+    assert _one_record(panel, provider)["retryAdvised"] is False
+
+
+def test_a_current_reading_has_no_help_text_and_is_not_stale(panel):
+    record = _one_record(panel, _ok(minutes_old=20))
+    assert record["limitsStale"] is False
+    assert record["authHelpText"] == ""
+
+
+def test_an_old_reading_is_marked_stale_with_its_own_help_text(panel):
+    # Omarchy shows its "not current" mark only with a non-empty authHelpText, and uses it as hover text.
+    record = _one_record(panel, _ok(minutes_old=21))
+    assert record["limitsStale"] is True
+    assert record["authHelpText"] == STALE
+    assert record["ready"] is True
+
+
+def test_a_sign_in_problem_keeps_the_sign_in_help(panel):
+    provider = {**_ok(), "status": "unauthenticated", "failure_kind": "authentication", "windows": [],
+                "last_updated": None}
+    record = _one_record(panel, provider)
+    assert record["authHelpText"] == AUTH
+    assert record["limitsStale"] is False
+
+
+def test_a_paced_claude_reading_is_never_called_stale():
+    # Claude is read at most every 15 minutes on purpose (task 030 item 2); such a reading is current.
+    from hearthwire.providers.claude import READ_INTERVAL
+
+    assert agentspanel.STALE_AFTER > READ_INTERVAL

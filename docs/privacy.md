@@ -1505,8 +1505,11 @@ after each usage refresh:
   `~/.local/state/hearthwire/bar/usage.json`, which the bar module reads.
 
 What is in them: the provider's display name followed by "(Hearthwire)", the
-plan name, for each limit its caption, the percent used and the reset time,
-the time of the reading, and a fixed sentence such as "Waiting for auth". The
+plan name, for each limit its caption (`Session · 5h` is written
+`Session (5-hour)`, the form Omarchy reads), the percent used and the reset
+time, the time of the reading, whether that reading is out of date, and fixed
+sentences such as "Waiting for auth" or "These numbers may be out of date:
+Hearthwire hasn't refreshed them recently." The
 bar file holds the highest percent used over all tracked providers, a colour
 class (normal, warn, critical) and a tooltip with one line per provider.
 
@@ -1528,8 +1531,10 @@ How long: the files stay until you switch the item off or remove it. Turning
 the Agents panel off, or one provider off, deletes those records at once.
 **Remove** of the bar module deletes the bar file. The files hold only the
 latest reading; nothing older is kept. They are updated only while the app
-runs, so with the app closed they go stale: the bar shows `–` after 30
-minutes without an update.
+runs, so with the app closed they go stale: the bar shows `–` after 125
+minutes without an update. Omarchy's panel has no such rule: a record is
+marked out of date only when it was written with an old reading, so with the
+app closed the panel keeps showing the last numbers without a mark.
 
 Who can read them: you, and any program running as you. Omarchy's panel shows
 the records to whoever sees your screen. If you turn on Omarchy's own agent
