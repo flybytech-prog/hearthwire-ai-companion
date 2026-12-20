@@ -77,12 +77,25 @@ def provider_datetime(value: Any) -> Optional[datetime]:
     return parsed.astimezone(timezone.utc)
 
 
-MAX_RETRY_DELAY = timedelta(hours=24)
+# A provider's wait is honored for at most an hour, so a bad or hostile header
+# can't park a provider for long (task 030, from burakgon/ai-usage-kde-widget
+# #4, MIT; it was a day before).
+MAX_RETRY_DELAY = timedelta(hours=1)
 DEFAULT_RETRY_DELAY = timedelta(minutes=5)
 
 
+def reset_epoch_datetime(value: Optional[str], now: datetime) -> datetime:
+    """Turn a rate-limit reset in epoch seconds (GitHub's `x-ratelimit-reset`)
+    into a cooldown end clamped to [now, now + 1h]; five minutes when unusable."""
+    seconds = number(value)
+    if seconds is None:
+        return now + DEFAULT_RETRY_DELAY
+    delay = min(max(seconds - now.timestamp(), 0.0), MAX_RETRY_DELAY.total_seconds())
+    return now + timedelta(seconds=delay)
+
+
 def retry_datetime(value: Optional[str], now: datetime) -> datetime:
-    """Turn a Retry-After header into a cooldown end clamped to [now, now + 24h]."""
+    """Turn a Retry-After header into a cooldown end clamped to [now, now + 1h]."""
     cleaned = value.strip() if isinstance(value, str) else ""
     if not cleaned:
         return now + DEFAULT_RETRY_DELAY
