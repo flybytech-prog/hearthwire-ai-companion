@@ -43,7 +43,7 @@ import os
 import re
 import sys
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -69,6 +69,13 @@ MAX_TEXT = 64
 RECORD_SCHEMA = 1
 # R0b: the panel's own records are made the same way; it shows this when a provider needs a sign-in.
 AUTH_HELP = "Sign in with the provider CLI, then Hearthwire shows its limits here."
+# Task 030 item 7: Omarchy marks a record "not current" only when authHelpText is non-empty, and uses
+# that text as the mark's hover text (Panel.qml usageNote), so a stale reading carries its own.
+STALE_HELP = "These numbers may be out of date: Hearthwire hasn't refreshed them recently."
+# A reading older than this when its record is written is stale. A record is written right after the
+# usage run, so a good reading is normally seconds old; by design it can be up to Claude's 15-minute
+# read pace (providers/claude.py READ_INTERVAL), plus a 5-minute margin for a slow run.
+STALE_AFTER = timedelta(minutes=20)
 
 BAR_DIRS = (STATE_DIR, BAR_STATE_DIR)  # The same names --omarchy-setup remove --bar deletes.
 BAR_NAME = BAR_STATE_FILE
@@ -177,6 +184,27 @@ def _windows(provider: Mapping[str, object]) -> list[Mapping[str, object]]:
     return [window for window in windows if isinstance(window, Mapping)] if isinstance(windows, list) else []
 
 
+# Task 030 item 7: Omarchy's windowTitle() calls a label Session when it says "session" or an "N-hour"
+# span, and Weekly when it says "week" or "7-day". Our captions "Session · 5h" / "Weekly · 7d" hold a
+# "·" the charset refuses, so they are spelled the way Omarchy's own Claude records are.
+_SPAN_CAPTION = re.compile(r"([A-Za-z][A-Za-z ]*) · (\d{1,3})([hd])")
+
+
+def _label(caption: object) -> object:
+    """``Session · 5h`` -> ``Session (5-hour)``, ``Weekly · 7d`` -> ``Weekly (7-day)``; anything else as given."""
+    if isinstance(caption, str) and (match := _SPAN_CAPTION.fullmatch(caption)):
+        unit = "hour" if match[3] == "h" else "day"
+        return f"{match[1]} ({match[2]}-{unit})"
+    return caption
+
+
+def _help_text(provider: Mapping[str, object], stale: bool) -> str:
+    """The sign-in line for a sign-in problem, the stale line for an old reading, else empty."""
+    if provider.get("status") == "unauthenticated" or provider.get("failure_kind") == "authentication":
+        return AUTH_HELP
+    return STALE_HELP if stale else ""
+
+
 def _status_text(provider: Mapping[str, object], name: str) -> str:
     """The panel's usageStatusText: a fixed sentence per state (never the provider's message)."""
     status = provider.get("status")
@@ -204,24 +232,28 @@ def record(provider: Mapping[str, object], now: datetime) -> dict[str, object]:
             continue
         resets = _moment(window.get("resets_at"))
         limits.append({
-            "label": _plain(window.get("caption"), RECORD_CHARSET, "Limit"),
+            "label": _plain(_label(window.get("caption")), RECORD_CHARSET, "Limit"),
             "percent": round(min(max(used / 100, 0.0), 1.0), 4),
             "resetsAt": _iso_z(resets) if resets else "",
         })
     fetched = _moment(provider.get("last_updated"))
+    ready = provider.get("status") == "ok"
+    stale = ready and fetched is not None and now - fetched > STALE_AFTER
     return {
         "schemaVersion": RECORD_SCHEMA,
         "id": RECORD_PREFIX + provider_id,
         "name": f"{display} (Hearthwire)",
         "updatedAt": _iso_z(now),
-        "ready": provider.get("status") == "ok",
+        "ready": ready,
         "tierLabel": _tier(provider.get("plan")),
         "limits": limits,
-        "limitsStale": False,
+        "limitsStale": stale,
         "limitsFetchedAt": int(fetched.timestamp() * 1000) if fetched else 0,
-        "retryAdvised": provider.get("failure_kind") in ("transient", "rate_limited"),
+        # Always false (task 030 item 7): Omarchy honors true by starting its update script for our id
+        # every 30 s, and that script has no collector for it. The app's own refresh does the retry.
+        "retryAdvised": False,
         "usageStatusText": _status_text(provider, display),
-        "authHelpText": AUTH_HELP,
+        "authHelpText": _help_text(provider, stale),
         "hasLocalStats": False,
         "hasPromptStats": False,
     }
@@ -347,7 +379,7 @@ def bar_content(providers: list[Mapping[str, object]], now: datetime) -> dict[st
             whole = _whole(used)
             highest = whole if highest is None else max(highest, whole)
             if len(parts) < MAX_BAR_LIMITS:
-                parts.append(f"{_plain(window.get('caption'), RECORD_CHARSET, 'limit')} {whole}%")
+                parts.append(f"{_plain(_label(window.get('caption')), RECORD_CHARSET, 'limit')} {whole}%")
         if parts:
             lines.append(f"{name}: {', '.join(parts)}")
         else:

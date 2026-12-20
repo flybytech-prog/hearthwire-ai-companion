@@ -2306,12 +2306,12 @@ begin with `HEARTHWIRE_`, so no program the helper starts ever sees them.
 | `updatedAt` | write time, `YYYY-MM-DDTHH:MM:SSZ` (UTC) |
 | `ready` | true only for status `ok` |
 | `tierLabel` | the plan as a fixed tier: `Free`, `Go`, `Plus`, `Pro`, `Individual`, `Max`, `Ultra`, `Team`, `Business`, `Enterprise`, `Edu` or `SuperGrok` (case and spaces ignored, `_` counts as a space, and a trailing 1-3 digit `Nx` suffix such as `5x` or `20x` is dropped; the aliases `hobby` is `Free`, `prolite`, `pro+` and `Individual Pro` are `Pro`, `Teams` is `Team` and `SuperGrok Heavy` is `SuperGrok`); any other plan name is `Other`, no plan is `""` |
-| `limits` | at most 16 entries, each exactly `{"label":S,"percent":F,"resetsAt":S}`. `percent` is the used fraction 0.0 to 1.0 (`used_percent / 100`, clamped, 4 decimals); `label` is the window caption, or `Limit`; `resetsAt` is `YYYY-MM-DDTHH:MM:SSZ` (UTC) or `""`. |
-| `limitsStale` | `false` |
+| `limits` | at most 16 entries, each exactly `{"label":S,"percent":F,"resetsAt":S}`. `percent` is the used fraction 0.0 to 1.0 (`used_percent / 100`, clamped, 4 decimals); `label` is the window caption, or `Limit`; a caption `<Name> · <N>h` or `<Name> · <N>d` (Claude's and Codex's `Session · 5h`, `Weekly · 7d`) is written `<Name> (<N>-hour)` / `<Name> (<N>-day)`, the form Omarchy's panel reads as Session and Weekly (task 030); `resetsAt` is `YYYY-MM-DDTHH:MM:SSZ` (UTC) or `""`. |
+| `limitsStale` | true when the status is `ok` and the reading (`last_updated`) is more than 20 minutes old at write time (Claude's 15-minute read pace plus a margin), else `false` |
 | `limitsFetchedAt` | the reading's `last_updated` as integer epoch milliseconds, `0` when unknown |
-| `retryAdvised` | true only for failure kind `transient` or `rate_limited` |
+| `retryAdvised` | always `false` (task 030: `true` makes Omarchy start its update script for our id every 30 s, and that script has no collector for it; the app's own refresh retries) |
 | `usageStatusText` | fixed text: `""` for ok; `Waiting for auth` for unauthenticated; `Sign-in expired` for an authentication failure; otherwise `<Name> limits unavailable` |
-| `authHelpText` | one fixed English line |
+| `authHelpText` | "Sign in with the provider CLI, then Hearthwire shows its limits here." for unauthenticated or an authentication failure; "These numbers may be out of date: Hearthwire hasn't refreshed them recently." when `limitsStale` (Omarchy shows its "not current" mark only with a non-empty help text and uses it as the hover text); otherwise `""` |
 | `hasLocalStats`, `hasPromptStats` | always `false` (a missing key reads as true in Omarchy's panel) |
 
   Omarchy's stats keys are left out on purpose (the panel defaults them).

@@ -77,6 +77,12 @@ before are kept.
 An entry written while there is no usage data (offline or not signed in)
 does not show in Omarchy's Agents panel until it has readings.
 
+Claude's and Codex's windows show as Session and Weekly. When a reading is
+older than 20 minutes as it is written, Omarchy shows its "not current" mark
+beside the entry; hover it for the reason. Entries are written only while the
+app runs. With the app closed, the panel keeps the last numbers and shows no
+mark, so turn on "Keep running in the background" for current numbers.
+
 ## Bar module
 
 "Add bar module" installs a plugin into Omarchy's shell and switches it on.
