@@ -14,6 +14,24 @@ keep it.
 - **The `hearthwire-helper` package is gone.** Both Arch packages take its
   place; pacman asks once to remove it (see Upgrading).
 
+## Fixes
+
+Since 1.2.2:
+
+- **Text size (#22).** The Hyprland / Omarchy app now follows the desktop's
+  text scaling factor, live.
+- **Helper.** Provider fixes: a rate-limited Devin reply, a Grok week without
+  a percentage and an expired Antigravity token are now reported correctly;
+  Claude's credentials file stays valid JSON after a refresh; a refused early
+  Cursor refresh no longer signs you out; used % stays within 0 to 100. A
+  missing KDE Wallet is reported as such instead of a timeout, and the
+  Omarchy key-conflict check no longer flags Hearthwire's own SUPER+Y bind.
+- **Widget and app.** A clear message when KDE Wallet has no wallet yet;
+  local chat sites are checked again when the popup reopens; Clear site data
+  cleans up even when saving fails; the app's settings recover after you fix
+  a folder permission, without a restart and without losing a pending
+  deletion; layout binding loops in the pickers are gone.
+
 ## Download
 
 Pick the package for your system:
@@ -83,8 +101,8 @@ Building the app from source still works with Qt 6.8 or newer.
 
 ## Upgrading
 
-1.2.x can't update itself: the move to 1.3.0 is one manual `pacman -U` (or
-`dnf install`, `apt install`), once.
+The move from 1.2.x to 1.3.0 is a manual `pacman -U` (or `dnf install`,
+`apt install`), like every release.
 
 - **Arch, the widget** (`hearthwire` and `hearthwire-helper` 1.2.x): install
   `hearthwire-1.3.0-1-any.pkg.tar.zst`. pacman asks "… are in conflict.
@@ -95,6 +113,9 @@ Building the app from source still works with Qt 6.8 or newer.
 - **Arch, the app and the widget**: install only the new app file. pacman
   asks "… are in conflict. Remove hearthwire? [y/N]": answer **y**. The
   widget keeps running from the app package; restart Plasma afterwards.
+- **Arch, an app you built yourself with the 1.2.1 `hearthwire-helper`
+  package**: answer **y** the same way when pacman offers to remove
+  `hearthwire-helper` (and `hearthwire`, if the widget is installed too).
 - **Arch, from 1.1.0** (one `hearthwire` package): install the new widget
   file; pacman asks nothing more.
 - **Fedora, Ubuntu**: install the new file as usual.
