@@ -5,40 +5,42 @@
 # with an empty environment and a throwaway HOME, only with options that use
 # no network and read no credentials (--help, --version, --catalog).
 #
-# Usage: packaging/check-install.sh [--helper-only] [--helper-package NAME] VERSION
-# --helper-only: only the helper and its icon (an Arch system without the
-# widget, e.g. with hearthwire-hyprland alone).
-# --helper-package NAME (Arch): the package that holds the helper, by default
-# hearthwire-helper. hearthwire-hyprland has the helper inside and provides
-# hearthwire-helper; with it the name hearthwire-helper must resolve to NAME
-# (no separate hearthwire-helper package).
+# Usage: packaging/check-install.sh [--helper-only] [--package NAME] VERSION
+# --helper-only: only the helper and its icon (an Arch system without Plasma,
+# e.g. with hearthwire-hyprland alone: its widget files do nothing there).
+# --package NAME (Arch): the one package that holds every file, by default
+# hearthwire. hearthwire-hyprland carries the same files.
 # Optional features (Chat tab, Stay signed in, KDE Wallet unlock) are reported
 # as warnings only, since a package only recommends or suggests them.
 #
-# On Arch (task 017) the helper and the widget are two packages from one
-# PKGBUILD: there each file must belong to its package (pacman -Qo), and both
-# packages must be this version.
+# On Arch one package per computer (task 027): every file must belong to that
+# package (pacman -Qo), it must be this version, the 1.2 helper package's
+# name, hearthwire-helper, must resolve to it (no separate helper package),
+# and the other of hearthwire and hearthwire-hyprland must be neither
+# installed nor provided (neither package provides the other's name, or
+# pacman would install one of them from a transaction with both instead of
+# refusing the pair).
 set -eu
 
 usage() {
-    echo "Usage: $0 [--helper-only] [--helper-package NAME] VERSION" >&2
+    echo "Usage: $0 [--helper-only] [--package NAME] VERSION" >&2
     exit 2
 }
 helper_only=0
-helper_package=hearthwire-helper
+package=hearthwire
 while [ "$#" -gt 1 ]; do
     case "$1" in
         --helper-only) helper_only=1; shift ;;
-        --helper-package)
+        --package)
             [ "$#" -ge 3 ] || usage
-            helper_package=$2
+            package=$2
             shift 2
             ;;
         *) usage ;;
     esac
 done
 [ "$#" -eq 1 ] || usage
-case "$helper_package" in
+case "$package" in
     "" | -* | *[!a-z0-9-]*) usage ;;
 esac
 version=$1
@@ -62,63 +64,67 @@ warn() {
 }
 
 # Arch only: which package owns PATH (empty elsewhere, or when none does).
-arch_split=0
+arch=0
 if command -v pacman >/dev/null 2>&1; then
-    arch_split=1
+    arch=1
 fi
 owner_of() {
     pacman -Qqo -- "$1" 2>/dev/null || true
 }
 # owned_by PATH PACKAGE: on Arch, PATH belongs to PACKAGE.
 owned_by() {
-    if [ "$arch_split" -eq 1 ]; then
+    if [ "$arch" -eq 1 ]; then
         owner=$(owner_of "$1")
         if [ "$owner" = "$2" ]; then pass "$1 belongs to $2"; else fail "$1 belongs to '$owner', expected $2"; fi
     fi
 }
-if [ "$arch_split" -eq 1 ]; then
-    packages="$helper_package"
-    if [ "$helper_only" -eq 0 ]; then
-        packages="$packages hearthwire"
+if [ "$arch" -eq 1 ]; then
+    line=$(pacman -Q "$package" 2>/dev/null || true)
+    case "$line" in
+        "$package $version"-*) pass "$line" ;;
+        *) fail "$package $version is not installed ('$line')" ;;
+    esac
+    # pacman -Qq answers a provided name with the package that provides it: the
+    # 1.2 helper package's name must be this package's, never a separate
+    # package of its own.
+    provider=$(pacman -Qq hearthwire-helper 2>/dev/null || true)
+    if [ "$provider" = "$package" ]; then
+        pass "hearthwire-helper is provided by $package"
+    else
+        fail "hearthwire-helper is '$provider', expected $package (no separate hearthwire-helper package)"
     fi
-    for package in $packages; do
-        line=$(pacman -Q "$package" 2>/dev/null || true)
-        case "$line" in
-            "$package $version"-*) pass "$line" ;;
-            *) fail "$package $version is not installed ('$line')" ;;
-        esac
-    done
-    # pacman -Qq answers a provided name with the package that provides it.
-    if [ "$helper_package" != hearthwire-helper ]; then
-        provider=$(pacman -Qq hearthwire-helper 2>/dev/null || true)
-        if [ "$provider" = "$helper_package" ]; then
-            pass "hearthwire-helper is provided by $helper_package"
-        else
-            fail "hearthwire-helper is '$provider', expected $helper_package's (no separate helper package)"
-        fi
+    # One package per computer: the other one is neither installed nor provided.
+    case "$package" in
+    hearthwire) other=hearthwire-hyprland ;;
+    *) other=hearthwire ;;
+    esac
+    if found=$(pacman -Qq "$other" 2>/dev/null); then
+        fail "$other is '$found', expected no package (one package per computer)"
+    else
+        pass "no $other next to $package"
     fi
 fi
 
 icon=/usr/share/icons/hicolor/scalable/apps/hearthwire.svg
 if [ -f "$icon" ]; then pass "$icon"; else fail "missing $icon"; fi
-owned_by "$icon" "$helper_package"
+owned_by "$icon" "$package"
 
 if [ "$helper_only" -eq 0 ]; then
     for file in metadata.json contents/ui/main.qml contents/config/main.xml contents/images/hearthwire.svg; do
         if [ -f "$plasmoid/$file" ]; then pass "$plasmoid/$file"; else fail "missing $plasmoid/$file"; fi
     done
-    owned_by "$plasmoid/metadata.json" hearthwire
+    owned_by "$plasmoid/metadata.json" "$package"
     for icon in hearthwire-settings-general hearthwire-settings-ai hearthwire-settings-chat; do
         path=/usr/share/icons/hicolor/scalable/apps/$icon.svg
         if [ -f "$path" ]; then pass "$path"; else fail "missing $path"; fi
-        owned_by "$path" hearthwire
+        owned_by "$path" "$package"
     done
     if [ -f /usr/share/knotifications6/hearthwire.notifyrc ]; then
         pass /usr/share/knotifications6/hearthwire.notifyrc
     else
         fail "missing /usr/share/knotifications6/hearthwire.notifyrc"
     fi
-    owned_by /usr/share/knotifications6/hearthwire.notifyrc hearthwire
+    owned_by /usr/share/knotifications6/hearthwire.notifyrc "$package"
     if [ -n "$(find "$plasmoid" ! -perm -0444 -print -quit 2>/dev/null)" ]; then
         fail "a plasmoid file is not readable by everyone"
     fi
@@ -151,7 +157,7 @@ case "$location" in
     *) fail "helper module at '$location', expected under /usr/lib" ;;
 esac
 case "$location" in
-    /*) owned_by "$location" "$helper_package" ;;
+    /*) owned_by "$location" "$package" ;;
 esac
 catalog=$(run_helper -m hearthwire --catalog || true)
 if printf '%s' "$catalog" | run_python -c 'import json, sys
@@ -163,7 +169,7 @@ else
 fi
 entry_version=$(cd "$scratch" && env -i HOME="$scratch/home" PATH=/usr/bin:/bin hearthwire --version </dev/null || true)
 if [ "$entry_version" = "$version" ]; then pass "/usr/bin/hearthwire"; else fail "hearthwire command: '$entry_version'"; fi
-owned_by /usr/bin/hearthwire "$helper_package"
+owned_by /usr/bin/hearthwire "$package"
 
 if [ "$helper_only" -eq 1 ]; then
     if [ "$failures" -ne 0 ]; then

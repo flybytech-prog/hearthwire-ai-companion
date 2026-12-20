@@ -770,12 +770,13 @@ key, the Antigravity token cache and the widget settings. To delete the
 chat sign-ins and the usage history, use the helper commands in the
 README's "Install from a package" section before you remove the package.
 
-On Arch the helper is its own package (`hearthwire-helper`), next to the
-widget (`hearthwire`). The Hyprland/Omarchy app (`hearthwire-hyprland`) has
-the same helper inside and takes the place of `hearthwire-helper` (it
-provides it, so the widget can use the app's helper). None of the three has
-an install script or a hook, none writes outside
-`/usr`, and none touches your home folder, when installed or removed. The
+On Arch each computer has one Hearthwire package: the widget
+(`hearthwire`), with the helper inside, or the Hyprland/Omarchy app
+(`hearthwire-hyprland`), which carries the same helper and widget files and
+takes the place of `hearthwire` (since 1.3.0; 1.2 had the helper as a
+package of its own, `hearthwire-helper`, which both replace). Neither has
+an install script or a hook, neither writes outside
+`/usr`, and neither touches your home folder, when installed or removed. The
 app's passphrase window, `hearthwire-askpass`, is installed under
 `/usr/lib/hearthwire-hyprland/` with root as owner, which is what lets the
 helper trust it (see [the app](#the-hearthwire-hyprland-app)). Remove the app's

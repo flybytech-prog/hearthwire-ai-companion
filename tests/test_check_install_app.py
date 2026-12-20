@@ -13,6 +13,15 @@ app package owns).
 Task 025: the helper is inside hearthwire-hyprland, which provides
 hearthwire-helper of exactly its own version and conflicts with the
 separate package; the file list holds the helper's Python package too.
+
+Task 027: one package per computer. The app also carries the Plasma widget
+package's files (the plasmoid, its settings icons, the alert events), so it
+provides hearthwire-helper of its own version, conflicts with hearthwire and
+hearthwire-helper and replaces hearthwire-helper. It never provides
+hearthwire: pacman would then drop the widget package from a transaction
+with both and install the app alone instead of refusing the pair
+(diagnose-coinstall). The plasmoid's file list comes from the source tree
+next to the script, as the package was built from it.
 """
 
 import os
@@ -27,6 +36,8 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "packaging" / "check-install-app.sh"
 BAR = ROOT / "app" / "omarchy-bar" / "hearthwire-usage"
+PLASMOID = ROOT / "plasmoid"
+PLUGIN = "io.github.flybytechprog.hearthwire"
 VERSION = "1.2.2"
 APP = "usr/bin/hearthwire-hyprland"
 ASKPASS = "usr/lib/hearthwire-hyprland/hearthwire-askpass"
@@ -89,11 +100,32 @@ EXPECTED_LIST = """/usr/
 /usr/share/icons/hicolor/
 /usr/share/icons/hicolor/scalable/
 /usr/share/icons/hicolor/scalable/apps/
+/usr/share/icons/hicolor/scalable/apps/hearthwire-settings-ai.svg
+/usr/share/icons/hicolor/scalable/apps/hearthwire-settings-chat.svg
+/usr/share/icons/hicolor/scalable/apps/hearthwire-settings-general.svg
 /usr/share/icons/hicolor/scalable/apps/hearthwire.svg
+/usr/share/knotifications6/
+/usr/share/knotifications6/hearthwire.notifyrc
 /usr/share/licenses/
 /usr/share/licenses/hearthwire-hyprland/
 /usr/share/licenses/hearthwire-hyprland/LICENSE
+/usr/share/plasma/
+/usr/share/plasma/plasmoids/
 """
+# The plasmoid as the package installs it (cp -r plasmoid/.): every folder and file of plasmoid/.
+PLASMOID_PREFIX = f"/usr/share/plasma/plasmoids/{PLUGIN}/"
+
+
+def _plasmoid_list():
+    lines = [PLASMOID_PREFIX]
+    for folder, folders, files in os.walk(PLASMOID):
+        relative = os.path.relpath(folder, PLASMOID)
+        base = PLASMOID_PREFIX if relative == "." else f"{PLASMOID_PREFIX}{relative}/"
+        lines += [f"{base}{name}/" for name in folders] + [f"{base}{name}" for name in files]
+    return "".join(line + "\n" for line in sorted(lines))
+
+
+PLASMOID_LIST = _plasmoid_list()
 # The helper's Python package, as python -m installer lays it out (a sample of its modules).
 PYTHON = "/usr/lib/python3.14/"
 PYTHON_LIST = "".join(PYTHON + line + "\n" for line in (
@@ -109,8 +141,8 @@ INFO = f"""Name            : hearthwire-hyprland
 Version         : {VERSION}-1
 Provides        : hearthwire-helper={VERSION}-1
 Depends On      : python>=3.14  hicolor-icon-theme  qt6-base>=6.12  qt6-declarative>=6.12  qt6-wayland>=6.12  qt6-svg>=6.12  qt6-webengine>=6.12
-Conflicts With  : hearthwire-helper
-Replaces        : None
+Conflicts With  : hearthwire  hearthwire-helper
+Replaces        : hearthwire-helper
 """
 
 STAT_STAND_IN = """#!/bin/sh
@@ -207,6 +239,13 @@ def system(tmp_path, binaries):
     _file(root, "usr/share/doc/hearthwire-hyprland/README.md", 0o644)
     _file(root, "usr/share/icons/hicolor/scalable/apps/hearthwire.svg", 0o644)
     _file(root, "usr/bin/hearthwire", 0o755)
+    # The widget package's files the app carries (task 027).
+    for page in ("general", "ai", "chat"):
+        _file(root, f"usr/share/icons/hicolor/scalable/apps/hearthwire-settings-{page}.svg", 0o644)
+    _file(root, "usr/share/knotifications6/hearthwire.notifyrc", 0o644)
+    shutil.copytree(PLASMOID, root / PLASMOID_PREFIX.strip("/"))
+    for path in (root / PLASMOID_PREFIX.strip("/")).rglob("*"):
+        path.chmod(0o755 if path.is_dir() else 0o644)
     for folder in [root, *root.rglob("*")]:
         if folder.is_dir():
             folder.chmod(0o755)
@@ -222,7 +261,7 @@ def system(tmp_path, binaries):
     info = tmp_path / "info"
     info.write_text(INFO, encoding="utf-8")
     filelist = tmp_path / "filelist"
-    filelist.write_text(EXPECTED_LIST + PYTHON_LIST, encoding="utf-8")
+    filelist.write_text(EXPECTED_LIST + PLASMOID_LIST + PYTHON_LIST, encoding="utf-8")
 
     def run(not_root=()):
         env = {"PATH": f"{bin_folder}:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(tmp_path), "TMPDIR": str(tmp_path),
@@ -414,7 +453,7 @@ def test_the_packages_must_be_this_version(system, installed, expected):
 ])
 def test_a_file_list_other_than_the_contract_fails(system, change, expected):
     _, _, filelist, run = system
-    filelist.write_text(change(EXPECTED_LIST + PYTHON_LIST), encoding="utf-8")
+    filelist.write_text(change(EXPECTED_LIST + PLASMOID_LIST + PYTHON_LIST), encoding="utf-8")
     completed = run()
     assert completed.returncode == 1
     assert any(expected in line for line in _failures(completed)), completed.stderr
@@ -424,14 +463,21 @@ def test_a_file_list_other_than_the_contract_fails(system, change, expected):
 
 
 @pytest.mark.parametrize(("field", "value", "expected"), [
-    ("Provides", "hearthwire-helper", "Provides is 'hearthwire-helper', expected 'hearthwire-helper=1.2.2-1'"),
+    # Never hearthwire (diagnose-coinstall).
+    ("Provides", "hearthwire=1.2.2-1  hearthwire-helper=1.2.2-1", "Provides is 'hearthwire=1.2.2-1  "
+     "hearthwire-helper=1.2.2-1', expected 'hearthwire-helper=1.2.2-1'"),
+    ("Provides", "hearthwire-helper=1.2.2-1  hearthwire", "Provides is 'hearthwire-helper=1.2.2-1  hearthwire', expected"),
+    ("Provides", "hearthwire-helper", "Provides is 'hearthwire-helper', expected"),
     ("Provides", "hearthwire-helper=1.2.2", "Provides is 'hearthwire-helper=1.2.2', expected"),
     ("Provides", "hearthwire-helper=1.2.1-1", "Provides is 'hearthwire-helper=1.2.1-1', expected"),
     ("Provides", "None", "Provides is 'None', expected"),
-    ("Conflicts With", "None", "Conflicts With is 'None', expected 'hearthwire-helper'"),
-    ("Conflicts With", "hearthwire-helper  hearthwire", "Conflicts With is 'hearthwire-helper  hearthwire'"),
+    ("Conflicts With", "None", "Conflicts With is 'None', expected 'hearthwire  hearthwire-helper'"),
+    ("Conflicts With", "hearthwire-helper", "Conflicts With is 'hearthwire-helper', expected"),
+    ("Conflicts With", "hearthwire", "Conflicts With is 'hearthwire', expected"),
+    ("Replaces", "None", "Replaces is 'None', expected 'hearthwire-helper'"),
+    ("Replaces", "hearthwire  hearthwire-helper", "Replaces is 'hearthwire  hearthwire-helper', expected"),
 ])
-def test_the_provides_and_conflicts_must_be_exactly_the_helpers(system, tmp_path, field, value, expected):
+def test_the_relations_must_be_exactly_the_widgets_and_the_helpers(system, tmp_path, field, value, expected):
     run = system[3]
     lines = [f"{field:<16}: {value}" if line.startswith(field + " ") else line for line in INFO.splitlines()]
     (tmp_path / "info").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -441,12 +487,98 @@ def test_the_provides_and_conflicts_must_be_exactly_the_helpers(system, tmp_path
 
 
 def test_the_helper_name_must_resolve_to_the_app(system, tmp_path):
-    # No provides at all: pacman finds no hearthwire-helper.
+    # pacman finds no package of that name and no provider.
     (tmp_path / "provides").write_text("", encoding="utf-8")
     completed = system[3]()
     assert completed.returncode == 1
     assert any("hearthwire-helper is '', expected hearthwire-hyprland" in line
                for line in _failures(completed)), completed.stderr
+
+
+def test_the_widget_name_must_not_resolve_to_the_app(system, tmp_path):
+    # The app providing hearthwire: pacman answers the name with the app (diagnose-coinstall).
+    (tmp_path / "provides").write_text(PROVIDES + "hearthwire hearthwire-hyprland\n", encoding="utf-8")
+    completed = system[3]()
+    assert completed.returncode == 1
+    assert any("hearthwire is 'hearthwire-hyprland', expected no package (one package per computer)" in line
+               for line in _failures(completed)), completed.stderr
+
+
+def test_a_separate_widget_package_next_to_the_app_fails(system):
+    # The conflict should never allow it: pacman then answers the name with the widget package itself.
+    _, packages, _, run = system
+    packages.write_text(INSTALLED + f"hearthwire {VERSION}-1\n", encoding="utf-8")
+    completed = run()
+    assert completed.returncode == 1
+    assert any("hearthwire is 'hearthwire', expected no package (one package per computer)" in line
+               for line in _failures(completed)), completed.stderr
+
+
+# --- task 027: the widget package's files inside the app package ------------------------------------
+
+
+@pytest.mark.parametrize(("change", "expected"), [
+    (lambda text: text.replace(PLASMOID_PREFIX + "metadata.json\n", ""), f"-{PLASMOID_PREFIX}metadata.json"),
+    (lambda text: text.replace(PLASMOID_PREFIX + "contents/ui/main.qml\n", ""),
+     f"-{PLASMOID_PREFIX}contents/ui/main.qml"),
+    (lambda text: text + PLASMOID_PREFIX + "contents/ui/planted.qml\n", f"+{PLASMOID_PREFIX}contents/ui/planted.qml"),
+    (lambda text: text.replace("/usr/share/knotifications6/hearthwire.notifyrc\n", ""),
+     "-/usr/share/knotifications6/hearthwire.notifyrc"),
+    (lambda text: text.replace("/usr/share/icons/hicolor/scalable/apps/hearthwire-settings-chat.svg\n", ""),
+     "-/usr/share/icons/hicolor/scalable/apps/hearthwire-settings-chat.svg"),
+    (lambda text: text + "/usr/share/plasma/plasmoids/io.github.flybytechprog.other/\n",
+     "+/usr/share/plasma/plasmoids/io.github.flybytechprog.other/"),
+])
+def test_a_widget_file_list_other_than_the_source_trees_fails(system, change, expected):
+    _, _, filelist, run = system
+    text = change(EXPECTED_LIST + PLASMOID_LIST + PYTHON_LIST)
+    assert text != EXPECTED_LIST + PLASMOID_LIST + PYTHON_LIST
+    filelist.write_text(text, encoding="utf-8")
+    completed = run()
+    assert completed.returncode == 1
+    assert any(expected in line for line in _failures(completed)), completed.stderr
+
+
+@pytest.mark.parametrize(("relative", "mode", "expected"), [
+    (PLASMOID_PREFIX.strip("/") + "/metadata.json", 0o664, "metadata.json: mode 664"),
+    (PLASMOID_PREFIX.strip("/") + "/contents/ui/main.qml", 0o666, "main.qml: mode 666"),
+    (PLASMOID_PREFIX.strip("/") + "/contents/ui", 0o775, "contents/ui: mode 775"),
+    (PLASMOID_PREFIX.strip("/"), 0o777, f"{PLUGIN}: mode 777"),
+    ("usr/share/knotifications6/hearthwire.notifyrc", 0o664, "hearthwire.notifyrc: mode 664"),
+    ("usr/share/icons/hicolor/scalable/apps/hearthwire-settings-ai.svg", 0o666, "hearthwire-settings-ai.svg: mode 666"),
+])
+def test_a_wrong_widget_file_mode_fails(system, relative, mode, expected):
+    root, _, _, run = system
+    (root / relative).chmod(mode)
+    completed = run()
+    assert completed.returncode == 1
+    assert any(expected in line for line in _failures(completed)), completed.stderr
+
+
+def test_a_missing_plasmoid_file_fails(system):
+    root, _, _, run = system
+    (root / PLASMOID_PREFIX.strip("/") / "contents" / "config" / "main.xml").unlink()
+    completed = run()
+    assert completed.returncode == 1
+    assert any(f"missing {PLASMOID_PREFIX}contents/config/main.xml" == line.removeprefix("FAIL: ")
+               for line in _failures(completed)), completed.stderr
+
+
+def test_a_missing_plasmoid_source_fails(tmp_path, system):
+    # The plasmoid's file list comes from the source tree next to the script; a copy without it must fail.
+    root, packages, filelist, run = system
+    tree = tmp_path / "tree"
+    (tree / "packaging").mkdir(parents=True)
+    shutil.copyfile(SCRIPT, tree / "packaging" / SCRIPT.name)
+    shutil.copytree(ROOT / "app" / "tests", tree / "app" / "tests")
+    env = {"PATH": f"{tmp_path / 'stand-ins'}:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(tmp_path),
+           "TMPDIR": str(tmp_path), "HW_TEST_PACKAGES": str(packages), "HW_TEST_FILELIST": str(filelist),
+           "HW_TEST_PROVIDES": str(tmp_path / "provides"), "HW_TEST_INFO": str(tmp_path / "info"),
+           "HW_TEST_NOT_ROOT": ""}
+    completed = subprocess.run(["sh", str(tree / "packaging" / SCRIPT.name), "--root", str(root), VERSION],
+                               capture_output=True, text=True, timeout=120, env=env, check=False)
+    assert completed.returncode == 1
+    assert "FAIL: plasmoid/ not found next to this script" in completed.stderr.splitlines()
 
 
 @pytest.mark.parametrize(("change", "expected"), [
@@ -472,8 +604,8 @@ def test_the_helper_name_must_resolve_to_the_app(system, tmp_path):
 ])
 def test_a_helper_file_list_other_than_the_contract_fails(system, change, expected):
     _, _, filelist, run = system
-    text = change(EXPECTED_LIST + PYTHON_LIST)
-    assert text != EXPECTED_LIST + PYTHON_LIST
+    text = change(EXPECTED_LIST + PLASMOID_LIST + PYTHON_LIST)
+    assert text != EXPECTED_LIST + PLASMOID_LIST + PYTHON_LIST
     filelist.write_text(text, encoding="utf-8")
     completed = run()
     assert completed.returncode == 1
