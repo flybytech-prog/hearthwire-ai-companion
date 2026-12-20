@@ -632,8 +632,8 @@ place of the package's).
 
 ### Upgrading
 
-**From 1.2.x to 1.3.0, once, by hand.** 1.2.x can't update itself, so
-download `hearthwire-hyprland-1.3.0-1-x86_64.pkg.tar.zst`, update your
+**From 1.2.x to 1.3.0, by hand.** Like every release, the move is a manual
+`pacman -U`: download `hearthwire-hyprland-1.3.0-1-x86_64.pkg.tar.zst`, update your
 system first (the new package may need a newer Qt) and install it:
 
 ```bash
@@ -742,7 +742,8 @@ Every system has one Hearthwire package, with the helper
 too: install either the widget package or the app package, never both
 (pacman refuses the second one and offers to remove the first).
 
-**From 1.2.x on Arch, once, by hand.** 1.2.x can't update itself, and it had
+**From 1.2.x on Arch, by hand** (a manual `pacman -U`, like every release).
+1.2.x had
 the helper as a package of its own, `hearthwire-helper`, which the new
 widget package takes the place of. Install the new file as above; pacman
 asks:

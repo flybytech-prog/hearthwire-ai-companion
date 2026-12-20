@@ -1,7 +1,12 @@
 hearthwire (1.3.0-1) resolute; urgency=medium
 
-  * No change for the Ubuntu package. On Arch the widget is now one package
-    with the helper inside, and the Hyprland/Omarchy app carries the widget.
+  * Helper fixes: provider fixes (Devin rate limit, Grok, Cursor, Antigravity,
+    Claude credentials file), used % kept within 0..100, a missing KDE Wallet
+    reported, Omarchy key-conflict check.
+  * Widget fixes: KDE Wallet "no wallet yet" message, local chat sites
+    re-checked, Clear site data cleans up when saves fail, no binding loops.
+  * On Arch the widget is now one package with the helper inside, and the
+    Hyprland/Omarchy app carries the widget (no change for Ubuntu).
 
  -- flybytech-prog <104578369+flybytech-prog@users.noreply.github.com>  Fri, 18 Dec 2026 12:00:00 +0000
 
