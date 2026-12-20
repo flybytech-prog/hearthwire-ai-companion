@@ -895,7 +895,9 @@ WebSocket, images and similar) to this computer or to names that resolve to it
   since they would skip the check. The check cannot tell your own programs
   apart, and a listener could change in the milliseconds between the check
   and the load. Requests the page makes by itself (fetch, WebSocket) after it
-  loaded, and embedded frames, are not checked again.
+  loaded, and embedded frames, are not checked again. The port's owner is
+  checked again each time the popup is shown again (not for each request); a
+  failed check blanks the pages on that port like a failed load.
 - **A server elsewhere on your home network** can be added with Add site… by
   its IP address (see
   [Custom and added addresses](#custom-and-added-addresses)). Before its
