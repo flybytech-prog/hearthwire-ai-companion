@@ -644,7 +644,7 @@ def test_proof_the_worker_sets_dumpable_off(case):
 
 # worker.run in a plain process, with a job that reports where and how it ran.
 FRONT = textwrap.dedent(r'''
-    import json, os, signal, sys
+    import json, os, signal, sys, time
     spec = json.load(open(sys.argv[1]))
     sys.path.insert(0, spec["src"])
     from hearthwire.core import termination, worker
@@ -660,7 +660,8 @@ FRONT = textwrap.dedent(r'''
             source = source.replace(old, new, 1)
         exec(compile(source, worker.__file__, "exec"), worker.__dict__)
     if spec["block"]:
-        signal.pthread_sigmask(signal.SIG_BLOCK, [getattr(signal, name) for name in spec["block"]])
+        signal.pthread_sigmask(signal.SIG_BLOCK, [getattr(signal, name) if isinstance(name, str) else name
+                                                  for name in spec["block"]])
     real_prctl = worker._prctl()
 
     def prctl(option, *args):
@@ -686,11 +687,30 @@ FRONT = textwrap.dedent(r'''
         with open(f"/proc/{pid}/status") as handle:
             line = next(line for line in handle if line.startswith("SigBlk:"))
         mask = int(line.split()[1], 16)
-        return sorted(signal.Signals(number).name for number in range(1, 65) if mask >> (number - 1) & 1)
+        return sorted(name(number) for number in range(1, 65) if mask >> (number - 1) & 1)
+
+    def name(number):
+        # glibc's own 32 and 33 (blocked while the front is inside fork) and most real-time ones have no member.
+        try:
+            return signal.Signals(number).name
+        except ValueError:
+            return f"SIG{number}"
+
+    def front_blocked(pid):
+        """The front's mask once it unblocked the stop signals; as it is after 2 s when it never does.
+
+        The job can start before the front is back from the fork or has its forwarding in place."""
+        stops = {signal.Signals(number).name for number in termination.SIGNALS}
+        deadline = time.monotonic() + 2.0
+        while True:
+            mask = blocked(pid)
+            if not stops & set(mask) or time.monotonic() >= deadline:
+                return mask
+            time.sleep(0.01)
 
     def job():
         report = {"pid": os.getpid(), "mask": blocked(os.getpid()),
-                  "front_mask": blocked(os.getppid()) if os.getpid() != front else None}
+                  "front_mask": front_blocked(os.getppid()) if os.getpid() != front else None}
         if spec["sigint_after_fork"]:
             try:
                 with termination.handling():
@@ -764,6 +784,36 @@ def test_the_masks_around_the_fork(tmp_path):
     assert reports[0]["mask"] == ["SIGUSR1"]
     assert reports[0]["front_mask"] == ["SIGUSR1"]
     assert printed["mask_after"] == ["SIGTERM", "SIGUSR1"]
+
+
+# A front put off right after the fork (a loaded machine): its forwarding and unblock come only after the
+# worker's job has started (CI flake, task 027).
+SLOW_FRONT = ("        # Forwarding is in place: a signal that came since the fork is forwarded now.\n",
+              "        __import__('time').sleep(0.5)\n"
+              "        # Forwarding is in place: a signal that came since the fork is forwarded now.\n")
+
+
+def test_the_front_mask_of_a_slow_front(tmp_path):
+    printed, reports, err = run_front(tmp_path, block=["SIGUSR1", "SIGTERM"], mutations=[SLOW_FRONT])
+    assert err == "" and printed["code"] == 0
+    assert reports[0]["front_mask"] == ["SIGUSR1"]
+
+
+def test_proof_the_front_mask_check_catches_a_front_that_never_unblocks(tmp_path):
+    """The job's wait for the front's unblock (FRONT's front_blocked) gives up: still blocked is reported."""
+    printed, reports, err = run_front(tmp_path, block=["SIGUSR1"], mutations=[
+        ("        # Forwarding is in place: a signal that came since the fork is forwarded now.\n"
+         "        signal.pthread_sigmask(signal.SIG_SETMASK, _unblocked(mask))\n", "")])
+    assert reports[0]["front_mask"] == sorted(["SIGUSR1", *SIGNAL_NAMES])
+
+
+def test_the_masks_with_a_signal_python_has_no_name_for(tmp_path):
+    """Signal 35 (SIGRTMIN + 1) has no signal.Signals member; neither have glibc's own 32 and 33, which the
+    front has blocked while it is inside fork (CI flake, task 027)."""
+    printed, reports, err = run_front(tmp_path, block=["SIGUSR1", "SIGTERM", 35])
+    assert err == "" and printed["code"] == 0
+    assert reports[0]["mask"] == reports[0]["front_mask"] == ["SIG35", "SIGUSR1"]
+    assert printed["mask_after"] == ["SIG35", "SIGTERM", "SIGUSR1"]
 
 
 def test_proof_the_worker_restores_the_mask(tmp_path):

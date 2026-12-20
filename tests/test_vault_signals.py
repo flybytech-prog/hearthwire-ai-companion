@@ -946,11 +946,21 @@ def _stays_alive(pid, seconds=0.5):
     return True
 
 
-def finished_group_problems(module):
+def _zombie(pid, timeout=10.0):
+    """True once our child ``pid`` has exited, not reaped (waitid, not /proc: inside exit() it has not yet)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def finished_group_problems(module, parent=(*PARENT, "exit")):
     """Like a gocryptfs whose mount came up: the parent exited (not reaped yet), the daemon in its group stays."""
-    child, grandchild = _grandchild([*PARENT, "exit"], process_group=0)
+    child, grandchild = _grandchild(list(parent), process_group=0)
     try:
-        if not _gone(child.pid) or child.returncode is not None:
+        if not _zombie(child.pid) or child.returncode is not None:
             return ["the parent did not exit unreaped"]
         module.stop(child)
         problems = [] if child.returncode == 0 else [f"returncode {child.returncode}"]
@@ -966,6 +976,21 @@ def finished_group_problems(module):
 
 def test_stop_never_signals_the_group_of_a_child_that_finished():
     assert finished_group_problems(termination) == []
+
+
+# Like PARENT "exit", but its exit() takes a while: 512 MB of touched pages for the kernel to free, and
+# os._exit, so Python does not free them first. Inside exit() (PF_EXITING) /proc already shows it on its
+# way out, well before it is a zombie (CI flake, task 027: a loaded machine can stretch any exit() so).
+SLOW_EXIT_PARENT = [sys.executable, "-I", "-c",
+                    "import os, subprocess, sys\n"
+                    "pages = b'\\x01' * (512 << 20)\n"
+                    "child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)'])\n"
+                    "print(child.pid, flush=True)\n"
+                    "os._exit(0)\n"]
+
+
+def test_stop_never_signals_the_group_of_a_child_that_finished_slowly():
+    assert finished_group_problems(termination, SLOW_EXIT_PARENT) == []
 
 
 def test_proof_the_finished_group_check_bites():
