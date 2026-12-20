@@ -106,8 +106,13 @@ install -Dpm 0644 assets/hearthwire.notifyrc %{buildroot}%{_datadir}/knotificati
 
 %changelog
 * Fri Dec 18 2026 flybytech-prog <104578369+flybytech-prog@users.noreply.github.com> - 1.3.0-1
-- No change for the Fedora package; on Arch the widget is one package with
-  the helper inside, and the Hyprland/Omarchy app carries the widget too
+- Helper fixes: provider fixes (Devin rate limit, Grok, Cursor, Antigravity,
+  Claude credentials file), used % kept within 0..100, a missing KDE Wallet
+  reported, Omarchy key-conflict check
+- Widget fixes: KDE Wallet "no wallet yet" message, local chat sites
+  re-checked, Clear site data cleans up when saves fail, no binding loops
+- On Arch the widget is now one package with the helper inside, and the
+  Hyprland/Omarchy app carries the widget (no change for Fedora)
 
 * Wed Dec 09 2026 flybytech-prog <104578369+flybytech-prog@users.noreply.github.com> - 1.2.2-1
 - No change for the widget; on Arch the Hyprland/Omarchy app now ships
