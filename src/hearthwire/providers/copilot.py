@@ -9,7 +9,15 @@ from ..core.auth import SecretToolStore
 from ..core.environment import LoginShellEnvironment
 from ..core.http import HttpResponse, http_get
 from ..core.model import FailureKind, ProviderStatus, ProviderUsage, UsageWindow
-from ..core.parsing import non_empty, number, provider_datetime, retry_datetime, title_case_identifier, unwrap_go_keyring
+from ..core.parsing import (
+    non_empty,
+    number,
+    provider_datetime,
+    reset_epoch_datetime,
+    retry_datetime,
+    title_case_identifier,
+    unwrap_go_keyring,
+)
 from .base import errored, rate_limited, unauthenticated
 
 
@@ -129,18 +137,40 @@ class CopilotProvider:
                 "GitHub Copilot could not be reached.",
                 FailureKind.TRANSIENT,
             )
+        if self._is_rate_limited(response):
+            return rate_limited(
+                PROVIDER_ID, DISPLAY, ICON,
+                "GitHub Copilot is rate limited. Try again later.",
+                self._retry_at(response, self._utc_now()),
+            )
         if response.status in (401, 403):
             return unauthenticated(
                 PROVIDER_ID, DISPLAY, ICON,
                 "GitHub token expired. Run `gh auth login` again.",
             )
-        if response.status == 429:
-            return rate_limited(
-                PROVIDER_ID, DISPLAY, ICON,
-                "GitHub Copilot is rate limited. Try again later.",
-                retry_datetime(response.header("retry-after"), self._utc_now()),
-            )
         return self.map(response, self._utc_now())
+
+    @staticmethod
+    def _is_rate_limited(response: HttpResponse) -> bool:
+        """GitHub sends its rate limits as `429`, or as `403` with an exhausted
+        `x-ratelimit-remaining` or a `Retry-After`. Neither means the token was
+        rejected, so the last good reading stays. From
+        burakgon/ai-usage-kde-widget #4 (MIT)."""
+        return response.status == 429 or (
+            response.status == 403
+            and (
+                (response.header("x-ratelimit-remaining") or "").strip() == "0"
+                or response.header("retry-after") is not None
+            )
+        )
+
+    @staticmethod
+    def _retry_at(response: HttpResponse, now: datetime) -> datetime:
+        retry_after = response.header("retry-after")
+        reset = response.header("x-ratelimit-reset")
+        if retry_after is None and reset is not None:
+            return reset_epoch_datetime(reset, now)
+        return retry_datetime(retry_after, now)
 
     @staticmethod
     def map(response: HttpResponse, now: datetime) -> ProviderUsage:
