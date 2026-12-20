@@ -9,24 +9,28 @@
   Debian changelog and the README's download names agree on one version.
 - No packaging file names an email other than the GitHub no-reply address.
 - Packages run no scriptlet of their own and never name a home folder.
-- Arch (task 017): packaging/arch/PKGBUILD is split into hearthwire-helper
-  (the helper, any front end) and hearthwire (the Plasma widget);
+- Arch (task 027, one package per computer): packaging/arch/PKGBUILD builds
+  one hearthwire package, the Plasma widget with the helper inside (it takes
+  the place of 1.2's hearthwire-helper package);
   packaging/arch-hyprland/PKGBUILD builds hearthwire-hyprland from the same
   source tarball, needs no Plasma package and configures exactly the
   reviewed CMake options. packaging/check-install-app.sh checks an
   installed app (paths, modes, owner, ELF hardening).
 - Every workflow pins every action to a commit. The release workflow grants
   contents: write to the release job only, which makes a draft release.
-- Release workflow (task 017 C): arch-build keeps exactly the two split
-  packages by name; hyprland-build/hyprland-test build and install-test the
-  app in their own pinned containers; the release gets exactly the section-2
-  assets (two Arch packages, rpm, deb, the source tarball, both PKGBUILDs
-  from it), all in SHA256SUMS and the attestation.
+- Release workflow (task 017 C): arch-build keeps exactly its package by
+  name; hyprland-build/hyprland-test build and install-test the app in their
+  own pinned containers; the release gets exactly the planned assets (the
+  Arch widget package, the app package, rpm, deb, the source tarball, both
+  PKGBUILDs from it), all in SHA256SUMS and the attestation.
 - Task 025: hearthwire-hyprland is one prebuilt package with the helper
-  inside (provides hearthwire-helper=VERSION-RELEASE, conflicts with the
-  separate package). The release attaches, sums and attests it too;
-  hyprland-test installs it alone, hyprland-widget-test next to the widget
-  package with no hearthwire-helper package.
+  inside. Task 027: it carries the widget's files too (provides
+  hearthwire-helper of its VERSION-RELEASE, conflicts with hearthwire and
+  hearthwire-helper, replaces hearthwire-helper; never provides hearthwire,
+  see diagnose-coinstall); hyprland-test installs it alone, hyprland-widget-test
+  proves it is the Plasma widget (and that pacman refuses the widget package
+  next to it), migration-test moves the published 1.2.2 files (sha256-pinned)
+  to the new packages with pacman's pinned --ask=4 answer.
 """
 
 import email.utils
@@ -317,25 +321,33 @@ def test_the_changelogs_are_ordered_narrow_and_start_at_the_project_version():
     assert changelog_problems(changelog, spec, _pyproject_version()) == []
 
 
+# The proof's own changelogs (ledger: never the real entries, which move with every release).
+SIGNER = "flybytech-prog <104578369+flybytech-prog@users.noreply.github.com>"
+PROOF_DEBIAN = (f"hearthwire (2.0.1-1) resolute; urgency=medium\n\n  * Fixes.\n\n"
+                f" -- {SIGNER}  Tue, 02 Mar 2027 18:00:00 +0000\n\n"
+                f"hearthwire (2.0.0-1) resolute; urgency=medium\n\n  * Same changes as before.\n\n"
+                f" -- {SIGNER}  Mon, 01 Mar 2027 12:00:00 +0000\n")
+PROOF_SPEC = (f"Name: hearthwire\n\n%changelog\n* Tue Mar 02 2027 {SIGNER} - 2.0.1-1\n- Fixes\n\n"
+              f"* Mon Mar 01 2027 {SIGNER} - 2.0.0-1\n- Same changes as before\n")
+
+
 def test_proof_a_flat_date_a_wide_line_or_a_stale_top_is_caught():
-    _, spec, changelog, _ = _texts()
-    version = _pyproject_version()
-    flat = changelog.replace("18:00:00", "12:00:00")
-    assert "debian entry 1.2.0-1 is not older than 1.2.1-1" in changelog_problems(flat, spec, version)
-    wide = changelog.replace("  * Same changes", "  * " + "x" * 80 + " Same changes", 1)
-    assert any("over 80" in p for p in changelog_problems(wide, spec, version))
-    assert changelog_problems(changelog, spec, "9.9.9") == [
+    assert changelog_problems(PROOF_DEBIAN, PROOF_SPEC, "2.0.1") == []
+    flat = PROOF_DEBIAN.replace("Tue, 02 Mar 2027 18:00:00", "Mon, 01 Mar 2027 12:00:00")
+    assert "debian entry 2.0.0-1 is not older than 2.0.1-1" in changelog_problems(flat, PROOF_SPEC, "2.0.1")
+    wide = PROOF_DEBIAN.replace("  * Same changes", "  * " + "x" * 80 + " Same changes", 1)
+    assert any("over 80" in p for p in changelog_problems(wide, PROOF_SPEC, "2.0.1"))
+    assert changelog_problems(PROOF_DEBIAN, PROOF_SPEC, "9.9.9") == [
         "debian top entry is not 9.9.9", "spec top entry is not 9.9.9"]
-    swapped = spec.replace("Wed Dec 09 2026", "Mon Nov 02 2026", 1)
-    assert "spec entry 1 is older than entry 2" in changelog_problems(changelog, swapped, version)
+    swapped = PROOF_SPEC.replace("Tue Mar 02 2027", "Sun Feb 28 2027", 1)
+    assert "spec entry 1 is older than entry 2" in changelog_problems(PROOF_DEBIAN, swapped, "2.0.1")
 
 
 def test_the_download_names_in_the_readme_and_notes_match_the_packages():
     version = _pyproject_version()
     release = recipe_versions(*_texts())["PKGBUILD"][1]
     fedora = [_image_tag(_workflow_jobs()["fedora-build"]).split(":")[1]]
-    names = (f"hearthwire-helper-{version}-{release}-any.pkg.tar.zst",
-             f"hearthwire-{version}-{release}-any.pkg.tar.zst",
+    names = (f"hearthwire-{version}-{release}-any.pkg.tar.zst",
              f"hearthwire-{version}-{release}.fc{fedora[0]}.noarch.rpm",
              f"hearthwire_{version}-{release}_all.deb",
              f"hearthwire-hyprland-{version}-{release}-x86_64.pkg.tar.zst")
@@ -346,7 +358,12 @@ def test_the_download_names_in_the_readme_and_notes_match_the_packages():
         assert name in notes
     for text in (readme, notes):
         listed = set(re.findall(r"hearthwire(?:-helper|-hyprland)?[-_][0-9][\w.+~-]*\.(?:pkg\.tar\.zst|rpm|deb)", text))
+        # The published 1.2.2 files the one-time move starts from (plan 027 section 1) may be named too.
+        listed -= set(PUBLISHED_122)
         assert listed <= set(names), f"stale package names: {sorted(listed - set(names))}"
+    # 1.2's separate helper package is gone: no install line names this release's helper file.
+    for text in (readme, notes):
+        assert f"hearthwire-helper-{version}" not in text
     # The other release files (the plan's asset list): the notes name all of them, the README
     # the ones its install and build-from-source steps use.
     tarball = f"hearthwire-{version}.tar.gz"
@@ -479,9 +496,9 @@ def test_proof_a_pkgbuild_scriptlet_or_home_path_is_caught():
         "install= scriptlet", "a .install file"]
     assert pkgbuild_scriptlet_problems(text.replace('arch=(', 'install="$pkgname.install"\narch=(')) == [
         "install= scriptlet", "a .install file"]
-    split = PKGBUILD.read_text(encoding="utf-8")
-    assert pkgbuild_scriptlet_problems(split.replace("package_hearthwire() {\n",
-                                                     "package_hearthwire() {\n  install -d \"$pkgdir/home/x\"\n")) == [
+    widget = PKGBUILD.read_text(encoding="utf-8")
+    assert pkgbuild_scriptlet_problems(widget.replace("package() {\n",
+                                                      "package() {\n  install -d \"$pkgdir/home/x\"\n")) == [
         "names a home folder"]
 
 
@@ -498,12 +515,14 @@ def test_the_shell_scripts_parse():
 
 
 @pytest.mark.parametrize("arguments", [[], ["--helper-only"], ["--widget-only", "1.2.1"], ["1.2.1", "--helper-only"],
-                                       ["--helper-only", "1.2.1", "x"], ["--helper-package", "1.2.1"],
-                                       ["--helper-package", "hearthwire-hyprland"],
-                                       ["--helper-package", "Hearthwire", "1.2.1"],
-                                       ["--helper-package", "x;id", "1.2.1"], ["--helper-package", "", "1.2.1"],
-                                       ["--helper-package", "--helper-only", "1.2.1"],
-                                       ["--helper-only", "--helper-package", "hearthwire-hyprland", "1.2.x"]])
+                                       ["--helper-only", "1.2.1", "x"], ["--package", "1.2.1"],
+                                       ["--package", "hearthwire-hyprland"],
+                                       ["--package", "Hearthwire", "1.2.1"],
+                                       ["--package", "x;id", "1.2.1"], ["--package", "", "1.2.1"],
+                                       ["--package", "--helper-only", "1.2.1"],
+                                       ["--helper-only", "--package", "hearthwire-hyprland", "1.2.x"],
+                                       # 1.2's option for the separate helper package is gone (task 027).
+                                       ["--helper-package", "hearthwire-hyprland", "1.2.1"]])
 def test_check_install_usage_errors_exit_2_before_checking_anything(arguments):
     # Only usage: the real checks need an installed package (CI, the lab VM).
     completed = subprocess.run(["sh", str(PACKAGING / "check-install.sh"), *arguments], capture_output=True,
@@ -513,27 +532,45 @@ def test_check_install_usage_errors_exit_2_before_checking_anything(arguments):
     assert completed.stderr.startswith("Usage: ")
 
 
-def test_check_install_knows_the_split_packages():
+def test_check_install_knows_the_one_package():
     text = (PACKAGING / "check-install.sh").read_text(encoding="utf-8")
-    # The helper's files belong to hearthwire-helper unless --helper-package names the app (plan 025).
-    assert "\nhelper_package=hearthwire-helper\n" in text
-    for owned in ('owned_by "$icon" "$helper_package"', 'owned_by /usr/bin/hearthwire "$helper_package"',
-                  'owned_by "$location" "$helper_package"', 'owned_by "$plasmoid/metadata.json" hearthwire',
-                  'owned_by /usr/share/knotifications6/hearthwire.notifyrc hearthwire'):
+    # Every file belongs to the one package: hearthwire unless --package names the app (plan 027).
+    assert "\npackage=hearthwire\n" in text
+    assert "helper_package" not in text
+    for owned in ('owned_by "$icon" "$package"', 'owned_by /usr/bin/hearthwire "$package"',
+                  'owned_by "$location" "$package"', 'owned_by "$plasmoid/metadata.json" "$package"',
+                  'owned_by /usr/share/knotifications6/hearthwire.notifyrc "$package"'):
         assert owned in text
-    # With the app's helper, the name hearthwire-helper must resolve to the app (pacman -Qq).
+    assert len(re.findall(r"owned_by [^\n]* hearthwire(-helper)?$", text, re.MULTILINE)) == 0
+    # The 1.2 helper package's name resolves to the one package (pacman -Qq answers a provided name
+    # with its provider); the other of the two packages is neither installed nor provided
+    # (diagnose-coinstall: the app never provides hearthwire, the widget never hearthwire-hyprland).
     assert 'provider=$(pacman -Qq hearthwire-helper 2>/dev/null || true)' in text
+    assert "for name in hearthwire-helper hearthwire; do" not in text
+    assert '    hearthwire) other=hearthwire-hyprland ;;\n    *) other=hearthwire ;;\n' in text
+    assert 'if found=$(pacman -Qq "$other" 2>/dev/null); then' in text
 
 
-# --- Arch: the split widget PKGBUILD and the app PKGBUILD (task 017) --------------------------------
+# --- Arch: the widget PKGBUILD and the app PKGBUILD (task 017, one package per computer since 027) ---
 
 HELPER = "hearthwire-helper"
 APP = "hearthwire-hyprland"
 HELPER_OPTIONAL = {"gocryptfs", "fuse3", "openssl", "libsecret", "ollama"}
-# Plasma-only tools stay with the widget.
+# Plasma-only tools.
 WIDGET_OPTIONAL = {"qt6-webengine", "kdialog", "kwallet", "qt6-tools"}
 WIDGET_DEPENDS = ["plasma-workspace", "libplasma", "plasma5support", "kirigami", "kcmutils", "knotifications",
                   "qt6-declarative"]
+# Plan 027 section 1 (Option A): hearthwire is the widget with the helper inside; the separate
+# hearthwire-helper package is gone (1.2.x installs answer y to pacman's "Remove hearthwire-helper?").
+# The app's name first: pacman names the first matching conflict in its question and its refusal.
+WIDGET_RELATIONS = {"provides": [f"{HELPER}={{version}}-{{release}}"], "conflicts": [APP, HELPER], "replaces": [HELPER]}
+WIDGET_MAKEDEPENDS = {"python-build", "python-installer", "python-setuptools", "python-wheel"}
+# The app carries the widget's files (inert without Plasma): the widget's Plasma depends are its
+# optdepends, qt6-declarative it depends on anyway.
+APP_PLASMA_OPTIONAL = set(WIDGET_DEPENDS) - {"qt6-declarative"}
+# Never provides hearthwire (see test_the_widget_and_the_app_never_provide_each_others_name).
+APP_RELATIONS = {"provides": [f"{HELPER}={{version}}-{{release}}"], "conflicts": ["hearthwire", HELPER],
+                 "replaces": [HELPER]}
 # Task 025: the helper is inside, so the helper's depends too (python also runs
 # find_package(Python3) and app/tools/sync_plasmoid.py in the build).
 APP_DEPENDS = {"python", "hicolor-icon-theme", "qt6-base", "qt6-declarative", "qt6-wayland", "qt6-svg",
@@ -542,16 +579,18 @@ APP_DEPENDS = {"python", "hicolor-icon-theme", "qt6-base", "qt6-declarative", "q
 # (qt_version_tag@Qt_6.N), so the Qt depends start at _qtmin; the helper
 # lives in /usr/lib/python<_pymin>/site-packages, so python starts at _pymin.
 APP_QT = ("qt6-base", "qt6-declarative", "qt6-wayland", "qt6-svg", "qt6-webengine")
-# The helper's wheel: python -m build and python -m installer, as the split PKGBUILD's.
+# The helper's wheel: python -m build and python -m installer, as the widget PKGBUILD's.
 APP_MAKEDEPENDS = {"cmake", "ninja", "python-build", "python-installer", "python-setuptools", "python-wheel"}
-APP_OPTIONAL = {"gocryptfs", "fuse3", "libsecret", "openssl", "ollama"}
+APP_OPTIONAL = {"gocryptfs", "fuse3", "libsecret", "openssl", "ollama", "kdialog", "kwallet",
+                "qt6-tools"} | APP_PLASMA_OPTIONAL
 APP_LIBSECRET = ("libsecret: unlock the encrypted chat folder with the keyring, and providers that keep their "
                  "sign-in in Secret Service (secret-tool)")
 # Plan 017 section 2 (Q4: Release); nothing else, in this order.
 APP_CMAKE = ["cmake", "-S", "app", "-B", "build", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
              "-DCMAKE_INSTALL_PREFIX=/usr", "-DHW_TESTS=OFF", "-DHW_FIXTURES=OFF",
              "-DHW_HELPER_PYTHON=/usr/bin/python3"]
-# Never a Plasma, KDE Wallet or bar package for the app, in any field or comment.
+# Never a Plasma, KDE Wallet or bar package for the app outside its optdepends, in any field or
+# comment: the app installs and runs without them.
 APP_FORBIDDEN = re.compile(r"(?<![\w-])(waybar|plasma-[\w-]*|libplasma|plasma5support|kirigami|kdialog|kwallet\w*|"
                            r"kcmutils|knotifications)(?![\w-])", re.IGNORECASE)
 RELATION_FIELDS = ("conflicts", "replaces", "provides")
@@ -588,98 +627,66 @@ def _bare(depend):
     return re.split(r"[<>=]", depend, maxsplit=1)[0]
 
 
-def split_makedepends_problems(parsed):
-    """namcap's splitpkgmakedeps rule, without the credit namcap gives from the build host.
-
-    namcap (an E, which fails the release's arch-build) wants every package's
-    depends in the global makedepends or depends of a split PKGBUILD, as
-    makepkg -s and a clean-chroot build install only those. namcap also
-    counts whatever the global names and makedepends pull in through the
-    *installed* packages, so a host with hearthwire 1.1.0 installed passed
-    where CI's clean container failed (task 017 G2). No such credit here: the
-    result is the same on every machine.
-    """
-    variables = parsed["variables"]
-    covered = set(parsed["packages"])
-    covered |= {_bare(entry) for entry in (variables.get("makedepends") or []) + (variables.get("depends") or [])}
-    problems = []
-    for name in parsed["packages"]:
-        for entry in package_field(parsed, name, "depends") or []:
-            if _bare(entry) not in covered:
-                problems.append(f"makedepends lack {name}'s depend {entry}")
-    return problems
+def _relations(template, version, release):
+    return {field: [value.format(version=version, release=release) for value in values]
+            for field, values in template.items()}
 
 
-def split_problems(text, version):
-    """packaging/arch/PKGBUILD: hearthwire-helper + hearthwire, as plan 017 section 2 says."""
+def widget_problems(text, version):
+    """packaging/arch/PKGBUILD: one hearthwire package, the widget with the helper inside (plan 027 section 1)."""
     try:
         parsed = read_pkgbuild(text)
     except ReadError as error:
         return [f"does not parse: {error}"]
     variables, packages = parsed["variables"], parsed["packages"]
-    problems = _shared_problems(parsed, version)
-    if variables.get("pkgbase") != "hearthwire" or list(packages) != [HELPER, "hearthwire"]:
-        return problems + [f"pkgbase {variables.get('pkgbase')}, packages {list(packages)}"]
     release = variables.get("pkgrel")
-    for name in packages:
-        if package_field(parsed, name, "arch") != ["any"]:
-            problems.append(f"{name} is not arch any")
-    # hicolor-icon-theme: the icon's folder (namcap E without it; the widget
-    # gets it through Plasma, the helper on its own does not).
-    if package_field(parsed, HELPER, "depends") != ["python", "hicolor-icon-theme"]:
-        problems.append(f"{HELPER} depends {package_field(parsed, HELPER, 'depends')}")
-    if _names(package_field(parsed, HELPER, "optdepends")) != HELPER_OPTIONAL:
-        problems.append(f"{HELPER} optdepends {sorted(_names(package_field(parsed, HELPER, 'optdepends')))}")
-    widget_depends = [f"{HELPER}={version}-{release}"] + WIDGET_DEPENDS
-    if package_field(parsed, "hearthwire", "depends") != widget_depends:
-        problems.append(f"hearthwire depends {package_field(parsed, 'hearthwire', 'depends')}")
-    if _names(package_field(parsed, "hearthwire", "optdepends")) != WIDGET_OPTIONAL:
-        problems.append(f"hearthwire optdepends {sorted(_names(package_field(parsed, 'hearthwire', 'optdepends')))}")
-    problems += split_makedepends_problems(parsed)
-    helper_body = "\n".join(parsed["functions"]["package_" + HELPER])
-    widget_body = "\n".join(parsed["functions"]["package_hearthwire"])
-    # The helper's files go with the helper, the widget's with the widget.
-    for needed in ("python -m installer", "scalable/apps/hearthwire.svg", "licenses/$pkgname/LICENSE",
-                   "doc/$pkgname/README.md"):
-        if needed not in helper_body:
-            problems.append(f"{HELPER} does not install {needed}")
-    for wrong in ("plasmoid", "knotifications6", "settings-"):
-        if wrong in helper_body:
-            problems.append(f"{HELPER} installs {wrong}")
-    for needed in ("plasmoids/$_plugin", "knotifications6/hearthwire.notifyrc", "licenses/$pkgname/LICENSE",
+    problems = _shared_problems(parsed, version, _relations(WIDGET_RELATIONS, version, release))
+    if variables.get("pkgname") != "hearthwire" or list(packages) != ["hearthwire"] or "pkgbase" in variables:
+        return problems + [f"pkgname {variables.get('pkgname')}, packages {list(packages)}"]
+    if variables.get("arch") != ["any"]:
+        problems.append(f"arch {variables.get('arch')}")
+    # hicolor-icon-theme: the icons' folder (namcap E without it); python: the helper.
+    if variables.get("depends") != ["python", "hicolor-icon-theme"] + WIDGET_DEPENDS:
+        problems.append(f"depends {variables.get('depends')}")
+    if any(entry.startswith(HELPER) for entry in variables.get("depends") or []):
+        problems.append(f"depends on {HELPER}")
+    if _names(variables.get("optdepends")) != HELPER_OPTIONAL | WIDGET_OPTIONAL:
+        problems.append(f"optdepends {sorted(_names(variables.get('optdepends')))}")
+    if set(variables.get("makedepends") or []) != WIDGET_MAKEDEPENDS:
+        problems.append(f"makedepends {variables.get('makedepends')}")
+    body = "\n".join(parsed["functions"].get("package", []))
+    # The helper's files and the widget's, all in the one package.
+    for needed in ("python -m installer", "scalable/apps/hearthwire.svg", "plasmoids/$_plugin",
+                   "knotifications6/hearthwire.notifyrc", "licenses/$pkgname/LICENSE", "doc/$pkgname/README.md",
                    *(f"hearthwire-settings-{page}" for page in ("general", "ai", "chat"))):
-        if needed not in widget_body:
+        if needed not in body:
             problems.append(f"hearthwire does not install {needed}")
-    for wrong in ("installer", "apps/hearthwire.svg", "README"):
-        if wrong in widget_body:
-            problems.append(f"hearthwire installs {wrong}")
     return problems
 
 
-def _helper_steps(split_text):
-    """The helper's python and install commands in the split PKGBUILD (not the licence and README, per package)."""
-    parsed = read_pkgbuild(split_text)
-
-    def steps(name):
-        return [command for command in _commands(parsed["functions"][name])
-                if command.split()[0] in ("python", "install") and "$pkgname" not in command]
-    return steps("build"), steps("package_" + HELPER)
+def _widget_steps(widget_text):
+    """The widget PKGBUILD's build commands and its package commands (not the per-package licence and README)."""
+    parsed = read_pkgbuild(widget_text)
+    build = [command for command in _commands(parsed["functions"]["build"]) if command.split()[0] == "python"]
+    package = [command for command in _commands(parsed["functions"]["package"]) if "$pkgname" not in command]
+    return build, package
 
 
-def app_problems(text, version, split_text=None):
-    """packaging/arch-hyprland/PKGBUILD: hearthwire-hyprland, as plan 017 section 2 and plan 025 say."""
+def app_problems(text, version, widget_text=None):
+    """packaging/arch-hyprland/PKGBUILD: hearthwire-hyprland, as plans 017 section 2, 025 and 027 section 1 say."""
     try:
         parsed = read_pkgbuild(text)
     except ReadError as error:
         return [f"does not parse: {error}"]
     variables = parsed["variables"]
-    # Plan 025: the helper inside, in place of the separate package of exactly this version.
-    relations = {"provides": [f"{HELPER}={version}-{variables.get('pkgrel')}"], "conflicts": [HELPER]}
-    problems = _shared_problems(parsed, version, relations)
+    # Plan 027: the helper and the widget inside, in place of both packages of exactly this version.
+    problems = _shared_problems(parsed, version, _relations(APP_RELATIONS, version, variables.get("pkgrel")))
     if variables.get("pkgname") != APP or list(parsed["packages"]) != [APP]:
         return problems + [f"pkgname {variables.get('pkgname')}"]
     if variables.get("arch") != ["x86_64"]:
         problems.append(f"arch {variables.get('arch')}")
+    if variables.get("_plugin") != PLUGIN:
+        problems.append(f"_plugin {variables.get('_plugin')}")
     depends = variables.get("depends") or []
     if {_bare(entry) for entry in depends} != APP_DEPENDS or len(depends) != len(set(map(_bare, depends))):
         problems.append(f"depends {depends}")
@@ -691,23 +698,29 @@ def app_problems(text, version, split_text=None):
     versioned = {f"{name}>={qtmin}" for name in APP_QT} | {f"python>={pymin}", "hicolor-icon-theme"}
     if set(depends) != versioned:
         problems.append(f"depends {sorted(set(depends) - versioned)} not as {sorted(versioned - set(depends))}")
-    # The helper's steps, exactly as package_hearthwire-helper has them.
-    build_steps, package_steps = _helper_steps(split_text if split_text is not None
+    # The widget package's own steps, exactly as packaging/arch/PKGBUILD has them: the helper, the
+    # plasmoid, the icons and the events.
+    build_steps, package_steps = _widget_steps(widget_text if widget_text is not None
                                                else PKGBUILD.read_text(encoding="utf-8"))
     for step in build_steps:
         if step not in _commands(parsed["functions"].get("build", [])):
-            problems.append(f"build does not run the helper's `{step}`")
+            problems.append(f"build does not run the widget's `{step}`")
     for step in package_steps:
         if step not in _commands(parsed["functions"].get("package", [])):
-            problems.append(f"package does not run the helper's `{step}`")
+            problems.append(f"package does not run the widget's `{step}`")
     if set(variables.get("makedepends") or []) != APP_MAKEDEPENDS:
         problems.append(f"makedepends {variables.get('makedepends')}")
     optional = variables.get("optdepends") or []
-    if _names(optional) != APP_OPTIONAL:
-        problems.append(f"optdepends {sorted(_names(optional))}")
+    if _names(optional) != APP_OPTIONAL or len(optional) != len(_names(optional)):
+        problems.append(f"optdepends {sorted(entry.split(':', 1)[0] for entry in optional)}")
     if APP_LIBSECRET not in optional:
         problems.append("the libsecret optdepend is not the keyring wording")
-    problems += [f"names {found}" for found in sorted({m.group(1) for m in APP_FORBIDDEN.finditer(text)})]
+    # Plasma, KDE Wallet and kdialog only as optdepends (the widget's), never a bar.
+    outside = text
+    for entry in optional:
+        if _bare(entry.split(":", 1)[0]) in APP_PLASMA_OPTIONAL | WIDGET_OPTIONAL:
+            outside = outside.replace(f"'{entry}'", "", 1)
+    problems += [f"names {found}" for found in sorted({m.group(1) for m in APP_FORBIDDEN.finditer(outside)})]
     problems += cmake_problems(parsed)
     return problems
 
@@ -741,39 +754,70 @@ def cmake_problems(parsed):
     return problems
 
 
-def test_the_split_pkgbuild_is_helper_plus_widget():
-    assert split_problems(PKGBUILD.read_text(encoding="utf-8"), _pyproject_version()) == []
+def test_the_widget_pkgbuild_is_one_package_with_the_helper_inside():
+    assert widget_problems(PKGBUILD.read_text(encoding="utf-8"), _pyproject_version()) == []
 
 
 def test_the_app_pkgbuild_is_the_contract():
     assert app_problems(APP_PKGBUILD.read_text(encoding="utf-8"), _pyproject_version()) == []
 
 
-SPLIT_MUTATIONS = [
-    ("pkgbase=hearthwire\n", "pkgbase=hearthwire-all\n"),
-    ("pkgname=('hearthwire-helper' 'hearthwire')", "pkgname=('hearthwire')"),
-    ("  depends=('python' 'hicolor-icon-theme')\n", "  depends=('python' 'hicolor-icon-theme' 'plasma-workspace')\n"),
-    ("  depends=('python' 'hicolor-icon-theme')\n", "  depends=('python')\n"),
-    ('  depends=(\n    "hearthwire-helper=$pkgver-$pkgrel"\n', "  depends=(\n    'hearthwire-helper'\n"),
-    ("    'libsecret: ", "    'kwallet: x'\n    'libsecret: "),
-    ("    'kdialog: Stay signed in (passphrase prompts)'\n", ""),
+def test_the_widget_and_the_app_never_provide_each_others_name():
+    # Task 027 (diagnose-coinstall): when two targets of one pacman transaction conflict and one
+    # provides the other's name, libalpm drops the other from the targets with only a warning and
+    # installs the rest (pacman 7.1 lib/libalpm/sync.c 536-570): pacman -U of both packages then
+    # succeeded with the app alone. Neither may provide the other's name, so pacman refuses them
+    # ("unresolvable package conflicts detected"), in one transaction or one after the other. Each
+    # conflicts with the other by name, first, so pacman's question and refusal name that package.
+    widget = read_pkgbuild(PKGBUILD.read_text(encoding="utf-8"))
+    app = read_pkgbuild(APP_PKGBUILD.read_text(encoding="utf-8"))
+    for parsed, name, other in ((widget, "hearthwire", APP), (app, APP, "hearthwire")):
+        provided = {_bare(entry) for entry in package_field(parsed, name, "provides") or []}
+        assert provided == {HELPER}, f"{name} provides {sorted(provided)}"
+        assert (package_field(parsed, name, "conflicts") or [None])[0] == other
+
+
+WIDGET_MUTATIONS = [
+    # The 1.2 split back, or another name.
+    ("pkgname=hearthwire\n", "pkgname=('hearthwire-helper' 'hearthwire')\n"),
+    ("pkgname=hearthwire\n", "pkgbase=hearthwire\npkgname=hearthwire\n"),
+    ("pkgname=hearthwire\n", "pkgname=hearthwire-widget\n"),
+    # Depends: the helper's and Plasma's, never the separate helper package.
+    ("  'python'\n  'hicolor-icon-theme'\n  'plasma-workspace'\n",
+     "  \"hearthwire-helper=$pkgver-$pkgrel\"\n  'python'\n  'hicolor-icon-theme'\n  'plasma-workspace'\n"),
+    ("  'python'\n  'hicolor-icon-theme'\n  'plasma-workspace'\n", "  'hicolor-icon-theme'\n  'plasma-workspace'\n"),
+    ("  'kirigami'\n  'kcmutils'\n", "  'kcmutils'\n"),
+    ("  'kdialog: Stay signed in (passphrase prompts)'\n", ""),
+    ("  'libsecret: ", "  'zenity: x'\n  'libsecret: "),
+    ("  'python-wheel'\n", "  'python-wheel'\n  'kirigami'\n"),
     ("arch=('any')", "arch=('x86_64')"),
-    ("source=(\"$pkgbase-$pkgver.tar.gz\")", "source=(\"https://example.org/$pkgbase-$pkgver.tar.gz\")"),
-    ("package_hearthwire() {\n", "package_hearthwire() {\n  conflicts=('hearthwire-helper')\n"),
-    ("package_hearthwire() {\n", "package_hearthwire() {\n  python -m installer --destdir=\"$pkgdir\" dist/*.whl\n"),
+    ('source=("$pkgname-$pkgver.tar.gz")', 'source=("https://example.org/$pkgname-$pkgver.tar.gz")'),
     ("pkgver=", "echo hi\npkgver="),
-    # namcap splitpkgmakedeps (task 017 G2): a package's depend missing from the global makedepends.
-    ("\n  'hicolor-icon-theme'\n", "\n"),
-    ("\n  'kirigami'\n", "\n"),
-    ("\n  'qt6-declarative'\n)", "\n)"),
+    # Plan 027 section 1: exactly these relations.
+    ('provides=("hearthwire-helper=$pkgver-$pkgrel")\n', ""),
+    ('provides=("hearthwire-helper=$pkgver-$pkgrel")', "provides=('hearthwire-helper')"),
+    ('provides=("hearthwire-helper=$pkgver-$pkgrel")', 'provides=("hearthwire-helper=$pkgver")'),
+    ("conflicts=('hearthwire-hyprland' 'hearthwire-helper')", "conflicts=('hearthwire-helper')"),
+    ("conflicts=('hearthwire-hyprland' 'hearthwire-helper')", "conflicts=('hearthwire-hyprland')"),
+    ("conflicts=('hearthwire-hyprland' 'hearthwire-helper')", "conflicts=('hearthwire-helper' 'hearthwire-hyprland')"),
+    # Never the app's name (pacman would drop the app from a transaction with both, diagnose-coinstall).
+    ('provides=("hearthwire-helper=$pkgver-$pkgrel")', 'provides=("hearthwire-helper=$pkgver-$pkgrel" "hearthwire-hyprland")'),
+    ("replaces=('hearthwire-helper')\n", ""),
+    ("replaces=('hearthwire-helper')", "replaces=('hearthwire-helper' 'hearthwire-hyprland')"),
+    # Every file of the helper and the widget in the one package.
+    ('  python -m installer --destdir="$pkgdir" dist/*.whl\n', ""),
+    ('  install -Dm0644 assets/hearthwire.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/hearthwire.svg"\n', ""),
+    ('  install -Dm0644 assets/hearthwire.notifyrc "$pkgdir/usr/share/knotifications6/hearthwire.notifyrc"\n', ""),
+    ("hearthwire-settings-general hearthwire-settings-ai", "hearthwire-settings-ai"),
+    ('  install -Dm0644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"\n', ""),
 ]
 
 
-@pytest.mark.parametrize(("old", "new"), SPLIT_MUTATIONS, ids=[str(n) for n in range(len(SPLIT_MUTATIONS))])
-def test_proof_a_split_pkgbuild_off_the_contract_is_caught(old, new):
+@pytest.mark.parametrize(("old", "new"), WIDGET_MUTATIONS, ids=[str(n) for n in range(len(WIDGET_MUTATIONS))])
+def test_proof_a_widget_pkgbuild_off_the_contract_is_caught(old, new):
     text = PKGBUILD.read_text(encoding="utf-8")
     assert text.count(old) == 1, f"proof fixture out of date: {old!r}"
-    assert split_problems(text.replace(old, new), _pyproject_version())
+    assert widget_problems(text.replace(old, new), _pyproject_version())
 
 
 APP_MUTATIONS = [
@@ -785,6 +829,11 @@ APP_MUTATIONS = [
     ("  'openssl: ", "  'kwallet: unlock'\n  'openssl: "),
     ("  \"qt6-svg>=$_qtmin\"\n", "  \"qt6-svg>=$_qtmin\"\n  'plasma-workspace'\n"),
     ("pkgdesc=\"", "# needs plasma-framework\npkgdesc=\""),
+    # Plasma only as optdepends: a Plasma name in a comment or the depends is caught.
+    ("  'ollama: ", "  # see plasma-workspace\n  'ollama: "),
+    ("  'kirigami: the Plasma widget'\n", ""),
+    ("  'kdialog: the Plasma widget: Stay signed in (passphrase prompts)'\n", ""),
+    ("  'knotifications: the Plasma widget'\n", "  'knotifications: the Plasma widget'\n  'plasma-desktop: x'\n"),
     # Plan 025: the helper inside, never a dependency on the separate package.
     ("  \"python>=$_pymin\"\n", '  "hearthwire-helper=$pkgver"\n  "python>=$_pymin"\n'),
     ("  \"python>=$_pymin\"\n", "  'hearthwire'\n  \"python>=$_pymin\"\n"),
@@ -792,19 +841,31 @@ APP_MUTATIONS = [
     ("  'hicolor-icon-theme'\n", ""),
     ("  'python-installer'\n", ""),
     ("  'python-build'\n", "  'python-build'\n  'python-pip'\n"),
-    # provides and conflicts: exactly the separate helper of this version-release, nothing more.
+    # Plan 027 section 1: provides the helper package of this version-release, conflicts with both
+    # packages, replaces the helper package. Never provides hearthwire (diagnose-coinstall: pacman
+    # would then drop the widget from a transaction with both and install the app alone).
     ('provides=("hearthwire-helper=$pkgver-$pkgrel")\n', ""),
+    ('provides=("hearthwire-helper=$pkgver-$pkgrel")',
+     'provides=("hearthwire=$pkgver-$pkgrel" "hearthwire-helper=$pkgver-$pkgrel")'),
+    ('provides=("hearthwire-helper=$pkgver-$pkgrel")', "provides=('hearthwire' 'hearthwire-helper')"),
     ('provides=("hearthwire-helper=$pkgver-$pkgrel")', "provides=('hearthwire-helper')"),
     ('provides=("hearthwire-helper=$pkgver-$pkgrel")', 'provides=("hearthwire-helper=$pkgver")'),
-    ('provides=("hearthwire-helper=$pkgver-$pkgrel")', 'provides=("hearthwire-helper=$pkgver-$pkgrel" \'hearthwire\')'),
-    ("conflicts=('hearthwire-helper')\n", ""),
-    ("conflicts=('hearthwire-helper')\n", "conflicts=('hearthwire-helper')\nreplaces=('hearthwire-helper')\n"),
-    ("conflicts=('hearthwire-helper')", "conflicts=('hearthwire-helper' 'hearthwire')"),
-    # The helper's own steps, as package_hearthwire-helper has them.
+    ("conflicts=('hearthwire' 'hearthwire-helper')\n", ""),
+    ("conflicts=('hearthwire' 'hearthwire-helper')", "conflicts=('hearthwire-helper')"),
+    ("conflicts=('hearthwire' 'hearthwire-helper')", "conflicts=('hearthwire')"),
+    ("conflicts=('hearthwire' 'hearthwire-helper')", "conflicts=('hearthwire-helper' 'hearthwire')"),
+    ("replaces=('hearthwire-helper')\n", ""),
+    ("replaces=('hearthwire-helper')", "replaces=('hearthwire' 'hearthwire-helper')"),
+    # The widget package's own steps: the helper, the plasmoid, the icons, the events.
     ("  python -m build --wheel --no-isolation\n", ""),
     ('  python -m installer --destdir="$pkgdir" dist/*.whl\n', ""),
     ('  python -m installer --destdir="$pkgdir" dist/*.whl\n', '  python -m installer --destdir="$pkgdir/opt" dist/*.whl\n'),
     ('  install -Dm0644 assets/hearthwire.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/hearthwire.svg"\n', ""),
+    ('  cp -r --no-preserve=mode,ownership plasmoid/. "$pkgdir/usr/share/plasma/plasmoids/$_plugin/"\n', ""),
+    ("-type f -exec chmod 0644 {} +", "-type f -exec chmod 0664 {} +"),
+    ("  install -Dm0644 assets/hearthwire.notifyrc", "  : assets/hearthwire.notifyrc"),
+    ("hearthwire-settings-general hearthwire-settings-ai", "hearthwire-settings-ai"),
+    ("_plugin=io.github.flybytechprog.hearthwire\n", "_plugin=io.github.flybytechprog.hearthwire-app\n"),
     # The keyring wording (ledger 65).
     ("unlock the encrypted chat folder with the keyring, and providers", "Secret Service, and providers"),
     ("  'libsecret: unlock the encrypted chat folder with the keyring, and providers that keep their sign-in in "
@@ -843,9 +904,9 @@ def test_proof_an_app_pkgbuild_off_the_contract_is_caught(old, new):
 def test_the_app_and_its_cmake_project_have_the_pyproject_version():
     version = _pyproject_version()
     parsed = read_pkgbuild(APP_PKGBUILD.read_text(encoding="utf-8"))
-    split = read_pkgbuild(PKGBUILD.read_text(encoding="utf-8"))
+    widget = read_pkgbuild(PKGBUILD.read_text(encoding="utf-8"))
     assert parsed["variables"]["pkgver"] == version
-    assert parsed["variables"]["pkgrel"] == split["variables"]["pkgrel"]
+    assert parsed["variables"]["pkgrel"] == widget["variables"]["pkgrel"]
     cmake = (ROOT / "app" / "CMakeLists.txt").read_text(encoding="utf-8")
     assert re.search(rf"(?m)^project\(hearthwire-hyprland VERSION {re.escape(version)} LANGUAGES CXX\)$", cmake)
 
@@ -876,7 +937,7 @@ def _srcinfo(path, folder):
     return sections
 
 
-@pytest.mark.parametrize("path", PKGBUILDS, ids=["split", "app"])
+@pytest.mark.parametrize("path", PKGBUILDS, ids=["widget", "app"])
 def test_the_reader_agrees_with_makepkg(path, tmp_path):
     # makepkg's own reading (.SRCINFO), where makepkg runs (Arch, not as root).
     sections = _srcinfo(path, tmp_path)
@@ -888,7 +949,7 @@ def test_the_reader_agrees_with_makepkg(path, tmp_path):
         value = parsed["variables"].get(field)
         assert base.get(field, []) == ([value] if isinstance(value, str) else value or []), field
     for name in parsed["packages"]:
-        for field in ("arch", "depends", "optdepends", "license", "provides", "conflicts"):
+        for field in ("arch", "depends", "optdepends", "license", "provides", "conflicts", "replaces"):
             stated = sections[name].get(field, base.get(field, []))
             assert stated == (package_field(parsed, name, field) or []), (name, field)
 
@@ -1035,8 +1096,8 @@ def test_only_the_publish_job_may_write_and_only_for_a_tag():
     text = WORKFLOW.read_text(encoding="utf-8")
     jobs = _workflow_jobs()
     assert {"source", "tests", "arch-build", "arch-test", "fedora-build", "fedora-test", "fedora-43-test",
-            "ubuntu-build", "ubuntu-test", "hyprland-build", "hyprland-test", "hyprland-widget-test", "verify",
-            "publish"} == set(jobs)
+            "ubuntu-build", "ubuntu-test", "hyprland-build", "hyprland-test", "hyprland-widget-test",
+            "migration-test", "verify", "publish"} == set(jobs)
     assert publish_problems(jobs) == []
     assert "secrets." not in text
     assert text.count("${{ github.token }}") == jobs["publish"].count("${{ github.token }}") == 2
@@ -1073,15 +1134,18 @@ def test_each_distro_builds_lints_and_install_tests_in_its_own_container():
         assert "packaging/check-install.sh" in jobs[f"{distro}-test"]
         assert f"needs: [source, {distro}-build]" in jobs[f"{distro}-test"]
     assert ("needs: [source, arch-build, fedora-build, ubuntu-build, hyprland-build, arch-test, fedora-test, "
-            "fedora-43-test, ubuntu-test, hyprland-test, hyprland-widget-test]") in jobs["verify"]
-    # The app: built like the Arch packages, install-tested alone and next to the widget package.
+            "fedora-43-test, ubuntu-test, hyprland-test, hyprland-widget-test, migration-test]") in jobs["verify"]
+    # The app: built like the Arch package, install-tested alone and as the Plasma widget; the move
+    # from the published 1.2.2 packages (task 027).
     assert _image_tag(jobs["hyprland-build"]) == "archlinux:base-devel"
     assert _image_tag(jobs["hyprland-test"]) == "archlinux:latest"
     assert _image_tag(jobs["hyprland-widget-test"]) == "archlinux:latest"
+    assert _image_tag(jobs["migration-test"]) == "archlinux:latest"
     assert "namcap" in jobs["hyprland-build"] and "namcap" in jobs["hyprland-test"]
     assert "packaging/check-install-app.sh" in jobs["hyprland-test"]
     assert "needs: [source, hyprland-build]" in jobs["hyprland-test"]
     assert "needs: [source, arch-build, hyprland-build]" in jobs["hyprland-widget-test"]
+    assert "needs: [source, arch-build, hyprland-build]" in jobs["migration-test"]
     assert "needs: [source, arch-build, fedora-build, ubuntu-build, hyprland-build, verify]" in jobs["publish"]
     assert "packaging/source-archive.sh" in jobs["source"]
     assert "sha256sum -- " in jobs["verify"] and "SHA256SUMS" in jobs["publish"]
@@ -1285,11 +1349,10 @@ def test_proof_a_pattern_download_is_caught():
 
 # Which job made each artifact (one file each), and the output that carries its sha256.
 ARTIFACT_MAKERS = {"source": ("source", "sha256"), "package-arch": ("arch-build", "sha256"),
-                   "package-arch-helper": ("arch-build", "helper-sha256"),
                    "package-fedora": ("fedora-build", "sha256"), "package-ubuntu": ("ubuntu-build", "sha256"),
                    "package-hyprland": ("hyprland-build", "sha256")}
 # The file and sha256 outputs every build job must have.
-BUILD_OUTPUTS = {"arch-build": ("file", "sha256", "helper-file", "helper-sha256"), "fedora-build": ("file", "sha256"),
+BUILD_OUTPUTS = {"arch-build": ("file", "sha256"), "fedora-build": ("file", "sha256"),
                  "ubuntu-build": ("file", "sha256"), "hyprland-build": ("file", "sha256")}
 
 
@@ -1326,10 +1389,10 @@ def sha256_problems(jobs):
 def test_every_download_is_checked_against_the_makers_sha256_output():
     jobs = _workflow_jobs()
     assert sha256_problems(jobs) == []
-    # The verify and publish jobs take the five packages and the tarball by their outputs.
+    # The verify and publish jobs take the four packages and the tarball by their outputs.
     for job in ("verify", "publish"):
-        assert len(re.findall(r"(?m)^          take \w+ ", jobs[job])) == 6
-        for distro in ("HELPER", "ARCH", "FEDORA", "UBUNTU", "APP"):
+        assert len(re.findall(r"(?m)^          take \w+ ", jobs[job])) == 5
+        for distro in ("ARCH", "FEDORA", "UBUNTU", "APP"):
             assert f'"${distro}_FILE" "${distro}_SHA256"' in jobs[job]
         assert 'take source "hearthwire-$VERSION.tar.gz" "$SOURCE_SHA256"' in jobs[job]
 
@@ -1345,14 +1408,15 @@ def test_proof_an_unchecked_download_is_caught():
     no_output = dict(jobs, **{"ubuntu-build": jobs["ubuntu-build"].replace(
         "      sha256: ${{ steps.package.outputs.sha256 }}\n", "")})
     assert sha256_problems(no_output) == ["ubuntu-build: no sha256 output"]
-    # Task 017 C: the helper package has its own sha256 output, checked by each job that takes it.
-    helper = dict(jobs, **{"arch-test": jobs["arch-test"].replace(
-        "${{ needs.arch-build.outputs.helper-sha256 }}", "${{ needs.arch-build.outputs.sha256 }}")})
-    assert sha256_problems(helper) == [
-        "arch-test: package-arch-helper is not checked against needs.arch-build.outputs.helper-sha256"]
-    no_helper = dict(jobs, **{"arch-build": jobs["arch-build"].replace(
-        "      helper-sha256: ${{ steps.package.outputs.helper-sha256 }}\n", "")})
-    assert sha256_problems(no_helper) == ["arch-build: no helper-sha256 output"]
+    # Task 027: the migration test checks each of its downloads like every other job.
+    migration = dict(jobs, **{"migration-test": jobs["migration-test"].replace(
+        "      APP_SHA256: ${{ needs.hyprland-build.outputs.sha256 }}\n", "")})
+    assert sha256_problems(migration) == [
+        "migration-test: package-hyprland is not checked against needs.hyprland-build.outputs.sha256"]
+    # 1.2's helper package artifact has no maker any more.
+    helper = dict(jobs, **{"arch-test": jobs["arch-test"].replace("          name: package-arch\n",
+                                                                  "          name: package-arch-helper\n")})
+    assert "arch-test: package-arch-helper has no known maker" in sha256_problems(helper)
     app = dict(jobs, **{"hyprland-test": jobs["hyprland-test"].replace(
         "      APP_SHA256: ${{ needs.hyprland-build.outputs.sha256 }}\n", "")})
     assert sha256_problems(app) == [
@@ -1468,8 +1532,6 @@ def provenance_problems(jobs):
         for name in ("arch-build", "fedora-build", "ubuntu-build", "hyprland-build"):
             if f"${{{{ needs.{name}.outputs.file }}}}" not in release[attest[0]]:
                 problems.append(f"the {name} package is not attested")
-        if "${{ needs.arch-build.outputs.helper-file }}" not in release[attest[0]]:
-            problems.append("the arch-build helper package is not attested")
         for name in ("hearthwire-${{ needs.source.outputs.version }}.tar.gz", "PKGBUILD-hearthwire",
                      "PKGBUILD-hearthwire-hyprland"):
             if not re.search(r"(?m)/release/" + re.escape(name) + "$", release[attest[0]]):
@@ -1499,9 +1561,9 @@ def test_proof_provenance_permissions_elsewhere_are_caught():
     no_recipe = dict(jobs, publish=jobs["publish"].replace(
         "            ${{ runner.temp }}/release/PKGBUILD-hearthwire-hyprland\n", ""))
     assert provenance_problems(no_recipe) == ["PKGBUILD-hearthwire-hyprland is not attested"]
-    no_helper = dict(jobs, publish=jobs["publish"].replace(
-        "            ${{ runner.temp }}/release/${{ needs.arch-build.outputs.helper-file }}\n", ""))
-    assert provenance_problems(no_helper) == ["the arch-build helper package is not attested"]
+    no_widget = dict(jobs, publish=jobs["publish"].replace(
+        "            ${{ runner.temp }}/release/${{ needs.arch-build.outputs.file }}\n", ""))
+    assert provenance_problems(no_widget) == ["the arch-build package is not attested"]
     no_app = dict(jobs, publish=jobs["publish"].replace(
         "            ${{ runner.temp }}/release/${{ needs.hyprland-build.outputs.file }}\n", ""))
     assert provenance_problems(no_app) == ["the hyprland-build package is not attested"]
@@ -2107,30 +2169,30 @@ def _record(tmp_path, job, step, files, pkgrel="1"):
     return completed.returncode, _outputs(output)
 
 
-def test_the_arch_build_keeps_exactly_the_two_split_packages_by_name(tmp_path):
-    status, outputs = _record(tmp_path, "arch-build", ARCH_RECORD, {HELPER_PKG: b"helper", WIDGET_PKG: b"widget"})
+def test_the_arch_build_keeps_exactly_its_one_package_by_name(tmp_path):
+    status, outputs = _record(tmp_path, "arch-build", ARCH_RECORD, {WIDGET_PKG: b"widget"})
     assert status == 0
-    assert outputs == {"helper-file": HELPER_PKG, "helper-sha256": _sha256(b"helper"),
-                       "file": WIDGET_PKG, "sha256": _sha256(b"widget")}
+    assert outputs == {"file": WIDGET_PKG, "sha256": _sha256(b"widget")}
 
 
-def test_the_arch_build_names_follow_the_pkgbuilds_pkgrel(tmp_path):
-    files = {"hearthwire-helper-1.2.1-3-any.pkg.tar.zst": b"h", "hearthwire-1.2.1-3-any.pkg.tar.zst": b"w"}
-    status, outputs = _record(tmp_path, "arch-build", ARCH_RECORD, files, pkgrel="3")
+def test_the_arch_build_name_follows_the_pkgbuilds_pkgrel(tmp_path):
+    status, outputs = _record(tmp_path, "arch-build", ARCH_RECORD, {"hearthwire-1.2.1-3-any.pkg.tar.zst": b"w"},
+                              pkgrel="3")
     assert status == 0
-    assert (outputs["helper-file"], outputs["file"]) == tuple(files)
+    assert outputs["file"] == "hearthwire-1.2.1-3-any.pkg.tar.zst"
 
 
 @pytest.mark.parametrize("files, pkgrel", [
-    ({WIDGET_PKG: b"w"}, "1"),  # the 1.1.0 shape: one package
+    ({HELPER_PKG: b"h", WIDGET_PKG: b"w"}, "1"),  # the 1.2 shape: a separate helper package
     ({HELPER_PKG: b"h"}, "1"),
-    ({HELPER_PKG: b"h", WIDGET_PKG: b"w", "hearthwire-helper-debug-1.2.1-1-any.pkg.tar.zst": b"d"}, "1"),
-    ({HELPER_PKG: b"h", "hearthwire-1.2.1-2-any.pkg.tar.zst": b"w"}, "1"),  # a stray build
-    ({HELPER_PKG: b"h", "hearthwire-1.1.0-1-any.pkg.tar.zst": b"w"}, "1"),
-    ({HELPER_PKG: b"h", "hearthwire-1.2.1-1-x86_64.pkg.tar.zst": b"w"}, "1"),
-    ({HELPER_PKG: None, WIDGET_PKG: b"w"}, "1"),  # a symlink, not a package
-    ({HELPER_PKG: b"h", WIDGET_PKG: b"w"}, "1$(id)"),
-    ({HELPER_PKG: b"h", WIDGET_PKG: b"w"}, ""),
+    ({}, "1"),
+    ({WIDGET_PKG: b"w", "hearthwire-debug-1.2.1-1-any.pkg.tar.zst": b"d"}, "1"),
+    ({"hearthwire-1.2.1-2-any.pkg.tar.zst": b"w"}, "1"),  # a stray build
+    ({"hearthwire-1.1.0-1-any.pkg.tar.zst": b"w"}, "1"),
+    ({"hearthwire-1.2.1-1-x86_64.pkg.tar.zst": b"w"}, "1"),
+    ({WIDGET_PKG: None}, "1"),  # a symlink, not a package
+    ({WIDGET_PKG: b"w"}, "1$(id)"),
+    ({WIDGET_PKG: b"w"}, ""),
 ])
 def test_proof_the_arch_build_refuses_any_other_set_of_files(tmp_path, files, pkgrel):
     status, outputs = _record(tmp_path, "arch-build", ARCH_RECORD, files, pkgrel)
@@ -2158,51 +2220,59 @@ def test_proof_the_app_build_refuses_any_other_set_of_files(tmp_path, files):
 
 
 def arch_job_problems(jobs):
-    """arch-build names its two packages exactly; arch-test installs both in one transaction."""
+    """arch-build names its one package exactly; arch-test installs it alone (plan 027 section 1)."""
     problems = []
     build = jobs["arch-build"]
-    for name in ('helper="hearthwire-helper-$VERSION-$release-any.pkg.tar.zst"',
-                 'widget="hearthwire-$VERSION-$release-any.pkg.tar.zst"'):
-        if name not in build:
-            problems.append(f"arch-build does not name {name.split('=')[0]} exactly")
-    if '[ "$#" -eq 2 ] || exit 1' not in build:
-        problems.append("arch-build does not insist on exactly two packages")
+    if 'widget="hearthwire-$VERSION-$release-any.pkg.tar.zst"' not in build:
+        problems.append("arch-build does not name widget exactly")
+    if '[ "$#" -eq 1 ] || exit 1' not in build:
+        problems.append("arch-build does not insist on exactly one package")
     if re.search(r'hearthwire-"\$VERSION"-\*', build):
         problems.append("arch-build takes packages by a glob")
-    for artifact, output in (("package-arch-helper", "helper-file"), ("package-arch", "file")):
-        upload = [step for step in _steps(build) if "uses: actions/upload-artifact@" in step
-                  and f"          name: {artifact}\n" in step]
-        if len(upload) != 1 or f"/build/${{{{ steps.package.outputs.{output} }}}}" not in upload[0]:
-            problems.append(f"arch-build does not keep {artifact} as its own artifact")
+    uploads = [step for step in _steps(build) if "uses: actions/upload-artifact@" in step]
+    if len(uploads) != 1 or "          name: package-arch\n" not in uploads[0] \
+            or "/build/${{ steps.package.outputs.file }}" not in uploads[0]:
+        problems.append("arch-build does not keep exactly package-arch")
     test = jobs["arch-test"]
-    if 'pacman -U --noconfirm "/tmp/helper/$HELPER_FILE" "/tmp/package/$PACKAGE_FILE"' not in test:
-        problems.append("arch-test does not install both packages in one transaction")
-    if 'namcap "/tmp/helper/$HELPER_FILE" "/tmp/package/$PACKAGE_FILE"' not in test:
-        problems.append("arch-test does not lint both packages")
+    if re.findall(r"(?m)^\s*pacman -U [^\n]*$", test) != ['          pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE"']:
+        problems.append("arch-test does not install the one package alone")
+    if 'namcap "/tmp/package/$PACKAGE_FILE" | tee /tmp/namcap.txt' not in test:
+        problems.append("arch-test does not lint the package")
     if len(re.findall(r'check-install\.sh" "\$VERSION"', test)) != 2 or "libsecret" not in test:
         problems.append("arch-test does not check the install with and without the optional packages")
+    # The 1.2 helper package is gone from every job (only the migration test names its published file).
+    for job, body in jobs.items():
+        if job != "migration-test" and re.search(r"HELPER_|helper-file|helper-sha256|package-arch-helper|"
+                                                 r"hearthwire-helper-", body):
+            problems.append(f"{job} names the hearthwire-helper package")
     return problems
 
 
-def test_the_arch_jobs_handle_the_two_split_packages():
+def test_the_arch_jobs_handle_the_one_package():
     assert arch_job_problems(_workflow_jobs()) == []
 
 
-def test_proof_the_old_single_arch_package_is_caught():
+def test_proof_the_old_split_arch_packages_are_caught():
     jobs = _workflow_jobs()
-    old = jobs["arch-build"].replace('[ "$#" -eq 2 ] || exit 1', '[ "$#" -ge 1 ] || exit 1').replace(
-        'helper="hearthwire-helper-$VERSION-$release-any.pkg.tar.zst"', "helper=x")
-    assert arch_job_problems(dict(jobs, **{"arch-build": old})) == [
-        "arch-build does not name helper exactly", "arch-build does not insist on exactly two packages"]
+    two = jobs["arch-build"].replace('[ "$#" -eq 1 ] || exit 1', '[ "$#" -eq 2 ] || exit 1').replace(
+        'widget="hearthwire-$VERSION-$release-any.pkg.tar.zst"',
+        'helper="hearthwire-helper-$VERSION-$release-any.pkg.tar.zst"\n          widget=x')
+    assert arch_job_problems(dict(jobs, **{"arch-build": two})) == [
+        "arch-build does not name widget exactly", "arch-build does not insist on exactly one package",
+        "arch-build names the hearthwire-helper package"]
     glob = jobs["arch-build"] + '\n          set -- /build/hearthwire-"$VERSION"-*-any.pkg.tar.zst\n'
     assert arch_job_problems(dict(jobs, **{"arch-build": glob})) == ["arch-build takes packages by a glob"]
-    one = jobs["arch-test"].replace('"/tmp/helper/$HELPER_FILE" "/tmp/package/$PACKAGE_FILE"',
-                                    '"/tmp/package/$PACKAGE_FILE"')
-    assert arch_job_problems(dict(jobs, **{"arch-test": one})) == [
-        "arch-test does not install both packages in one transaction", "arch-test does not lint both packages"]
-    merged = jobs["arch-build"].replace("name: package-arch-helper\n", "name: package-arch\n")
-    assert "arch-build does not keep package-arch-helper as its own artifact" in arch_job_problems(
-        dict(jobs, **{"arch-build": merged}))
+    both = jobs["arch-test"].replace('pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE"',
+                                     'pacman -U --noconfirm "/tmp/helper/$HELPER_FILE" "/tmp/package/$PACKAGE_FILE"')
+    assert both != jobs["arch-test"]
+    assert arch_job_problems(dict(jobs, **{"arch-test": both})) == [
+        "arch-test does not install the one package alone", "arch-test names the hearthwire-helper package"]
+    second = jobs["arch-build"].replace("    steps:\n", "    steps:\n      - name: Keep the helper package\n"
+                                        "        uses: actions/upload-artifact@x\n        with:\n"
+                                        "          name: package-arch-helper\n", 1)
+    assert "arch-build does not keep exactly package-arch" in arch_job_problems(dict(jobs, **{"arch-build": second}))
+    unlinted = jobs["arch-test"].replace('namcap "/tmp/package/$PACKAGE_FILE"', "namcap /dev/null")
+    assert arch_job_problems(dict(jobs, **{"arch-test": unlinted})) == ["arch-test does not lint the package"]
 
 
 def build_test_permission_problems(jobs):
@@ -2218,13 +2288,13 @@ def build_test_permission_problems(jobs):
 
 def test_every_build_and_test_job_has_no_permissions():
     jobs = _workflow_jobs()
-    assert len([job for job in jobs if re.search(r"-(build|test)$", job)]) == 10
+    assert len([job for job in jobs if re.search(r"-(build|test)$", job)]) == 11
     assert build_test_permission_problems(jobs) == []
 
 
 def test_proof_a_build_or_test_job_with_a_permission_is_caught():
     jobs = _workflow_jobs()
-    for job in ("hyprland-build", "hyprland-test", "hyprland-widget-test", "arch-build"):
+    for job in ("hyprland-build", "hyprland-test", "hyprland-widget-test", "arch-build", "migration-test"):
         mutated = jobs[job].replace("    permissions: {}\n", "    permissions:\n      contents: read\n", 1)
         assert build_test_permission_problems(dict(jobs, **{job: mutated})) == [f"{job}: permissions are not {{}}"]
 
@@ -2233,8 +2303,9 @@ def app_job_problems(jobs):
     """hyprland-build, hyprland-test and hyprland-widget-test: own pinned containers, makepkg as builder, the app checks.
 
     Plan 025: hyprland-test installs the one app file alone (no helper package,
-    the helper is inside); hyprland-widget-test installs the widget package and
-    the app package in one transaction, with no hearthwire-helper package.
+    the helper is inside). Plan 027: hyprland-widget-test proves the app
+    carries the widget: pacman refuses the widget package next to it, and the
+    app alone with Plasma passes the widget's whole install check.
     """
     problems = []
     build, test, widget = jobs["hyprland-build"], jobs["hyprland-test"], jobs["hyprland-widget-test"]
@@ -2272,7 +2343,7 @@ def app_job_problems(jobs):
         problems.append("hyprland-test does not install the app package alone")
     if not re.search(r"(?m)^\s*pacman -S --noconfirm --needed binutils$", test):
         problems.append("hyprland-test has no readelf (binutils)")
-    for check in ('check-install.sh" --helper-only --helper-package hearthwire-hyprland "$VERSION"',
+    for check in ('check-install.sh" --helper-only --package hearthwire-hyprland "$VERSION"',
                   'check-install-app.sh" "$VERSION"'):
         if test.count(check) != 2:
             problems.append(f"hyprland-test does not run {check.split('.sh')[0]}.sh with and without the options")
@@ -2283,19 +2354,51 @@ def app_job_problems(jobs):
     downloads = sorted(re.search(r"(?m)^          name: (\S+)$", step).group(1) for step in _downloads(widget))
     if downloads != ["package-arch", "package-hyprland", "source"]:
         problems.append(f"hyprland-widget-test takes {downloads}, expected the source, the widget and the app")
-    installs = re.findall(r"(?m)^\s*pacman -U [^\n]*$", widget)
-    if installs != ['          pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE" "/tmp/app/$APP_FILE"']:
-        problems.append("hyprland-widget-test does not install the widget and the app together")
-    if 'check-install.sh" --helper-package hearthwire-hyprland "$VERSION"' not in widget:
-        problems.append("hyprland-widget-test does not check the widget with the app's helper")
+    installs = [line.strip() for line in re.findall(r"(?m)^\s*(?:if refused=\$\()?pacman -U [^\n]*$", widget)]
+    if installs != [f"{PAIR_REFUSED}", 'pacman -U --noconfirm "/tmp/app/$APP_FILE"']:
+        problems.append("hyprland-widget-test does not refuse the widget next to the app, then install the app alone")
+    problems += _pair_refusal_problems(widget)
+    plasma = " ".join(re.findall(r"(?m)^\s*pacman -S --noconfirm --needed --asdeps ([^\n]*)$",
+                                 re.sub(r"\\\n\s*", " ", widget))).split()
+    if not set(WIDGET_DEPENDS) <= set(plasma):
+        problems.append(f"hyprland-widget-test does not install the widget's Plasma depends "
+                        f"{sorted(set(WIDGET_DEPENDS) - set(plasma))}")
+    if 'check-install.sh" --package hearthwire-hyprland "$VERSION"' not in widget \
+            or "--helper-only" in widget:
+        problems.append("hyprland-widget-test does not check the whole widget from the app package")
     remove = next((step for step in _steps(widget) if "pacman -R" in step), "")
-    if not re.search(r"(?m)^\s*if pacman -R --noconfirm hearthwire-hyprland; then$", remove) \
-            or not re.search(r"(?m)^\s*pacman -R --noconfirm hearthwire hearthwire-hyprland$", remove):
-        problems.append("hyprland-widget-test does not check that the app goes only together with the widget")
+    if not re.search(r"(?m)^\s*pacman -R --noconfirm hearthwire-hyprland$", remove) \
+            or "/usr/share/plasma/plasmoids/io.github.flybytechprog.hearthwire" not in remove:
+        problems.append("hyprland-widget-test does not check that removing the app removes the widget")
     for job, body in (("hyprland-test", test), ("hyprland-widget-test", widget)):
         if re.search(r"HELPER_FILE|package-arch-helper|hearthwire-helper-", body):
             problems.append(f"{job} takes the hearthwire-helper package")
     return problems
+
+
+# Task 027 (diagnose-coinstall): a refusal is pacman's exact one, not any failure. If one of the
+# two provided the other's name, pacman would drop that one from the targets with a warning and
+# install the other (exit 0); a failure for another reason (a missing depends) must not pass either.
+PAIR_REFUSED = 'if refused=$(pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE" "/tmp/app/$APP_FILE" 2>&1); then'
+PAIR_REFUSAL_LINES = ("error: unresolvable package conflicts detected",
+                      ":: hearthwire-$VERSION-1 and hearthwire-hyprland-$VERSION-1 are in conflict")
+
+
+def _pair_refusal_problems(widget):
+    step = next((step for step in _steps(widget) if PAIR_REFUSED in step), "")
+    lines = [line.strip() for line in step.splitlines()]
+    problem = ["hyprland-widget-test does not check pacman's exact refusal of the pair"]
+    if PAIR_REFUSED not in lines or not re.search(r"(?m)^\s*exit 1$", step.split(PAIR_REFUSED, 1)[1].split("fi\n", 1)[0]):
+        return problem
+    after = lines[lines.index(PAIR_REFUSED):]
+    for expected in PAIR_REFUSAL_LINES:
+        match = f'*"{expected}"*) ;;'
+        if match not in after or not re.fullmatch(r"\*\) .*exit 1 ;;", after[after.index(match) + 1]):
+            return problem
+    for name in ("hearthwire", "hearthwire-hyprland"):
+        if name not in step.split("for name in ", 1)[-1].split(";", 1)[0].split():
+            return ["hyprland-widget-test does not prove neither package is installed after the refusal"]
+    return []
 
 
 def test_the_app_is_built_and_install_tested_in_its_own_pinned_containers():
@@ -2335,16 +2438,34 @@ APP_MUTATIONS_C = [
     ("hyprland-test", "pacman -S --noconfirm --needed binutils\n", "true\n", "hyprland-test has no readelf (binutils)"),
     ("hyprland-test", 'check-install-app.sh" "$VERSION"', 'check-install.sh" "$VERSION"',
      'hyprland-test does not run check-install-app.sh with and without the options'),
-    ("hyprland-test", " --helper-package hearthwire-hyprland ", " ",
+    ("hyprland-test", " --package hearthwire-hyprland ", " ",
      "hyprland-test does not run check-install.sh with and without the options"),
-    ("hyprland-widget-test", '"/tmp/package/$PACKAGE_FILE" "/tmp/app/$APP_FILE"', '"/tmp/app/$APP_FILE"',
-     "hyprland-widget-test does not install the widget and the app together"),
+    ("hyprland-widget-test", PAIR_REFUSED, 'if false; then',
+     "hyprland-widget-test does not refuse the widget next to the app, then install the app alone"),
+    # Task 027 (diagnose-coinstall): pacman's exact refusal, never any failure.
+    ("hyprland-widget-test", PAIR_REFUSAL_LINES[0], "error:",
+     "hyprland-widget-test does not check pacman's exact refusal of the pair"),
+    ("hyprland-widget-test", PAIR_REFUSAL_LINES[1], "are in conflict",
+     "hyprland-widget-test does not check pacman's exact refusal of the pair"),
+    ("hyprland-widget-test", '*) echo "::error::pacman refused the pair for another reason"; exit 1 ;;', "*) ;;",
+     "hyprland-widget-test does not check pacman's exact refusal of the pair"),
+    ("hyprland-widget-test", '  echo "::error::pacman installed a package from a transaction with both"\n            exit 1\n',
+     '  echo "::error::pacman installed a package from a transaction with both"\n',
+     "hyprland-widget-test does not check pacman's exact refusal of the pair"),
+    ("hyprland-widget-test", "for name in hearthwire hearthwire-hyprland; do", "for name in hearthwire; do",
+     "hyprland-widget-test does not prove neither package is installed after the refusal"),
+    ("hyprland-widget-test", 'pacman -U --noconfirm "/tmp/app/$APP_FILE"\n',
+     'pacman -U --noconfirm "/tmp/package/$PACKAGE_FILE" "/tmp/app/$APP_FILE"\n',
+     "hyprland-widget-test does not refuse the widget next to the app, then install the app alone"),
     ("hyprland-widget-test", "name: package-arch\n", "name: package-arch-helper\n",
-     "hyprland-widget-test takes the hearthwire-helper package"),
-    ("hyprland-widget-test", " --helper-package hearthwire-hyprland ", " ",
-     "hyprland-widget-test does not check the widget with the app's helper"),
-    ("hyprland-widget-test", "if pacman -R --noconfirm hearthwire-hyprland; then", "if false; then",
-     "hyprland-widget-test does not check that the app goes only together with the widget"),
+     "hyprland-widget-test takes ['package-arch-helper', 'package-hyprland', 'source'], expected the source, "
+     "the widget and the app"),
+    ("hyprland-widget-test", " kirigami ", " ",
+     "hyprland-widget-test does not install the widget's Plasma depends ['kirigami']"),
+    ("hyprland-widget-test", " --package hearthwire-hyprland ", " --helper-only --package hearthwire-hyprland ",
+     "hyprland-widget-test does not check the whole widget from the app package"),
+    ("hyprland-widget-test", "/usr/share/plasma/plasmoids/io.github.flybytechprog.hearthwire", "/usr/share/x",
+     "hyprland-widget-test does not check that removing the app removes the widget"),
 ]
 
 
@@ -2359,12 +2480,174 @@ def test_proof_an_app_job_off_the_plan_is_caught(job, old, new, problem):
     assert problem in app_job_problems(dict(jobs, **{job: mutated}))
 
 
-# The release assets (plan 017 section 2, plus the app package since plan 025): canonical names for
-# what each job lists.
-RELEASE_ASSETS = ["helper", "widget", "rpm", "deb", "app", "tarball", "PKGBUILD-hearthwire",
-                  "PKGBUILD-hearthwire-hyprland"]
+# Task 027: the published v1.2.2 Arch files, sha256 from that release's SHA256SUMS (hand-copied, never
+# downloaded by the tests), and where the migration test takes them from.
+PUBLISHED_122 = {
+    "hearthwire-helper-1.2.2-1-any.pkg.tar.zst": "c7b9dd3286e9e55131da789a71cf1b32bf5b1abfbb42aff7dc2a37239279caea",
+    "hearthwire-1.2.2-1-any.pkg.tar.zst": "5ecae6c4e70ea5906e0aacce77f68c91e41c0826572e00b7f668ba97bedaa87c",
+    "hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst": "3e088c8e7dcfcf1306c09aaca875c5d2ba0f5b588d07571b20c98c162673d74b",
+}
+PUBLISHED_URL = "https://github.com/flybytech-prog/hearthwire-ai-companion/releases/download/v1.2.2/"
+OLD = {"helper": "/tmp/old/hearthwire-helper-1.2.2-1-any.pkg.tar.zst",
+       "widget": "/tmp/old/hearthwire-1.2.2-1-any.pkg.tar.zst",
+       "app": "/tmp/old/hearthwire-hyprland-1.2.2-1-x86_64.pkg.tar.zst"}
+# pacman's hidden --ask=4 (ALPM_QUESTION_CONFLICT_PKG) answers "Remove X? [y/N]" with y.
+ASK = "pacman -U --noconfirm --ask=4 "
+OLD_PACKAGES = {"helper": "hearthwire-helper", "widget": "hearthwire", "app": "hearthwire-hyprland"}
+# Review L1 / audit I2: pacman's exact question (format "%s-%s and %s-%s are in conflict. Remove
+# %s?", the new package first), as the README quotes it with the version filled in.
+CONFLICT_LINES = {
+    ("helper", "widget"): ":: hearthwire-$VERSION-1 and hearthwire-helper-1.2.2-1 are in conflict. "
+                          "Remove hearthwire-helper? [y/N]",
+    ("widget", "app"): ":: hearthwire-hyprland-$VERSION-1 and hearthwire-1.2.2-1 are in conflict. "
+                       "Remove hearthwire? [y/N]",
+}
+
+
+def _migration_scenario(steps, old, new, question):
+    """The step that installs OLD (published files, one transaction) and moves to NEW, or None."""
+    install_old = f"pacman -U --noconfirm {' '.join(OLD[name] for name in old)}"
+    found = [step for step in steps if re.search(rf"(?m)^\s*{re.escape(install_old)}$", step)]
+    if len(found) != 1:
+        return f"installs {'+'.join(old)} 1.2.2 in one transaction {len(found)} times"
+    step = found[0]
+    lines = [line.strip() for line in step.splitlines()]
+    plain = f'pacman -U --noconfirm "{new}"'
+    if question:
+        # Refused without the answer (pacman asked exactly this question and its default No changed
+        # nothing), then installed with --ask=4, in that order.
+        refused = f'if refused=$({plain} 2>&1); then'
+        if refused not in lines or f'{ASK}"{new}"' not in lines:
+            return f"does not pin the --ask=4 answer for {'+'.join(old)} -> {new}"
+        start, end = lines.index(refused), lines.index(f'{ASK}"{new}"')
+        if start > end:
+            return f"answers before it proves the question for {'+'.join(old)}"
+        if not re.search(r"(?m)^\s*exit 1$", step.split(refused, 1)[1].split("fi\n", 1)[0]):
+            return f"lets an unasked install of {new} pass"
+        between = lines[start:end]
+        match = f'*"{CONFLICT_LINES[old]}"*) ;;'
+        if match not in between or not re.fullmatch(r"\*\) .*exit 1 ;;", between[between.index(match) + 1]):
+            return f"does not check pacman's exact question for {'+'.join(old)} -> {new}"
+        for name in old:
+            kept = f'[ "$(pacman -Q {OLD_PACKAGES[name]})" = "{OLD_PACKAGES[name]} 1.2.2-1" ] || exit 1'
+            if kept not in between:
+                return f"does not prove {OLD_PACKAGES[name]} 1.2.2-1 stays after the refusal"
+    elif plain not in lines or "--ask" in step:
+        return f"does not move {'+'.join(old)} without a question"
+    return None
+
+
+def migration_problems(jobs):
+    """migration-test: the published 1.2.2 files (sha256-pinned) move to this release's packages."""
+    problems = []
+    body = jobs["migration-test"]
+    if _image_tag(body) != "archlinux:latest":
+        problems.append("migration-test does not run in a pinned archlinux:latest")
+    if "    needs: [source, arch-build, hyprland-build]" not in body:
+        problems.append("migration-test does not wait for both builds")
+    downloads = sorted(re.search(r"(?m)^          name: (\S+)$", step).group(1) for step in _downloads(body))
+    if downloads != ["package-arch", "package-hyprland", "source"]:
+        problems.append(f"migration-test takes {downloads}, expected the source, the widget and the app")
+    steps = _steps(body)
+    fetch = [step for step in steps if PUBLISHED_URL in step]
+    if len(fetch) != 1:
+        problems.append("migration-test does not fetch the published files in one step")
+        return problems
+    joined = re.sub(r"\\\n\s*", " ", fetch[0])
+    curl = re.findall(r"(?m)^\s*curl ([^\n]*)$", joined)
+    if len(curl) != 1 or not all(flag in curl[0].split() for flag in (
+            "--proto", "'=https'", "--proto-redir", "--fail", "--max-filesize")):
+        problems.append("migration-test fetches without https-only, --fail and a size cap")
+    for name, digest in PUBLISHED_122.items():
+        if name not in joined:
+            problems.append(f"migration-test does not fetch {name}")
+        if not re.search(rf"(?m)^\s*{digest}  /tmp/old/{re.escape(name)}$", fetch[0]):
+            problems.append(f"migration-test does not pin {name}")
+    if SHA256_CHECK not in fetch[0]:
+        problems.append("migration-test does not check the published files")
+    if steps.index(fetch[0]) > min((n for n, step in enumerate(steps) if "pacman -U" in step), default=len(steps)):
+        problems.append("migration-test installs a published file before checking it")
+    for old, new, question in ((("app",), "/tmp/app/$APP_FILE", False),
+                               (("helper", "widget"), "/tmp/package/$PACKAGE_FILE", True),
+                               (("widget", "app"), "/tmp/app/$APP_FILE", True)):
+        problem = _migration_scenario(steps, old, new, question)
+        if problem:
+            problems.append(f"migration-test {problem}")
+    if len(re.findall(re.escape(ASK), body)) != 2:
+        problems.append("migration-test answers with --ask=4 other than in the two scenarios with a question")
+    for check in ('check-install.sh" --helper-only --package hearthwire-hyprland "$VERSION"',
+                  'check-install.sh" "$VERSION"', 'check-install.sh" --package hearthwire-hyprland "$VERSION"'):
+        if check not in body:
+            arguments = check.split('"', 1)[1].strip()
+            problems.append(f"migration-test does not run {arguments}")
+    return problems
+
+
+def test_the_move_from_the_published_1_2_2_files_is_tested_with_the_pinned_answer():
+    assert migration_problems(_workflow_jobs()) == []
+
+
+MIGRATION_MUTATIONS = [
+    (PUBLISHED_122["hearthwire-1.2.2-1-any.pkg.tar.zst"], "0" * 64,
+     "migration-test does not pin hearthwire-1.2.2-1-any.pkg.tar.zst"),
+    ("--proto '=https' ", "", "migration-test fetches without https-only, --fail and a size cap"),
+    (" --fail ", " ", "migration-test fetches without https-only, --fail and a size cap"),
+    ("sha256sum --check --strict - <<", "cat <<", "migration-test does not check the published files"),
+    (f"{ASK}\"/tmp/package/$PACKAGE_FILE\"", "pacman -U --noconfirm \"/tmp/package/$PACKAGE_FILE\"",
+     "migration-test does not pin the --ask=4 answer for helper+widget -> /tmp/package/$PACKAGE_FILE"),
+    ("if refused=$(pacman -U --noconfirm \"/tmp/app/$APP_FILE\" 2>&1); then", "if false; then",
+     "migration-test does not pin the --ask=4 answer for widget+app -> /tmp/app/$APP_FILE"),
+    # Review L1 / audit I2: any failure is not enough, it must be pacman's exact question.
+    (CONFLICT_LINES[("helper", "widget")], "are in conflict",
+     "migration-test does not check pacman's exact question for helper+widget -> /tmp/package/$PACKAGE_FILE"),
+    ("Remove hearthwire? [y/N]", "Remove hearthwire?",
+     "migration-test does not check pacman's exact question for widget+app -> /tmp/app/$APP_FILE"),
+    ('*) echo "::error::pacman refused the new app for another reason"; exit 1 ;;', "*) ;;",
+     "migration-test does not check pacman's exact question for widget+app -> /tmp/app/$APP_FILE"),
+    ('[ "$(pacman -Q hearthwire-hyprland)" = "hearthwire-hyprland 1.2.2-1" ] || exit 1\n', "",
+     "migration-test does not prove hearthwire-hyprland 1.2.2-1 stays after the refusal"),
+    ('[ "$(pacman -Q hearthwire-helper)" = "hearthwire-helper 1.2.2-1" ] || exit 1\n', "",
+     "migration-test does not prove hearthwire-helper 1.2.2-1 stays after the refusal"),
+    (f"pacman -U --noconfirm {OLD['widget']} {OLD['app']}\n", f"pacman -U --noconfirm {OLD['app']}\n",
+     "migration-test installs widget+app 1.2.2 in one transaction 0 times"),
+    (f"pacman -U --noconfirm \"/tmp/app/$APP_FILE\"\n", f"{ASK}\"/tmp/app/$APP_FILE\"\n",
+     "migration-test does not move app without a question"),
+    ('check-install.sh" "$VERSION"', 'check-install.sh" --helper-only "$VERSION"',
+     "migration-test does not run \"$VERSION\""),
+]
+
+
+@pytest.mark.parametrize("old, new, problem", MIGRATION_MUTATIONS)
+def test_proof_a_migration_test_off_the_plan_is_caught(old, new, problem):
+    jobs = _workflow_jobs()
+    mutated = jobs["migration-test"].replace(old, new)
+    assert mutated != jobs["migration-test"]
+    assert problem in migration_problems(dict(jobs, **{"migration-test": mutated}))
+
+
+def test_the_readme_goes_back_to_1_1_0_with_the_app_and_with_only_the_widget():
+    # Review L4: the app package must go first (1.1.0 had no app); a widget-only
+    # install downgrades in place with a plain pacman -U of the 1.1.0 file.
+    readme = README.read_text(encoding="utf-8")
+    back = readme[readme.index("**Going back to 1.1.0**"):readme.index("### Uninstall")]
+    assert "`sudo pacman -R hearthwire-hyprland`" in back
+    widget = back[back.index("With only the widget"):]
+    assert "1.1.0 `hearthwire` file directly with\n  `sudo pacman -U`" in widget
+    assert "--noconfirm" not in back and "--ask" not in back
+
+
+def test_the_readme_quotes_the_questions_the_migration_test_checks():
+    # Review L1: the README tells users to answer y to these exact lines.
+    readme = README.read_text(encoding="utf-8")
+    version = _pyproject_version()
+    for line in CONFLICT_LINES.values():
+        assert line.replace("$VERSION", version) in readme, line
+
+
+# The release assets (plan 017 section 2, plus the app package since plan 025, without the helper
+# package since plan 027): canonical names for what each job lists.
+RELEASE_ASSETS = ["widget", "rpm", "deb", "app", "tarball", "PKGBUILD-hearthwire", "PKGBUILD-hearthwire-hyprland"]
 ASSET_NAMES = {
-    "$HELPER_FILE": "helper", "${{ needs.arch-build.outputs.helper-file }}": "helper",
     "$ARCH_FILE": "widget", "${{ needs.arch-build.outputs.file }}": "widget",
     "$FEDORA_FILE": "rpm", "${{ needs.fedora-build.outputs.file }}": "rpm",
     "$UBUNTU_FILE": "deb", "${{ needs.ubuntu-build.outputs.file }}": "deb",
@@ -2397,7 +2680,7 @@ def release_asset_problems(jobs):
             problems += _listed_problems(f"{job}: SHA256SUMS", _canonical(shlex.split(sums[0])), RELEASE_ASSETS)
         if not re.search(r"(?m)^    needs: \[[^]]*\bhyprland-build\b", jobs[job]):
             problems.append(f"{job}: does not wait for the app build")
-        if '[ "${#files[@]}" -eq 8 ] || exit 1' not in jobs[job]:
+        if '[ "${#files[@]}" -eq 7 ] || exit 1' not in jobs[job]:
             problems.append(f"{job}: does not insist on exactly the release files")
     joined = re.sub(r"\\\n\s*", " ", jobs["publish"])
     create = re.findall(re.escape(RELEASE_CLI) + r" create ([^\n]*)", joined)
@@ -2438,21 +2721,23 @@ def test_proof_a_release_asset_off_the_plan_is_caught():
     unattested = dict(jobs, publish=publish.replace(
         "            ${{ runner.temp }}/release/hearthwire-${{ needs.source.outputs.version }}.tar.gz\n", ""))
     assert release_asset_problems(unattested) == ["the attestation misses tarball"]
-    twice = dict(jobs, publish=publish.replace(' "./$HELPER_FILE" ', ' "./$HELPER_FILE" "./$HELPER_FILE" '))
+    twice = dict(jobs, publish=publish.replace(' "./$ARCH_FILE" ', ' "./$ARCH_FILE" "./$ARCH_FILE" '))
     assert release_asset_problems(twice) == ["the draft names a file twice"]
-    loose = dict(jobs, verify=jobs["verify"].replace('[ "${#files[@]}" -eq 8 ] || exit 1', "true"))
+    loose = dict(jobs, verify=jobs["verify"].replace('[ "${#files[@]}" -eq 7 ] || exit 1', "true"))
     assert release_asset_problems(loose) == ["verify: does not insist on exactly the release files"]
-    seven = dict(jobs, publish=publish.replace('[ "${#files[@]}" -eq 8 ] || exit 1', '[ "${#files[@]}" -eq 7 ] || exit 1'))
-    assert release_asset_problems(seven) == ["publish: does not insist on exactly the release files"]
+    eight = dict(jobs, publish=publish.replace('[ "${#files[@]}" -eq 7 ] || exit 1', '[ "${#files[@]}" -eq 8 ] || exit 1'))
+    assert release_asset_problems(eight) == ["publish: does not insist on exactly the release files"]
+    # Plan 027: the 1.2 helper package back in the draft is off the plan.
+    helper = dict(jobs, publish=publish.replace(' "./$ARCH_FILE" ', ' "./$HELPER_FILE" "./$ARCH_FILE" '))
+    assert release_asset_problems(helper) == ["the draft has $HELPER_FILE too"]
 
 
 VERIFY_ASSEMBLE = ("verify", "Check the packages against the build outputs and write SHA256SUMS")
 PUBLISH_ASSEMBLE = ("publish", "Check every file against the build outputs and write SHA256SUMS")
 SKIP_LINE = b"sha256sums=('SKIP')\n"
-SPLIT_RECIPE = b"# the split PKGBUILD\npkgbase=hearthwire\nsource=(\"$pkgbase-$pkgver.tar.gz\")\n" + SKIP_LINE
+WIDGET_RECIPE = b"# the widget PKGBUILD\npkgname=hearthwire\nsource=(\"$pkgname-$pkgver.tar.gz\")\n" + SKIP_LINE
 APP_RECIPE = b"# the app PKGBUILD\npkgname=hearthwire-hyprland\nsource=(\"hearthwire-$pkgver.tar.gz\")\n" + SKIP_LINE + b"\nbuild() {\n  :\n}\n"
-PACKAGES = {"helper": ("HELPER", "hearthwire-helper-1.2.1-1-any.pkg.tar.zst", b"helper package"),
-            "arch": ("ARCH", "hearthwire-1.2.1-1-any.pkg.tar.zst", b"widget package"),
+PACKAGES = {"arch": ("ARCH", "hearthwire-1.2.1-1-any.pkg.tar.zst", b"widget package"),
             "fedora": ("FEDORA", "hearthwire-1.2.1-1.fc44.noarch.rpm", b"rpm"),
             "ubuntu": ("UBUNTU", "hearthwire_1.2.1-1_all.deb", b"deb"),
             "hyprland": ("APP", "hearthwire-hyprland-1.2.1-1-x86_64.pkg.tar.zst", b"app package")}
@@ -2483,7 +2768,7 @@ def _assemble(tmp_path, job_step, members=None, extra=None, wrong=None, stray=Fa
     (temp / "source").mkdir()
     tarball = temp / "source" / "hearthwire-1.2.1.tar.gz"
     _source_tarball(tarball, members if members is not None else {
-        "packaging/arch/PKGBUILD": SPLIT_RECIPE, "packaging/arch-hyprland/PKGBUILD": APP_RECIPE,
+        "packaging/arch/PKGBUILD": WIDGET_RECIPE, "packaging/arch-hyprland/PKGBUILD": APP_RECIPE,
         "packaging/RELEASE_NOTES-1.2.1.md": b"notes\n"})
     env["SOURCE_SHA256"] = _sha256(tarball.read_bytes())
     for folder, name in (extra or {}).items():
@@ -2502,13 +2787,12 @@ def test_the_release_folder_holds_exactly_the_assets_and_their_sums(tmp_path, jo
     tarball = (release / "hearthwire-1.2.1.tar.gz").read_bytes()
     # The asset PKGBUILDs: the SKIP line, and only it, now holds the tarball's sha256.
     pinned = f"sha256sums=('{hashlib.sha256(tarball).hexdigest()}')\n".encode()
-    expected = {"hearthwire-helper-1.2.1-1-any.pkg.tar.zst": b"helper package",
-                "hearthwire-1.2.1-1-any.pkg.tar.zst": b"widget package",
+    expected = {"hearthwire-1.2.1-1-any.pkg.tar.zst": b"widget package",
                 "hearthwire-1.2.1-1.fc44.noarch.rpm": b"rpm", "hearthwire_1.2.1-1_all.deb": b"deb",
                 "hearthwire-hyprland-1.2.1-1-x86_64.pkg.tar.zst": b"app package",
                 "hearthwire-1.2.1.tar.gz": tarball,
-                "PKGBUILD-hearthwire": b"# the split PKGBUILD\npkgbase=hearthwire\n"
-                                       b"source=(\"$pkgbase-$pkgver.tar.gz\")\n" + pinned,
+                "PKGBUILD-hearthwire": b"# the widget PKGBUILD\npkgname=hearthwire\n"
+                                       b"source=(\"$pkgname-$pkgver.tar.gz\")\n" + pinned,
                 "PKGBUILD-hearthwire-hyprland": b"# the app PKGBUILD\npkgname=hearthwire-hyprland\n"
                                                 b"source=(\"hearthwire-$pkgver.tar.gz\")\n" + pinned
                                                 + b"\nbuild() {\n  :\n}\n"}
@@ -2525,28 +2809,29 @@ def test_the_release_folder_holds_exactly_the_assets_and_their_sums(tmp_path, jo
 
 ASSEMBLY_FAILURES = {
     "the app package next to the widget": {"extra": {"arch": "hearthwire-hyprland-1.2.1-1-x86_64.pkg.tar.zst"}},
-    "a second helper package": {"extra": {"helper": "hearthwire-helper-1.2.1-2-any.pkg.tar.zst"}},
-    "a wrong helper sha256": {"wrong": "helper"},
+    "the 1.2 helper package next to the widget": {"extra": {"arch": "hearthwire-helper-1.2.1-1-any.pkg.tar.zst"}},
+    "a second widget package": {"extra": {"arch": "hearthwire-1.2.1-2-any.pkg.tar.zst"}},
+    "a wrong widget sha256": {"wrong": "arch"},
     "a wrong deb sha256": {"wrong": "ubuntu"},
     "a wrong app sha256": {"wrong": "hyprland"},
     "a second app package": {"extra": {"hyprland": "hearthwire-hyprland-1.2.1-2-x86_64.pkg.tar.zst"}},
     "a stray file in the release folder": {"stray": True},
-    "no app PKGBUILD in the tarball": {"members": {"packaging/arch/PKGBUILD": SPLIT_RECIPE,
+    "no app PKGBUILD in the tarball": {"members": {"packaging/arch/PKGBUILD": WIDGET_RECIPE,
                                                     "packaging/RELEASE_NOTES-1.2.1.md": b"n"}},
-    "the app PKGBUILD a symlink": {"members": {"packaging/arch/PKGBUILD": SPLIT_RECIPE,
+    "the app PKGBUILD a symlink": {"members": {"packaging/arch/PKGBUILD": WIDGET_RECIPE,
                                                "packaging/arch-hyprland/PKGBUILD": "../arch/PKGBUILD",
                                                "packaging/RELEASE_NOTES-1.2.1.md": b"n"}},
     # S-L1: the SKIP line must be there exactly once, as a whole line, to be pinned.
     "no SKIP line in the app PKGBUILD": {"members": {
-        "packaging/arch/PKGBUILD": SPLIT_RECIPE,
+        "packaging/arch/PKGBUILD": WIDGET_RECIPE,
         "packaging/arch-hyprland/PKGBUILD": APP_RECIPE.replace(SKIP_LINE, b""),
         "packaging/RELEASE_NOTES-1.2.1.md": b"n"}},
-    "two SKIP lines in the split PKGBUILD": {"members": {
-        "packaging/arch/PKGBUILD": SPLIT_RECIPE + SKIP_LINE,
+    "two SKIP lines in the widget PKGBUILD": {"members": {
+        "packaging/arch/PKGBUILD": WIDGET_RECIPE + SKIP_LINE,
         "packaging/arch-hyprland/PKGBUILD": APP_RECIPE,
         "packaging/RELEASE_NOTES-1.2.1.md": b"n"}},
     "an indented SKIP line only": {"members": {
-        "packaging/arch/PKGBUILD": SPLIT_RECIPE.replace(SKIP_LINE, b"  " + SKIP_LINE),
+        "packaging/arch/PKGBUILD": WIDGET_RECIPE.replace(SKIP_LINE, b"  " + SKIP_LINE),
         "packaging/arch-hyprland/PKGBUILD": APP_RECIPE,
         "packaging/RELEASE_NOTES-1.2.1.md": b"n"}},
 }
@@ -2571,7 +2856,7 @@ def test_the_pinned_asset_rejects_another_tarball_sum(tmp_path):
     # The pinned value is the tarball's, not a constant: another tarball gives another line.
     _, release, _ = _assemble(tmp_path / "one", VERIFY_ASSEMBLE)
     _, release_two, _ = _assemble(tmp_path / "two", VERIFY_ASSEMBLE, members={
-        "packaging/arch/PKGBUILD": SPLIT_RECIPE, "packaging/arch-hyprland/PKGBUILD": APP_RECIPE,
+        "packaging/arch/PKGBUILD": WIDGET_RECIPE, "packaging/arch-hyprland/PKGBUILD": APP_RECIPE,
         "packaging/RELEASE_NOTES-1.2.1.md": b"other notes\n"})
     for name in ("PKGBUILD-hearthwire", "PKGBUILD-hearthwire-hyprland"):
         one, two = (release / name).read_bytes(), (release_two / name).read_bytes()

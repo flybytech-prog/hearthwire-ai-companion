@@ -3,23 +3,26 @@
 # hearthwire-hyprland: Hearthwire as a Qt app for Hyprland and Omarchy (no
 # desktop shell, no bar needed), with its helper inside: one package. The
 # release attaches it prebuilt (`sudo pacman -U` the one file). To build it
-# yourself from the same source tarball as the widget's packages
+# yourself from the same source tarball as the widget's package
 # (packaging/arch/PKGBUILD):
 #
-#   packaging/source-archive.sh v1.2.2 packaging/arch-hyprland
+#   packaging/source-archive.sh v1.3.0 packaging/arch-hyprland
 #   cd packaging/arch-hyprland && makepkg -si
 #
-# The helper is the same as in the hearthwire-helper package, so this package
-# provides hearthwire-helper of its own version (the Plasma widget's
-# dependency) and conflicts with the separate one: pacman offers to remove an
-# installed hearthwire-helper when this package comes in.
+# One Hearthwire package per computer: this package also carries every file
+# of the Plasma widget's package, hearthwire (the helper, the plasmoid, its
+# icons and alert events; they do nothing without Plasma), so it conflicts
+# with hearthwire and the 1.2 hearthwire-helper and provides the helper of its
+# own version: pacman offers to remove an installed one when this package
+# comes in, and refuses both packages in one transaction. With Plasma, the
+# widget runs from these files.
 #
 # The package installs files only: no install scriptlet runs, and removing
 # it never touches anything in a home folder (the Omarchy extras you turned
 # on in Settings have their own Remove).
 
 pkgname=hearthwire-hyprland
-pkgver=1.2.2
+pkgver=1.3.0
 pkgrel=1
 pkgdesc="AI companion app for Hyprland and Omarchy: AI subscription usage meters and chats with AI sites"
 arch=('x86_64')
@@ -35,6 +38,7 @@ _qtmin=6.12
 # would not find it. No upper bound, which would hold back `pacman -Syu`
 # when Arch moves to the next Python; the release workflow checks the folder.
 _pymin=3.14
+_plugin=io.github.flybytechprog.hearthwire
 # python and hicolor-icon-theme: the helper and the app icon's folder.
 depends=(
   "python>=$_pymin"
@@ -59,11 +63,26 @@ optdepends=(
   'libsecret: unlock the encrypted chat folder with the keyring, and providers that keep their sign-in in Secret Service (secret-tool)'
   'openssl: setting up the keyring unlock'
   'ollama: built-in Ollama chat (or ollama-cuda / ollama-rocm)'
+  # The widget package's depends and optional tools, for the Plasma widget
+  # whose files this package carries.
+  'plasma-workspace: the Plasma widget'
+  'libplasma: the Plasma widget'
+  'plasma5support: the Plasma widget'
+  'kirigami: the Plasma widget'
+  'kcmutils: the Plasma widget'
+  'knotifications: the Plasma widget'
+  'kdialog: the Plasma widget: Stay signed in (passphrase prompts)'
+  'kwallet: the Plasma widget: Unlock with KDE Wallet (kwallet-query)'
+  'qt6-tools: the Plasma widget: Unlock with KDE Wallet (qdbus6)'
 )
-# The Plasma widget's dependency, exactly this version: the widget of the
-# same release installs next to this package without hearthwire-helper.
+# This package takes the place of the widget package and the 1.2 helper
+# package (plan 027 section 1): it provides the helper of exactly this
+# version and conflicts with both. It never provides hearthwire: pacman would
+# then drop the widget package from a transaction with both and install this
+# one alone, instead of refusing the pair.
 provides=("hearthwire-helper=$pkgver-$pkgrel")
-conflicts=('hearthwire-helper')
+conflicts=('hearthwire' 'hearthwire-helper')
+replaces=('hearthwire-helper')
 # No separate -debug package: the release ships this one file per build.
 options=('!debug')
 source=("hearthwire-$pkgver.tar.gz")
@@ -90,9 +109,24 @@ build() {
 
 package() {
   cd "hearthwire-$pkgver"
-  # The helper and the app icon, as package_hearthwire-helper installs them.
+
+  # Everything the widget package installs, as packaging/arch/PKGBUILD does.
+  # The helper and the app icon.
   python -m installer --destdir="$pkgdir" dist/*.whl
   install -Dm0644 assets/hearthwire.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/hearthwire.svg"
+
+  # The plasmoid, system-wide (what kpackagetool6 -i does per user).
+  install -d "$pkgdir/usr/share/plasma/plasmoids/$_plugin"
+  cp -r --no-preserve=mode,ownership plasmoid/. "$pkgdir/usr/share/plasma/plasmoids/$_plugin/"
+  find "$pkgdir/usr/share/plasma/plasmoids/$_plugin" -type d -exec chmod 0755 {} +
+  find "$pkgdir/usr/share/plasma/plasmoids/$_plugin" -type f -exec chmod 0644 {} +
+
+  # Settings page icons and the usage alert events.
+  local _icon
+  for _icon in hearthwire-settings-general hearthwire-settings-ai hearthwire-settings-chat; do
+    install -Dm0644 "assets/$_icon.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$_icon.svg"
+  done
+  install -Dm0644 assets/hearthwire.notifyrc "$pkgdir/usr/share/knotifications6/hearthwire.notifyrc"
 
   # The app.
   DESTDIR="$pkgdir" cmake --install build
