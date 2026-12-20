@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
 from ..core.auth import (
@@ -18,6 +18,7 @@ from ..core.http import HttpResponse, http_get, http_post_json
 from ..core.locking import CredentialLockTimeout, credential_lock
 from ..core.model import BillingUsage, FailureKind, ProviderStatus, ProviderUsage, UsageWindow
 from ..core.parsing import (
+    MAX_RETRY_DELAY,
     cents_to_dollars,
     non_empty,
     number,
@@ -25,6 +26,7 @@ from ..core.parsing import (
     retry_datetime,
     title_case_identifier,
 )
+from ..core.readpacing import ReadPacing, file_login_stamp
 from .base import errored, rate_limited, unauthenticated
 
 
@@ -33,6 +35,37 @@ CLAUDE_CODE_VERSION = "2.1.69"
 ICON = "provider-claude.svg"
 DISPLAY = "Claude Code"
 PROVIDER_ID = "claude"
+
+# Anthropic answers frequent usage reads with up to an hour of 429s, so
+# Claude is read at most once per 15 minutes by all helper runs together
+# (a manual refresh too), and consecutive 429s back off 5 minutes, doubling
+# up to an hour (task 030; from burakgon/ai-usage-kde-widget #5, MIT).
+READ_INTERVAL = timedelta(minutes=15)
+FIRST_BACKOFF = timedelta(minutes=5)
+
+
+ORGANIZATION_BLOCK_CODE = "oauth_not_allowed_for_organization"
+ORGANIZATION_BLOCK_MESSAGE = (
+    "Your Claude organization doesn't allow OAuth sign-ins, so its usage can't be read. "
+    "Signing in again won't change this."
+)
+
+
+def _organization_block(response: HttpResponse) -> Optional[ProviderUsage]:
+    """A `403` that names the organization's own setting. Renewing the token
+    or signing in again can't change it, so the refresh token is left unspent
+    and the sign-in untouched. From burakgon/ai-usage-kde-widget #4 (MIT)."""
+    if response.status != 403:
+        return None
+    try:
+        body = response.json()
+    except (ValueError, UnicodeDecodeError):
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    details = error.get("details") if isinstance(error, dict) else None
+    if not isinstance(details, dict) or details.get("error_code") != ORGANIZATION_BLOCK_CODE:
+        return None
+    return unauthenticated(PROVIDER_ID, DISPLAY, ICON, ORGANIZATION_BLOCK_MESSAGE)
 
 
 def _plan_label(credentials: ClaudeCredentials) -> Optional[str]:
@@ -56,6 +89,7 @@ class ClaudeProvider:
         auth_store: Optional[ClaudeAuthStore] = None,
         now: Optional[Callable[[], datetime]] = None,
         lock_timeout: float = 30.0,
+        pacing: Optional[ReadPacing] = None,
     ):
         self._creds = creds
         self._get = getter
@@ -63,6 +97,13 @@ class ClaudeProvider:
         self._auth_store = auth_store or ClaudeAuthStore()
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._lock_timeout = lock_timeout
+        self._pacing = pacing or ReadPacing(
+            PROVIDER_ID,
+            interval=READ_INTERVAL,
+            first_backoff=FIRST_BACKOFF,
+            max_backoff=MAX_RETRY_DELAY,
+            lock_timeout=lock_timeout,
+        )
         # Refresh tokens this instance already sent; kept in memory only.
         self._sent_refresh_tokens: set[str] = set()
 
@@ -70,11 +111,9 @@ class ClaudeProvider:
         return self._creds is not None
 
     def fetch(self) -> ProviderUsage:
-        if self._creds is None:
+        credentials = self._creds
+        if credentials is None:
             return self._not_logged_in()
-        return self._fetch(self._creds)
-
-    def _fetch(self, credentials: ClaudeCredentials) -> ProviderUsage:
         if not self._auth_store.has_usage_scope(credentials):
             return unauthenticated(
                 PROVIDER_ID,
@@ -82,7 +121,25 @@ class ClaudeProvider:
                 ICON,
                 "Re-login for live usage. Run `claude` and sign in again.",
             )
+        path = credentials.source.path if credentials.source is not None else None
+        try:
+            with self._pacing.turn(lambda: file_login_stamp(path), self._utc_now()) as turn:
+                if turn.paced is not None:
+                    return turn.paced
+                usage = self._fetch(credentials)
+                # _fetch swaps in new credentials only after a refresh it
+                # saved, or tokens rotated elsewhere that it then read with.
+                return turn.settle(usage, rotated=self._creds is not credentials)
+        except CredentialLockTimeout:
+            return errored(
+                PROVIDER_ID,
+                DISPLAY,
+                ICON,
+                f"{DISPLAY} is being read by another process. Try again shortly.",
+                FailureKind.TRANSIENT,
+            )
 
+    def _fetch(self, credentials: ClaudeCredentials) -> ProviderUsage:
         now = self._utc_now()
 
         if credentials.is_expired(now_ms=int(now.timestamp() * 1000)):
@@ -96,6 +153,8 @@ class ClaudeProvider:
         if failure is not None:
             return failure
         assert response is not None
+        if blocked := _organization_block(response):
+            return blocked
 
         if response.status in (401, 403):
             if not credentials.refresh_token:
@@ -114,6 +173,8 @@ class ClaudeProvider:
             if failure is not None:
                 return failure
             assert response is not None
+            if blocked := _organization_block(response):
+                return blocked
             if response.status in (401, 403):
                 return unauthenticated(
                     PROVIDER_ID,
