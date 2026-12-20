@@ -1,4 +1,5 @@
 import os
+import stat
 
 from hearthwire.core.storage import atomic_write_private
 
@@ -115,3 +116,30 @@ def test_symlink_to_file_owned_by_someone_else_is_refused(tmp_path, monkeypatch)
 
     assert not atomic_write_private(link, "new", expected_text="old")
     assert target.read_text() == "old"
+
+
+def test_no_follow_write_replaces_a_link_and_leaves_its_target(tmp_path):
+    # Task 030 audit-1 L1: Hearthwire's own state files never write through
+    # a link planted at their path.
+    from hearthwire.core.storage import atomic_write_private as write
+
+    target = tmp_path / "stand-in.json"
+    target.write_text("untouched", encoding="utf-8")
+    path = tmp_path / "state.json"
+    path.symlink_to(target)
+
+    assert write(path, "state", follow_symlinks=False)
+
+    assert target.read_text(encoding="utf-8") == "untouched"
+    assert not path.is_symlink()
+    assert path.read_text(encoding="utf-8") == "state"
+    assert stat.S_IMODE(os.lstat(path).st_mode) == 0o600
+
+
+def test_no_follow_write_refuses_a_compare(tmp_path):
+    import pytest
+
+    from hearthwire.core.storage import atomic_write_private as write
+
+    with pytest.raises(ValueError):
+        write(tmp_path / "state.json", "state", expected_text="old", follow_symlinks=False)

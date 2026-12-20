@@ -112,7 +112,7 @@ Meanwhile each run returns the same `rate_limited` reply with that
 `retry_at`, and sends nothing. A good read resets the backoff; any other
 failure starts no wait. A window of the last reading that has reset since
 ends the 15-minute wait (one extra read per reset). A new sign-in (the
-credentials file rewritten, by inode and modification time) ends any wait,
+credentials file rewritten, by inode, modification time and size) ends any wait,
 also one that finishes while a read is under way; only the run's own token
 refresh is not taken for a new sign-in. Runs take turns under a
 cross-process lock (`claude.read.lock`, up to 30 seconds; a run that can't

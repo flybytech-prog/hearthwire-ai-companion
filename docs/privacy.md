@@ -84,7 +84,9 @@ regular file, and is owned by the current user.
 
 To keep two helper runs from refreshing the same token, the helper creates
 empty lock files named `<provider>.lock` in `$XDG_RUNTIME_DIR/hearthwire/`
-(falling back to `<temp dir>/hearthwire-<uid>/`). The directory is mode
+(falling back to `<temp dir>/hearthwire-<uid>/` when `XDG_RUNTIME_DIR` is
+unset, relative, or not a folder owned by you and closed to everyone else).
+The directory is mode
 `0700` and each file is mode `0600`. The files hold no data; only their
 advisory lock is used. Claude Code's paced reads (task 030) take turns under
 `claude.read.lock` in the same directory.
@@ -94,10 +96,13 @@ Claude Code's read pace is kept in `claude-pacing.json` in that directory
 Claude at most once per 15 minutes. It holds the last Claude reading field
 by field (plan, windows with their percent and reset time, the extra-usage
 amount), when the next read may happen, how many `429`s came in a row, and
-the credentials file's inode and modification time (to notice a new
+the credentials file's inode, modification time and size (to notice a new
 sign-in). It never holds a token, a raw response, a file path or an account
-name. It lives in the per-session runtime directory, so it is gone after a
-log-out or a restart; deleting it only allows the next read at once.
+name. It is usually in the runtime folder, which is cleared at log-out; in
+the temp-folder fallback it stays until that folder is cleaned. Deleting it
+only allows the next read at once. It is written as a new file that replaces
+whatever is at its name, never through a link, and a non-file there (a link,
+a pipe, a folder) is ignored when reading.
 
 To find CLIs and profile directories, the helper may start the user's login
 shell once per run. That shell prints only the allow-listed variables
