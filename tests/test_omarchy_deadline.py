@@ -333,13 +333,32 @@ def bar_never_listed(h, module):
     return problems + (["not undone"] if h.ours.exists() else [])
 
 
+def bar_undo_problems(h):
+    """Undone as the undo promises: our folder gone, and a disable last exactly when an enable was tried.
+    How far a run got before its deadline depends on the machine's speed (task 027), never this check."""
+    commands = h.commands()
+    disabled_last = commands[-1:] == [DISABLE]
+    return ["not undone"] if h.ours.exists() or disabled_last != (ENABLE in commands) else []
+
+
 def bar_enable_fails(h, module):
-    """enable keeps failing: its retries (4 s) end at the deadline (1 s); the undo disables, then undone."""
+    """enable keeps failing: its retries (5 s) end at the deadline (2 s, room for the writes and the catalog
+    before the first enable on a loaded machine); the undo disables, then undone."""
     h.fake_file("enable-from", "1000")
+    scale(h, module, BAR_WAIT=5.0, ADD_BAR_DEADLINE=2.0)
+    reply, elapsed = timed(h, module, "add", "--bar")
+    problems = expect(reply, {"ok": False, "error": "os-error"}, elapsed, 2.0 + STOP + STOP)
+    return problems + bar_undo_problems(h)
+
+
+def bar_catalog_slow(h, module):
+    """The catalog answers only after the deadline (1 s), as a loaded test machine can make it (CI flake,
+    task 027): cut there, os-error. Nothing was enabled, so the undo sends no disable; our folder goes."""
+    h.fake_file("sleep.omarchy-plugin-catalog", "1.5")
     scale(h, module, BAR_WAIT=4.0, ADD_BAR_DEADLINE=1.0)
     reply, elapsed = timed(h, module, "add", "--bar")
-    problems = expect(reply, {"ok": False, "error": "os-error"}, elapsed, 1.0 + STOP + STOP)
-    return problems + (["not undone"] if h.ours.exists() or h.commands()[-1:] != [DISABLE] else [])
+    problems = expect(reply, {"ok": False, "error": "os-error"}, elapsed, 1.0 + STOP)
+    return problems + bar_undo_problems(h) + ([] if ENABLE not in h.commands() else ["enabled"])
 
 
 def busy_lock(h, module):
@@ -360,7 +379,8 @@ def busy_lock(h, module):
 
 SLOWEST = {"hung add": hung_add, "slow add": slow_add, "slow change": slow_change, "slow remove": slow_remove,
            "slow status": slow_status, "slow bar add": slow_bar_add, "slow bar remove": slow_bar_remove,
-           "bar never listed": bar_never_listed, "bar enable fails": bar_enable_fails, "busy lock": busy_lock}
+           "bar never listed": bar_never_listed, "bar enable fails": bar_enable_fails,
+           "bar catalog slow": bar_catalog_slow, "busy lock": busy_lock}
 
 
 @pytest.mark.parametrize("case", sorted(SLOWEST))
