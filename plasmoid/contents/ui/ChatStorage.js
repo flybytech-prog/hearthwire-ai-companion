@@ -25,7 +25,7 @@ var WALLET_TOOLS = ["kwallet-query", "qdbus6", "openssl", "secret-tool"]
 var KEYRING_STORAGE = ["plain", "encrypted", "unknown"]
 // The packages that provide each missing tool, per distro family as
 // --install-info reports it, exactly as the packaging files name them
-// (the optdepends of the two packages in packaging/arch/PKGBUILD and of
+// (the optdepends of packaging/arch/PKGBUILD and of
 // packaging/arch-hyprland/PKGBUILD, packaging/fedora/hearthwire.spec and
 // packaging/debian/control Suggests). "other" (or not known yet) names only
 // the tools, for any package manager.
