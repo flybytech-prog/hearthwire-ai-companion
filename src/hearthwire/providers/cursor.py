@@ -36,7 +36,7 @@ REFRESH_SERVICE = "cursor-refresh-token"
 SEALED_VALUE_PREFIX = "cursor-safe-storage:"
 SEALED_MESSAGE = (
     "Cursor's editor sign-in is encrypted and can't be read. "
-    "Run `agent login` to sign in to the Cursor CLI."
+    "Signing in to the Cursor CLI (`agent login`) may help."
 )
 
 

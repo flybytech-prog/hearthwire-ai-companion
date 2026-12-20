@@ -282,3 +282,50 @@ def test_a_very_long_429_streak_keeps_the_hour_long_backoff(tmp_path):
 
     assert server.calls == 70
     assert waits[4:] == [timedelta(minutes=60)] * 66
+
+
+# --- round 2 (review-1) ----------------------------------------------------------
+
+def test_a_sign_in_finishing_during_a_read_is_not_taken_for_the_reading(tmp_path):
+    # Review-1 L1 (reviewer's reproduction): `claude /login` to another
+    # account completes while this run's GET is in flight. The reading
+    # belongs to the old sign-in, so the new one must be read at once.
+    path = _credentials_file(tmp_path)
+
+    class Switching(Server):
+        def __call__(self, url, headers=None, timeout=15.0):
+            if self.calls == 0:
+                _credentials_file(tmp_path, access="sanitized-other-account")
+                os.utime(path, ns=(1_900_000_000_000_000_000,) * 2)
+            return super().__call__(url, headers, timeout)
+
+    server = Switching(_usage_reply(), _usage_reply())
+    _run(path, server, T0)
+    _run(path, server, T0 + timedelta(minutes=1))
+
+    assert server.calls == 2
+
+
+def _usage_with_session_reset(resets_at):
+    body = json.loads(fixture("claude_usage.json").read_text(encoding="utf-8"))
+    body["five_hour"]["resets_at"] = resets_at
+    return _usage_reply(body=body)
+
+
+def test_a_window_that_has_reset_ends_the_wait(tmp_path):
+    # Review-1 L2: a reading whose Session window has reset since is out of
+    # date, so the 15-minute pace gives way to a real read.
+    path = _credentials_file(tmp_path)
+    server = Server(
+        _usage_with_session_reset("2027-01-15T00:02:00Z"),
+        _usage_with_session_reset("2027-01-15T05:02:00Z"),
+    )
+
+    _run(path, server, T0)
+    still = _run(path, server, T0 + timedelta(minutes=1, seconds=59))
+    after = _run(path, server, T0 + timedelta(minutes=2))
+
+    assert server.calls == 2
+    assert still.last_updated == T0
+    assert after.last_updated == T0 + timedelta(minutes=2)
+    assert after.windows[0].resets_at == datetime(2027, 1, 15, 5, 2, tzinfo=timezone.utc)

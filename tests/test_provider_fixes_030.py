@@ -266,9 +266,11 @@ def test_claude_other_403_still_tries_one_refresh(tmp_path):
 # ciphertext only Cursor can open. These are sanitized stand-ins.
 SEALED_ACCESS = "cursor-safe-storage:v1:c2FuaXRpemVkLWFjY2Vzcw=="
 SEALED_REFRESH = "cursor-safe-storage:v1:c2FuaXRpemVkLXJlZnJlc2g="
+# Review-1 M1: the CLI's file login isn't read before 2.0, so the text must
+# not promise that `agent login` fixes it.
 SEALED_MESSAGE = (
     "Cursor's editor sign-in is encrypted and can't be read. "
-    "Run `agent login` to sign in to the Cursor CLI."
+    "Signing in to the Cursor CLI (`agent login`) may help."
 )
 
 

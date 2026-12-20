@@ -126,7 +126,10 @@ class ClaudeProvider:
             with self._pacing.turn(lambda: file_login_stamp(path), self._utc_now()) as turn:
                 if turn.paced is not None:
                     return turn.paced
-                return turn.settle(self._fetch(credentials))
+                usage = self._fetch(credentials)
+                # _fetch swaps in new credentials only after a refresh it
+                # saved, or tokens rotated elsewhere that it then read with.
+                return turn.settle(usage, rotated=self._creds is not credentials)
         except CredentialLockTimeout:
             return errored(
                 PROVIDER_ID,
