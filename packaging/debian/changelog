@@ -1,3 +1,12 @@
+hearthwire (1.3.1-1) resolute; urgency=medium
+
+  * Helper fixes: Claude reads are paced and a rate limit is no longer an
+    error, Cursor's encrypted editor sign-in is reported clearly, Copilot
+    rate limits are reported as such, Devin 100% usage is shown correctly.
+  * Omarchy Agents panel fixes (no change for Ubuntu).
+
+ -- flybytech-prog <104578369+flybytech-prog@users.noreply.github.com>  Sun, 20 Dec 2026 12:00:00 +0000
+
 hearthwire (1.3.0-1) resolute; urgency=medium
 
   * Helper fixes: provider fixes (Devin rate limit, Grok, Cursor, Antigravity,

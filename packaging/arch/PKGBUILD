@@ -3,7 +3,7 @@
 # Arch Linux, CachyOS, Manjaro. The source is `git archive` of the release
 # tag, made by packaging/source-archive.sh next to this file:
 #
-#   packaging/source-archive.sh v1.3.0 packaging/arch
+#   packaging/source-archive.sh v1.3.1 packaging/arch
 #   cd packaging/arch && makepkg -si
 #
 # One package: the Plasma widget with its helper (python3 -P -m hearthwire)
@@ -17,7 +17,7 @@
 # never touches anything in a home folder (sign-ins, history, backups stay).
 
 pkgname=hearthwire
-pkgver=1.3.0
+pkgver=1.3.1
 pkgrel=1
 pkgdesc="AI companion for KDE Plasma 6: AI subscription usage meters and chats with AI sites"
 arch=('any')
