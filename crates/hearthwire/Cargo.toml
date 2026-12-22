@@ -1,0 +1,29 @@
+[package]
+name = "hearthwire"
+description = "Hearthwire 2.0: the helper CLI (/usr/bin/hearthwire)"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "hearthwire"
+path = "src/main.rs"
+
+[dependencies]
+hw-contract.workspace = true
+hw-core.workspace = true
+hw-net.workspace = true
+hw-providers.workspace = true
+hw-vault.workspace = true
+hw-desktop.workspace = true
+hw-update.workspace = true
+
+[features]
+# Fixture transport (plan §2.2): tests only. Never in `default`, never in a release build;
+# checks.sh and CI grep the release binary for hw_core::test_transport::MARKER.
+test-transport = ["hw-core/test-transport", "hw-net/test-transport"]
