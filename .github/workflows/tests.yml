@@ -101,3 +101,158 @@ jobs:
             -e HOME=/tmp -e LANG=C.UTF-8 \
             -v "$GITHUB_WORKSPACE:/repo:ro" \
             hw-app-tests /usr/bin/setpriv --inh-caps=-all --ambient-caps=-all -- /usr/bin/bash /repo/.github/ci/app-tests.sh
+
+  # Task 034: the Rust workspace (Hearthwire 2.0), checked like the lab gate's
+  # `rust` step (.github/ci/rust-tests.sh). As app-tests: the image gets its
+  # packages in a build step (the one step with the network, pacman checks
+  # every signature); the checks then run with no network, the repo
+  # read-only, cargo from vendor/ only (--frozen).
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      IMAGE: docker.io/library/archlinux@sha256:fa2d4ce3310ddd90a4208e5168be8ad367da5129af1245f38fd2d803bcbe3239 # archlinux:base-devel
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Allow unprivileged user namespaces on this runner
+        # As app-tests: Ubuntu 24.04 restricts them through AppArmor, and
+        # rootless podman needs them. Only this setting, on the throwaway VM.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Build the Rust image (packages only, the one step with the network)
+        # rust brings cargo, rustfmt and clippy; sqlite and openssl are the
+        # system libraries the helper links (Q3 = B). No libfido2.
+        run: |
+          install -d -m 0700 "$RUNNER_TEMP/rust-image"
+          printf '%s\n' "FROM $IMAGE" \
+            "RUN pacman -Syu --noconfirm --needed rust gcc pkgconf sqlite openssl && pacman -Scc --noconfirm" \
+            >"$RUNNER_TEMP/rust-image/Containerfile"
+          podman build --pull=always --tag hw-rust "$RUNNER_TEMP/rust-image"
+
+      - name: fmt, clippy, tests, release build and release checks (no network)
+        run: |
+          podman run --rm --network=none --userns=keep-id --user "$(id -u):$(id -g)" \
+            --read-only --read-only-tmpfs=false --init \
+            --cap-drop=ALL --security-opt no-new-privileges \
+            --pids-limit 8192 --ulimit core=0 --tz=UTC --no-hosts \
+            --tmpfs /tmp:rw,exec,nosuid,size=8g,notmpcopyup \
+            -e HOME=/tmp -e LANG=C.UTF-8 \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            hw-rust /usr/bin/bash /repo/.github/ci/rust-tests.sh full
+
+  # Task 034: the oldest distro rustc we build with (plan §3): Ubuntu 26.04's
+  # rustc (1.93; rust-version is 1.89). Same container rules as `rust`.
+  msrv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      IMAGE: docker.io/library/ubuntu@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c # ubuntu:26.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Allow unprivileged user namespaces on this runner
+        # As app-tests: Ubuntu 24.04 restricts them through AppArmor, and
+        # rootless podman needs them. Only this setting, on the throwaway VM.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Build the Ubuntu image (packages only, the one step with the network)
+        run: |
+          install -d -m 0700 "$RUNNER_TEMP/msrv-image"
+          printf '%s\n' "FROM $IMAGE" \
+            "RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends rustc cargo gcc libc6-dev pkg-config libsqlite3-dev libssl-dev && rm -rf /var/lib/apt/lists/*" \
+            >"$RUNNER_TEMP/msrv-image/Containerfile"
+          podman build --pull=always --tag hw-msrv "$RUNNER_TEMP/msrv-image"
+
+      - name: Tests and release build with the distro rustc (no network)
+        run: |
+          podman run --rm --network=none --userns=keep-id --user "$(id -u):$(id -g)" \
+            --read-only --read-only-tmpfs=false --init \
+            --cap-drop=ALL --security-opt no-new-privileges \
+            --pids-limit 8192 --ulimit core=0 --tz=UTC --no-hosts \
+            --tmpfs /tmp:rw,exec,nosuid,size=8g,notmpcopyup \
+            -e HOME=/tmp -e LANG=C.UTF-8 \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            hw-msrv /usr/bin/bash /repo/.github/ci/rust-tests.sh msrv
+
+  # Task 034 (plan §3, 033 decisions 4 and 5): the supply-chain checks that
+  # need the network: cargo deny with a live RustSec fetch, cargo audit,
+  # cargo vet (--locked: imports.lock as committed, no fetch), and every kept
+  # vendored file compared with a fresh `cargo vendor` from crates.io.
+  # 034 audit H2: the tools run as their own binaries (a cargo alias can shadow
+  # `cargo deny` etc.), each step with a new CARGO_HOME, after the cargo config
+  # guard, and a step fails on cargo's alias or second-config warning (the
+  # workflow-wide `shell: bash` runs every step with -eo pipefail).
+  supply-chain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    container: archlinux@sha256:fa2d4ce3310ddd90a4208e5168be8ad367da5129af1245f38fd2d803bcbe3239 # archlinux:base-devel
+    env:
+      # cargo-vet is not packaged in Arch: built from crates.io with its own lock file.
+      # 0.10.5: the current 0.10.x on crates.io (034 audit L3, read 2026-12-21).
+      CARGO_VET_VERSION: 0.10.5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the tools (pacman checks every signature)
+        run: |
+          pacman -Syu --noconfirm --needed rust gcc pkgconf sqlite openssl python cargo-deny cargo-audit
+          pacman -Scc --noconfirm
+
+      - name: Cargo config guard (only .cargo/config.toml, no other .cargo folder)
+        run: bash .github/ci/rust-tests.sh guard "$GITHUB_WORKSPACE"
+
+      - name: cargo deny (licences, bans, sources, live advisories)
+        run: |
+          CARGO_HOME=$(mktemp -d)
+          export CARGO_HOME
+          status=0
+          /usr/bin/cargo-deny deny --locked check >"$RUNNER_TEMP/deny.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/deny.log"
+          if grep -q -E "user-defined alias|both .* exist\. Using" "$RUNNER_TEMP/deny.log"; then exit 1; fi
+          exit "$status"
+
+      - name: cargo audit (live RustSec database)
+        run: |
+          CARGO_HOME=$(mktemp -d)
+          export CARGO_HOME
+          status=0
+          /usr/bin/cargo-audit audit --deny warnings >"$RUNNER_TEMP/audit.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/audit.log"
+          if grep -q -E "user-defined alias|both .* exist\. Using" "$RUNNER_TEMP/audit.log"; then exit 1; fi
+          exit "$status"
+
+      - name: cargo vet (CI only, 033 decision 5)
+        # Built outside the repo: the repo's .cargo/config.toml maps crates.io to vendor/.
+        run: |
+          CARGO_HOME=$(mktemp -d)
+          export CARGO_HOME
+          (cd "$RUNNER_TEMP" && CARGO_NET_OFFLINE=false cargo install --locked --root "$RUNNER_TEMP/vet" "cargo-vet@$CARGO_VET_VERSION")
+          status=0
+          "$RUNNER_TEMP/vet/bin/cargo-vet" vet --locked >"$RUNNER_TEMP/vet.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/vet.log"
+          if grep -q -E "user-defined alias|both .* exist\. Using" "$RUNNER_TEMP/vet.log"; then exit 1; fi
+          exit "$status"
+
+      - name: vendor/ matches crates.io file by file
+        # cargo vendor ignores the repo's [source] replacement, so this fetches from crates.io.
+        run: |
+          CARGO_HOME=$(mktemp -d)
+          export CARGO_HOME
+          CARGO_NET_OFFLINE=false cargo vendor --locked "$RUNNER_TEMP/fresh-vendor" >/dev/null
+          python3 -I tools/verify-vendor.py --vendor vendor --fresh "$RUNNER_TEMP/fresh-vendor" --lock Cargo.lock

@@ -30,3 +30,19 @@ updates:
     commit-message:
       prefix: test
     open-pull-requests-limit: 5
+
+  # Rust crates (task 034): advice only. Cargo.lock and vendor/ are protected
+  # (plan §3, §4.3): a cargo pull request is read and closed, never merged; the
+  # main session re-vendors (tools/filter-vendor.py) with the user's go.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7 # wait a week before proposing a brand-new release
+    groups:
+      crates:
+        patterns: ["*"]
+    commit-message:
+      prefix: deps
+    open-pull-requests-limit: 5

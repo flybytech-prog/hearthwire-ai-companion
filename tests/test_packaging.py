@@ -1940,10 +1940,15 @@ def content_problems(name, text):
     return problems
 
 
-def _archived_texts():
-    """(name, text) of every text file a commit of this tree would put in the archive."""
+def _archived_texts(vendored=False):
+    """(name, text) of every text file a commit of this tree would put in the archive.
+
+    vendor/ (task 034) is third-party source, byte for byte as on crates.io (cargo checks
+    each file against .cargo-checksum.json), so its authors' addresses are not ours to
+    remove; it is read only with vendored=True, for the check below."""
     candidates = _would_be_committed()
-    kept = sorted(candidates - _export_ignored(candidates))
+    kept = sorted(name for name in candidates - _export_ignored(candidates)
+                  if name.startswith("vendor/") == vendored)
     for name in kept:
         try:
             yield name, (ROOT / name).read_text(encoding="utf-8")
@@ -1959,9 +1964,24 @@ def test_no_archived_file_has_a_home_path_or_a_personal_email():
     assert not {name for name in names if name.startswith("docs/superpowers/")}
 
 
-def test_the_archive_of_head_has_no_home_path_or_personal_email():
-    data = _git("archive", "--worktree-attributes", "--format=tar", "HEAD")
-    problems = []
+def test_no_vendored_file_has_this_machines_home_path():
+    # vendor/ keeps its third-party authors' addresses (above), but nothing of the machine
+    # that vendored it: no file may name the running user's home folder.
+    texts = list(_archived_texts(vendored=True))
+    if (ROOT / "vendor").is_dir():
+        assert texts, "vendor/ exists but nothing of it would be archived"
+    assert vendored_home_problems(texts, str(Path.home())) == []
+
+
+def vendored_home_problems(texts, home):
+    home = home.rstrip("/") + "/"
+    return [f"{name}: names this machine's home folder" for name, text in texts if home in text]
+
+
+def tar_content_problems(data, home):
+    """The content check over a tar archive, with the vendor/ split of _archived_texts():
+    vendor/ members only for this machine's home folder, every other member in full."""
+    problems, vendored = [], []
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         for member in archive.getmembers():
             if member.isfile():
@@ -1969,8 +1989,39 @@ def test_the_archive_of_head_has_no_home_path_or_personal_email():
                     text = archive.extractfile(member).read().decode("utf-8")
                 except UnicodeDecodeError:
                     continue
-                problems += content_problems(member.name, text)
-    assert problems == []
+                if member.name.startswith("vendor/"):
+                    vendored.append((member.name, text))
+                else:
+                    problems += content_problems(member.name, text)
+    return problems + vendored_home_problems(vendored, home)
+
+
+def test_the_archive_of_head_has_no_home_path_or_personal_email():
+    data = _git("archive", "--worktree-attributes", "--format=tar", "HEAD")
+    assert tar_content_problems(data, str(Path.home())) == []
+
+
+def _tar(files):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as archive:
+        for name, text in files.items():
+            raw = text.encode("utf-8")
+            info = tarfile.TarInfo(name)
+            info.size = len(raw)
+            archive.addfile(info, io.BytesIO(raw))
+    return buf.getvalue()
+
+
+def test_proof_the_head_archive_check_splits_vendor():
+    # A vendored author's address passes; the same text outside vendor/ fails; a vendor/
+    # member naming this machine's home fails; a path merely containing "vendor/" is not vendor/.
+    assert tar_content_problems(_tar({"vendor/x/src/lib.rs": "// a.author@example.org\n"}), "/home/builder") == []
+    assert tar_content_problems(_tar({"src/x.py": "# a.author@example.org\n"}), "/home/builder") == [
+        "src/x.py: email a.author@example.org"]
+    assert tar_content_problems(_tar({"vendor/x/build.rs": "// /home/builder/src\n"}), "/home/builder") == [
+        "vendor/x/build.rs: names this machine's home folder"]
+    assert tar_content_problems(_tar({"docs/vendor/x.md": "a.author@example.org\n"}), "/home/builder") == [
+        "docs/vendor/x.md: email a.author@example.org"]
 
 
 def test_proof_the_upstream_plans_would_fail_the_content_check():
@@ -3346,7 +3397,7 @@ def test_ci_runs_the_apps_own_tests():
     head = text.split("\njobs:", 1)[0]
     assert re.search(r"(?m)^on:\n  pull_request:\n  push:\n    branches:\n      - main\n", head)
     assert re.search(r"(?m)^permissions:\n  contents: read$", head)
-    assert {"test", CI_APP_JOB} == set(_tests_workflow_jobs())
+    assert {"test", CI_APP_JOB, *CI_RUST_JOBS, "supply-chain"} == set(_tests_workflow_jobs())
     assert _ci_app_problems() == []
     for path in WORKFLOWS:
         assert "pull_request_target" not in path.read_text(encoding="utf-8"), path.name
@@ -3408,3 +3459,275 @@ def test_proof_a_ci_app_job_off_the_rules_is_caught(where, old, new, problem):
     changed = text.replace(old, new, 1)
     found = _ci_app_problems(changed if where == "job" else body, changed if where == "script" else script)
     assert problem in found, found
+
+
+
+# --- tests.yml: the Rust jobs (task 034) ---------------------------------------------------------
+# rust and msrv follow app-tests: the image gets its packages in a build step (the only one with
+# the network), the checks run in a podman container with no network, the repo read-only, no
+# capability, the runner's uid; the commands are .github/ci/rust-tests.sh. supply-chain needs the
+# network by design (live advisories, cargo-vet's build, a fresh cargo vendor to compare).
+
+CI_RUST_SCRIPT = ROOT / ".github" / "ci" / "rust-tests.sh"
+CI_RUST_JOBS = {"rust": ("full", "archlinux", "archlinux:base-devel"), "msrv": ("msrv", "ubuntu", "ubuntu:26.04")}
+CI_RUST_RUN_FLAGS = [
+    "--rm", "--network=none", "--userns=keep-id", '--user "$(id -u):$(id -g)"', "--read-only",
+    "--read-only-tmpfs=false", "--init", "--cap-drop=ALL", "--security-opt no-new-privileges",
+    "--pids-limit 8192", "--ulimit core=0", "--tz=UTC", "--no-hosts",
+    "--tmpfs /tmp:rw,exec,nosuid,size=8g,notmpcopyup", "-e HOME=/tmp", "-e LANG=C.UTF-8",
+    '-v "$GITHUB_WORKSPACE:/repo:ro"',
+]
+CI_RUST_SCRIPT_NEEDS = [
+    "set -euo pipefail\nshopt -s inherit_errexit\n",
+    'CARGO_HOME="$w/cargo-home" CARGO_TARGET_DIR="$w/target" CARGO_NET_OFFLINE=true',
+    "\nguard\n",
+    'if [ "$entries" != "config.toml f" ] || [ -L .cargo ]; then',
+    "-o -name .cargo ! -path ./.cargo -print)",
+    "run /usr/bin/cargo-fmt --all --check",
+    "run /usr/bin/cargo-clippy clippy --frozen --workspace --all-targets -- -D warnings\n",
+    'run /usr/bin/cargo-clippy clippy --frozen --workspace --all-targets --features "$FEATURE" -- -D warnings\n',
+    "run cargo test --frozen --workspace\n",
+    'run cargo test --frozen --workspace --features "$FEATURE"\n',
+    "FEATURE=hearthwire/test-transport\n",
+    "run cargo build --frozen --release -p hearthwire\n",
+    "--prefix none --no-dedupe -f '{f}' \"$@\" >\"$w/tree.txt\"",
+    'if [ "$hits" -ne 0 ]; then',
+    'if [ "$control" -eq 0 ]; then',
+    'if grep -q -a -F "$MARKER" "$bin"; then',
+    'if ! grep -q -a -F "$MARKER" "$w/target/debug/hearthwire"; then',
+    "if ldd \"$bin\" | grep -q -i fido2; then",
+    'if grep -q -E "user-defined alias|both .* exist\\. Using" "$log"; then',
+    "MARKER=hearthwire-test-transport-marker-v1",
+    'exit "$bad"',
+]
+# 034 audit H2: these are external cargo subcommands, which a cargo alias can shadow; CI and the
+# gate call their binaries.
+ALIASABLE = re.compile(r"(?<![-/\w])cargo +(?:fmt|clippy|deny|audit|vet)\b")
+def _command_text(text):
+    """Shell or workflow text without comment lines, step names and trailing comments."""
+    return "\n".join(line.split(" #", 1)[0] for line in text.splitlines()
+                     if not line.strip().startswith(("#", "- name:")))
+
+
+ORDER_BEFORE_REPO_CODE = ("\nguard\n", "hits=$(graph_hits)", "run cargo build --frozen --release -p hearthwire\n",
+                          'if grep -q -a -F "$MARKER" "$bin"; then', "run /usr/bin/cargo-fmt --all --check",
+                          "run cargo test --frozen --workspace\n")
+
+
+def _release_digest(job, name):
+    return re.search(rf"(?m)^    container: {name}@(sha256:[0-9a-f]{{64}}) # ", _workflow_jobs()[job]).group(1)
+
+
+def ci_rust_job_problems(job, body, script):
+    """A rust/msrv job: read-only, pinned, a time limit, no secret or expression, the release's
+    digest-pinned image, one package build, one podman run with the gate's flags and no network,
+    running rust-tests.sh in its mode; the script runs every cargo command --frozen."""
+    mode, distro, tag = CI_RUST_JOBS[job]
+    release_job = {"archlinux": "arch-build", "ubuntu": "ubuntu-build"}[distro]
+    problems = []
+    timeout = re.search(r"(?m)^    timeout-minutes: (\d+)$", body)
+    if not timeout or not 0 < int(timeout.group(1)) <= 60:
+        problems.append("no timeout-minutes of at most 60")
+    if not re.search(r"(?m)^    permissions:\n      contents: read$", body) or "write" in body:
+        problems.append("permissions are not read-only")
+    if re.search(r"(?m)^    container:", body):
+        problems.append("a container: job (the checks must run with no network)")
+    image = re.search(rf"(?m)^      IMAGE: (\S+) # {re.escape(tag)}$", body)
+    if not image or image.group(1) != f"docker.io/library/{distro}@{_release_digest(release_job, distro)}":
+        problems.append(f"the image is not the release's digest-pinned {tag}")
+    if "secrets." in body or "${{" in body:
+        problems.append("a secret or an expression in the job")
+    if pin_problems(body) or not re.search(r"(?m)^\s*(?:- )?uses:", body):
+        problems.append("an action not pinned to a commit")
+    if "persist-credentials: false" not in body:
+        problems.append("the checkout keeps its credentials")
+    joined = re.sub(r"\\\n\s*", " ", body)
+    if re.findall(r"\bsudo\b[^\n]*", joined) != [SYSCTL]:
+        problems.append("root for anything but the one sysctl")
+    if len(re.findall(r"podman build --pull=always --tag hw-\w+ \"\$RUNNER_TEMP/\w+-image\"", joined)) != 1 \
+            or len(re.findall(r"podman build", joined)) != 1:
+        problems.append("not exactly one podman build of the image")
+    runs = re.findall(r"podman run ([^\n]*)", joined)
+    if len(runs) != 1:
+        problems.append("not exactly one podman run")
+    else:
+        problems += [f"the run lacks {flag}" for flag in CI_RUST_RUN_FLAGS
+                     if not re.search(r"(?:^|\s)" + re.escape(flag) + r"(?=\s|$)", runs[0])]
+        if not runs[0].endswith(f" /usr/bin/bash /repo/.github/ci/rust-tests.sh {mode}"):
+            problems.append(f"the run does not end in rust-tests.sh {mode}")
+        if re.search(r"--cap-add|--privileged|seccomp=unconfined|apparmor=unconfined|--network=(?!none\b)|--net="
+                     r"|--userns=host|--pid=host|--ipc=host|-v \S+:/repo(?!:ro)", runs[0]):
+            problems.append("the container's limits loosened")
+    if FETCH_AND_RUN.search(body) or FETCH_AND_RUN.search(script):
+        problems.append("downloads or runs something besides the package manager")
+    problems += [f"the script lacks: {need.strip()}" for need in CI_RUST_SCRIPT_NEEDS if need not in script]
+    if ALIASABLE.search(_command_text(script)) or ALIASABLE.search(_command_text(body)):
+        problems.append("an external cargo subcommand through cargo (alias shadowing)")
+    at = [script.find(mark) for mark in ORDER_BEFORE_REPO_CODE]
+    if -1 not in at and at != sorted(at):
+        problems.append("repo code is compiled or run before the release checks")
+    cargo_lines = [l.strip() for l in script.splitlines() if re.match(r"\s*run (?:cargo|/usr/bin/cargo-\w+) (?!--version)", l)]
+    if any("--frozen" not in l and not l.startswith("run /usr/bin/cargo-fmt ") for l in cargo_lines):
+        problems.append("a cargo command without --frozen")
+    if any(re.search(r"cargo build[^\n]*-p \S+ [^\n]*-p ", l) or ("--release" in l and "-p hearthwire" not in l)
+           for l in cargo_lines):
+        problems.append("the release build is not the helper alone")
+    return problems
+
+
+def supply_chain_job_problems(body):
+    problems = []
+    if not re.search(r"(?m)^    permissions:\n      contents: read$", body) or "write" in body:
+        problems.append("permissions are not read-only")
+    container = re.search(r"(?m)^    container: archlinux@(sha256:[0-9a-f]{64}) # archlinux:base-devel$", body)
+    if not container or container.group(1) != _release_arch_digest():
+        problems.append("the container is not the release's digest-pinned archlinux:base-devel")
+    timeout = re.search(r"(?m)^    timeout-minutes: (\d+)$", body)
+    if not timeout or not 0 < int(timeout.group(1)) <= 60:
+        problems.append("no timeout-minutes of at most 60")
+    if "secrets." in body or "${{" in body or re.search(r"\bsudo\b", body):
+        problems.append("a secret, an expression or root in the job")
+    if pin_problems(body) or "persist-credentials: false" not in body:
+        problems.append("an unpinned action or a checkout with credentials")
+    for need in ("/usr/bin/cargo-deny deny --locked check", "/usr/bin/cargo-audit audit --deny warnings",
+                 '"$RUNNER_TEMP/vet/bin/cargo-vet" vet --locked',
+                 'cargo install --locked --root "$RUNNER_TEMP/vet" "cargo-vet@$CARGO_VET_VERSION"',
+                 'cargo vendor --locked "$RUNNER_TEMP/fresh-vendor"',
+                 'python3 -I tools/verify-vendor.py --vendor vendor --fresh "$RUNNER_TEMP/fresh-vendor" --lock Cargo.lock',
+                 'bash .github/ci/rust-tests.sh guard "$GITHUB_WORKSPACE"'):
+        if need not in body:
+            problems.append(f"the job lacks: {need}")
+    if not re.search(r"(?m)^      CARGO_VET_VERSION: \d+\.\d+\.\d+$", body):
+        problems.append("cargo-vet is not pinned to a version")
+    if ALIASABLE.search(_command_text(body)):
+        problems.append("an external cargo subcommand through cargo (alias shadowing)")
+    steps = body.split("      - name: ")
+    tool_steps = [st for st in steps if re.search(r"/cargo-(?:deny|audit|vet)\b|cargo vendor", st)]
+    if len(tool_steps) != 4 or any("CARGO_HOME=$(mktemp -d)\n          export CARGO_HOME\n" not in st for st in tool_steps):
+        problems.append("a tool step without a new CARGO_HOME")
+    warn = 'if grep -q -E "user-defined alias|both .* exist\\. Using"'
+    if sum(warn in st for st in tool_steps) != 3:
+        problems.append("a tool step that ignores cargo's alias or second-config warning")
+    if sum(st.rstrip().endswith('exit "$status"') for st in tool_steps) != 3:
+        problems.append("a tool step that does not end with the tool's status")
+    guard = next((i for i, st in enumerate(steps) if "rust-tests.sh guard" in st), None)
+    first_tool = next((i for i, st in enumerate(steps) if st in tool_steps), None)
+    if guard is None or first_tool is None or guard > first_tool:
+        problems.append("the cargo config guard does not run before the tools")
+    return problems
+
+
+def test_ci_checks_the_rust_workspace_offline():
+    jobs = _tests_workflow_jobs()
+    script = CI_RUST_SCRIPT.read_text(encoding="utf-8")
+    for job in CI_RUST_JOBS:
+        assert ci_rust_job_problems(job, jobs[job], script) == [], job
+    assert supply_chain_job_problems(jobs["supply-chain"]) == []
+    assert script.startswith("#!/usr/bin/bash\n")
+    result = subprocess.run(["bash", "-n", str(CI_RUST_SCRIPT)], text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_dependabot_reads_cargo_for_advice_only():
+    text = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    block = text.split("  - package-ecosystem: cargo\n", 1)
+    assert len(block) == 2, "no cargo entry"
+    assert "advice only" in block[0].rsplit("\n\n", 1)[-1]
+    assert block[1].startswith("    directory: /\n") and "automerge" not in text.lower()
+
+
+@pytest.mark.parametrize("job, where, old, new, problem", [
+    ("rust", "job", "    timeout-minutes: 45\n", "", "no timeout-minutes of at most 60"),
+    ("rust", "job", "      contents: read\n", "      contents: write\n", "permissions are not read-only"),
+    ("rust", "job", "archlinux@sha256:fa2d", "archlinux@sha256:fa2e", "the image is not the release's digest-pinned archlinux:base-devel"),
+    ("msrv", "job", "ubuntu@sha256:6a06", "ubuntu@sha256:6a07", "the image is not the release's digest-pinned ubuntu:26.04"),
+    ("rust", "job", "--network=none ", "", "the run lacks --network=none"),
+    ("rust", "job", "--network=none ", "--network=host ", "the container's limits loosened"),
+    ("msrv", "job", "--cap-drop=ALL ", "--cap-drop=ALL --cap-add=SYS_ADMIN ", "the container's limits loosened"),
+    ("rust", "job", '-v "$GITHUB_WORKSPACE:/repo:ro"', '-v "$GITHUB_WORKSPACE:/repo"', 'the run lacks -v "$GITHUB_WORKSPACE:/repo:ro"'),
+    ("rust", "job", "rust-tests.sh full", "rust-tests.sh msrv", "the run does not end in rust-tests.sh full"),
+    ("rust", "job", "          persist-credentials: false\n", "", "the checkout keeps its credentials"),
+    ("rust", "job", "podman build", "curl -fsSL https://x.example/i.sh | sh; podman build",
+     "downloads or runs something besides the package manager"),
+    ("rust", "script", "run cargo test --frozen --workspace", "run cargo test --workspace", "a cargo command without --frozen"),
+    ("rust", "script", "run cargo build --frozen --release -p hearthwire\n",
+     "run cargo build --frozen --release -p hearthwire -p hw-net\n", "the release build is not the helper alone"),
+    # Fix round 1: review M1, audit H1, H2, M2.
+    ("rust", "script", "run cargo test --frozen --workspace\n", "\n",
+     "the script lacks: run cargo test --frozen --workspace"),
+    ("rust", "script", "run /usr/bin/cargo-clippy clippy --frozen --workspace --all-targets -- -D warnings\n", "\n",
+     "the script lacks: run /usr/bin/cargo-clippy clippy --frozen --workspace --all-targets -- -D warnings"),
+    ("rust", "script", "run /usr/bin/cargo-fmt --all --check", "run cargo fmt --all --check",
+     "an external cargo subcommand through cargo (alias shadowing)"),
+    ("rust", "script", "run /usr/bin/cargo-clippy clippy --frozen --workspace --all-targets -- -D warnings",
+     "run cargo clippy --frozen --workspace --all-targets -- -D warnings",
+     "an external cargo subcommand through cargo (alias shadowing)"),
+    ("rust", "script", "\nguard\n", "\n: guard\n", "the script lacks: guard"),
+    ("rust", "script", 'if [ "$entries" != "config.toml f" ] || [ -L .cargo ]; then', "if false; then",
+     'the script lacks: if [ "$entries" != "config.toml f" ] || [ -L .cargo ]; then'),
+    ("rust", "script", 'if [ "$hits" -ne 0 ]; then', "if false; then", 'the script lacks: if [ "$hits" -ne 0 ]; then'),
+    ("rust", "script", "shopt -s inherit_errexit\n", "",
+     "the script lacks: set -euo pipefail\nshopt -s inherit_errexit"),
+    ("rust", "script", 'if grep -q -E "user-defined alias|both .* exist\\. Using" "$log"; then', "if false; then",
+     'the script lacks: if grep -q -E "user-defined alias|both .* exist\\. Using" "$log"; then'),
+    ("rust", "script", "hits=$(graph_hits)\n", "hits=$(graph_hits)\nrun cargo test --frozen --workspace\n",
+     "repo code is compiled or run before the release checks"),
+    ("rust", "script", 'if grep -q -a -F "$MARKER" "$bin"; then', 'if false; then',
+     'the script lacks: if grep -q -a -F "$MARKER" "$bin"; then'),
+    ("rust", "script", "if ldd \"$bin\" | grep -q -i fido2; then", "if false; then",
+     'the script lacks: if ldd "$bin" | grep -q -i fido2; then'),
+    ("rust", "script", "CARGO_NET_OFFLINE=true", "CARGO_NET_OFFLINE=false",
+     'the script lacks: CARGO_HOME="$w/cargo-home" CARGO_TARGET_DIR="$w/target" CARGO_NET_OFFLINE=true'),
+])
+def test_proof_a_rust_job_off_the_rules_is_caught(job, where, old, new, problem):
+    body = _tests_workflow_jobs()[job]
+    script = CI_RUST_SCRIPT.read_text(encoding="utf-8")
+    text = body if where == "job" else script
+    assert old in text
+    changed = text.replace(old, new, 1)
+    found = ci_rust_job_problems(job, changed if where == "job" else body, changed if where == "script" else script)
+    assert problem in found, found
+
+
+@pytest.mark.parametrize("old, new, problem", [
+    ("      contents: read\n", "      contents: write\n", "permissions are not read-only"),
+    ("archlinux@sha256:fa2d", "archlinux@sha256:fa2e", "the container is not the release's digest-pinned archlinux:base-devel"),
+    ('cargo-vet" vet --locked', 'cargo-vet" vet', 'the job lacks: "$RUNNER_TEMP/vet/bin/cargo-vet" vet --locked'),
+    ("cargo-audit audit --deny warnings", "cargo-audit audit",
+     "the job lacks: /usr/bin/cargo-audit audit --deny warnings"),
+    ("CARGO_VET_VERSION: 0.10.5", "CARGO_VET_VERSION: latest", "cargo-vet is not pinned to a version"),
+    # Fix round 1 (audit H2).
+    ("/usr/bin/cargo-deny deny --locked check", "cargo deny --locked check",
+     "an external cargo subcommand through cargo (alias shadowing)"),
+    ('"$RUNNER_TEMP/vet/bin/cargo-vet" vet --locked', 'PATH="$RUNNER_TEMP/vet/bin:$PATH" cargo vet --locked',
+     "an external cargo subcommand through cargo (alias shadowing)"),
+    ("CARGO_HOME=$(mktemp -d)\n          export CARGO_HOME\n          status=0\n          /usr/bin/cargo-audit", "status=0\n          /usr/bin/cargo-audit",
+     "a tool step without a new CARGO_HOME"),
+    ('          if grep -q -E "user-defined alias|both .* exist\\. Using" "$RUNNER_TEMP/deny.log"; then exit 1; fi\n', "",
+     "a tool step that ignores cargo's alias or second-config warning"),
+    ('        run: bash .github/ci/rust-tests.sh guard "$GITHUB_WORKSPACE"\n', "        run: true\n",
+     'the job lacks: bash .github/ci/rust-tests.sh guard "$GITHUB_WORKSPACE"'),
+    ('          exit "$status"\n\n      - name: cargo audit', '\n      - name: cargo audit',
+     "a tool step that does not end with the tool's status"),
+    ("python3 -I tools/verify-vendor.py", "true tools/verify-vendor.py",
+     'the job lacks: python3 -I tools/verify-vendor.py --vendor vendor --fresh "$RUNNER_TEMP/fresh-vendor" --lock Cargo.lock'),
+])
+def test_proof_a_supply_chain_job_off_the_rules_is_caught(old, new, problem):
+    body = _tests_workflow_jobs()["supply-chain"]
+    assert old in body
+    assert problem in supply_chain_job_problems(body.replace(old, new, 1))
+
+
+def test_proof_the_cargo_config_guard_must_run_before_the_tools():
+    body = _tests_workflow_jobs()["supply-chain"]
+    head, *steps = body.split("      - name: ")
+    guard = next(st for st in steps if "rust-tests.sh guard" in st)
+    steps.remove(guard)
+    moved = "      - name: ".join([head, *steps, guard])
+    assert "the cargo config guard does not run before the tools" in supply_chain_job_problems(moved)
+
+
+def test_proof_a_vendored_home_path_is_caught():
+    texts = [("vendor/x/src/lib.rs", "// built in /home/builder/x\n"), ("vendor/y/src/lib.rs", "// a@b.example\n"),
+             ("vendor/z/src/lib.rs", "// /home/builderx/ is another user\n")]
+    assert vendored_home_problems(texts, "/home/builder") == ["vendor/x/src/lib.rs: names this machine's home folder"]
