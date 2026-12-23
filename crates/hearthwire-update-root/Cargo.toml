@@ -1,0 +1,18 @@
+[package]
+name = "hearthwire-update-root"
+description = "Hearthwire 2.0: the pkexec root program (verify + install only; std and hw-update only)"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "hearthwire-update-root"
+path = "src/main.rs"
+
+[dependencies]
+hw-update.workspace = true

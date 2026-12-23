@@ -1,0 +1,99 @@
+# cargo-deny policy (task 032 plan §3; 033 report "deny.toml with B primary"; task 034).
+# Protected file (plan §4.3): changes need the user's go.
+#
+# Gate (offline): cargo deny --offline check --disable-fetch, advisories from the gate
+#   image's dated RustSec snapshot (checks.sh `rust` step refuses a snapshot older than
+#   its max age).
+# CI supply-chain job: cargo deny check with a live advisory fetch.
+# crates/hearthwire/tests/workspace_policy.rs repeats the crate bans offline in every test run.
+
+[graph]
+# Linux only (the vendor filter stubs every other platform's crates).
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+all-features = false
+no-default-features = false
+
+[advisories]
+# The default RustSec database (https://github.com/rustsec/advisory-db) in the default
+# place ($CARGO_HOME/advisory-dbs): the gate seeds that place from the image snapshot.
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Plan §3 allowlist. A crate's licence expression must be satisfiable from this list.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.93
+unused-allowed-license = "allow"
+exceptions = []
+
+[licenses.private]
+# The workspace crates (publish = false) carry the repo's MIT licence.
+ignore = true
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# Workspace path dependencies have no version; they are private (publish = false).
+allow-wildcard-paths = true
+highlight = "all"
+skip = []
+skip-tree = []
+deny = [
+    # Q3 = B (user 2026-12-21): TLS is native-tls on the system OpenSSL. There is no
+    # rustls fallback (user 2026-12-21): the 033 spike folder keeps the A path as a
+    # reference only; nothing of it is built or tested.
+    { crate = "ring", reason = "Q3 = B: no rustls/ring in the main workspace" },
+    { crate = "rustls", reason = "Q3 = B: native-tls only" },
+    { crate = "rustls-webpki", reason = "Q3 = B: native-tls only" },
+    { crate = "rustls-native-certs", reason = "Q3 = B: native-tls only" },
+    { crate = "aws-lc-rs", reason = "no bundled crypto (033 finding 1)" },
+    { crate = "aws-lc-sys", reason = "no bundled crypto (033 finding 1)" },
+    { crate = "webpki-roots", reason = "system CA store only, no bundled roots" },
+    { crate = "webpki-root-certs", reason = "system CA store only, no bundled roots" },
+    # OpenSSL is the distro's, never vendored or statically built.
+    { crate = "openssl-src", reason = "system OpenSSL only" },
+]
+
+# Features that would bundle a C library, swap the TLS stack, or widen what we load.
+[[bans.features]]
+crate = "libsqlite3-sys"
+deny = ["bundled", "bundled-sqlcipher", "bundled-sqlcipher-vendored-openssl", "bundled-wasm", "bundled-windows", "loadable_extension"]
+
+[[bans.features]]
+crate = "rusqlite"
+deny = ["bundled", "bundled-full", "bundled-sqlcipher", "bundled-sqlcipher-vendored-openssl", "bundled-windows", "load_extension", "loadable_extension"]
+
+# ureq: no other TLS stack or bundled roots; and (034 audit L4) no decompression (gzip,
+# brotli: decompression bombs), no cookie store (cookies), no charset decoding (charset),
+# no second JSON entry point beside our strict one (json), no test hooks (_test).
+[[bans.features]]
+crate = "ureq"
+deny = ["rustls", "rustls-no-provider", "rustls-webpki-roots", "native-tls", "native-tls-webpki-roots", "platform-verifier", "vendored", "socks-proxy", "win-system-proxy", "_aws-lc-rs", "gzip", "brotli", "cookies", "charset", "json", "_test"]
+
+[[bans.features]]
+crate = "native-tls"
+deny = ["vendored"]
+
+[[bans.features]]
+crate = "openssl"
+deny = ["vendored", "aws-lc", "aws-lc-fips", "unstable_boringssl"]
+
+[[bans.features]]
+crate = "openssl-sys"
+deny = ["vendored", "aws-lc", "aws-lc-fips", "unstable_boringssl"]
+
+[sources]
+# crates.io only (through vendor/); no git dependency, no other registry.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

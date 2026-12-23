@@ -1,0 +1,11 @@
+# Vendored and offline (task 032 plan §3). crates.io is replaced by vendor/;
+# no registry, git or network source is ever used. Protected (plan §4.3: all of .cargo/),
+# and the only file in .cargo/ (cargo would prefer a .cargo/config without extension).
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
+
+[net]
+offline = true
