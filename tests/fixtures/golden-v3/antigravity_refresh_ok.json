@@ -1,0 +1,64 @@
+{
+  "schema_version": 3,
+  "helper_version": "2.0.0",
+  "generated_at": "2027-01-15T00:00:00Z",
+  "providers": [
+    {
+      "id": "antigravity",
+      "account": {
+        "key": "0f4d0f330ed6",
+        "label": "Default",
+        "source": "default",
+        "primary": true
+      },
+      "status": "ok",
+      "failure_kind": null,
+      "message": null,
+      "retry_at": null,
+      "fetched_at": "2027-01-15T00:00:00Z",
+      "stale": false,
+      "plan": "Pro",
+      "windows": [
+        {
+          "id": "session",
+          "kind": "session",
+          "label": "Session",
+          "used_percent": 30,
+          "resets_at": "2027-01-15T05:00:00Z",
+          "scope": null
+        },
+        {
+          "id": "weekly",
+          "kind": "weekly",
+          "label": "Weekly",
+          "used_percent": 19,
+          "resets_at": null,
+          "scope": null
+        },
+        {
+          "id": "claude_pool",
+          "kind": "scoped",
+          "label": "Claude",
+          "used_percent": 40,
+          "resets_at": null,
+          "scope": "Claude"
+        },
+        {
+          "id": "claude_pool_weekly",
+          "kind": "scoped",
+          "label": "Claude Weekly",
+          "used_percent": 50,
+          "resets_at": null,
+          "scope": "Claude"
+        }
+      ],
+      "billing": null,
+      "available_metrics": [
+        "session",
+        "weekly",
+        "claude_pool",
+        "claude_pool_weekly"
+      ]
+    }
+  ]
+}

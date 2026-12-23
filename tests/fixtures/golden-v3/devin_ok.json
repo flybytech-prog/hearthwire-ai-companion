@@ -1,0 +1,46 @@
+{
+  "schema_version": 3,
+  "helper_version": "2.0.0",
+  "generated_at": "2027-01-15T00:00:00Z",
+  "providers": [
+    {
+      "id": "devin",
+      "account": {
+        "key": "79f31d50a22d",
+        "label": "Default",
+        "source": "default",
+        "primary": true
+      },
+      "status": "ok",
+      "failure_kind": null,
+      "message": null,
+      "retry_at": null,
+      "fetched_at": "2027-01-15T00:00:00Z",
+      "stale": false,
+      "plan": "Teams",
+      "windows": [
+        {
+          "id": "daily",
+          "kind": "daily",
+          "label": "Daily",
+          "used_percent": 10.0,
+          "resets_at": "2027-01-15T08:00:00Z",
+          "scope": null
+        },
+        {
+          "id": "weekly",
+          "kind": "weekly",
+          "label": "Weekly",
+          "used_percent": 44.5,
+          "resets_at": "2027-01-16T11:46:40Z",
+          "scope": null
+        }
+      ],
+      "billing": null,
+      "available_metrics": [
+        "daily",
+        "weekly"
+      ]
+    }
+  ]
+}

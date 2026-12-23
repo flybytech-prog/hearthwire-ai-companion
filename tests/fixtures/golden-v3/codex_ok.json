@@ -1,0 +1,71 @@
+{
+  "schema_version": 3,
+  "helper_version": "2.0.0",
+  "generated_at": "2027-01-15T00:00:00Z",
+  "providers": [
+    {
+      "id": "codex",
+      "account": {
+        "key": "5720ab825c7c",
+        "label": "Default",
+        "source": "default",
+        "primary": true
+      },
+      "status": "ok",
+      "failure_kind": null,
+      "message": null,
+      "retry_at": null,
+      "fetched_at": "2027-01-15T00:00:00Z",
+      "stale": false,
+      "plan": "Pro 20x",
+      "windows": [
+        {
+          "id": "session",
+          "kind": "session",
+          "label": "Session · 5h",
+          "used_percent": 67.0,
+          "resets_at": "2027-01-16T11:46:40Z",
+          "scope": null
+        },
+        {
+          "id": "weekly",
+          "kind": "weekly",
+          "label": "Weekly · 7d",
+          "used_percent": 31.0,
+          "resets_at": "2027-01-15T00:10:00Z",
+          "scope": null
+        },
+        {
+          "id": "spark",
+          "kind": "scoped",
+          "label": "Spark",
+          "used_percent": 100,
+          "resets_at": "2027-01-15T00:05:00Z",
+          "scope": "Spark"
+        },
+        {
+          "id": "spark_weekly",
+          "kind": "scoped",
+          "label": "Spark Weekly",
+          "used_percent": 22.0,
+          "resets_at": null,
+          "scope": "Spark"
+        }
+      ],
+      "billing": {
+        "kind": "credits",
+        "used": 820,
+        "limit": null,
+        "currency": "credits",
+        "decimal_places": 0
+      },
+      "available_metrics": [
+        "session",
+        "weekly",
+        "spark",
+        "spark_weekly",
+        "credits"
+      ]
+    }
+  ]
+}
