@@ -1,15 +1,5 @@
 
-# cargo-vet config file (task 034; CI only, 033 decision 5). Protected (plan §4.3).
-#
-# Imports: none yet. The Mozilla, Google and Bytecode Alliance audit sets need a network
-# fetch, which is its own user-approved step (see .claude/work/tasks/034-toolchain/build.md):
-#   cargo vet import mozilla https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml
-#   cargo vet import google https://raw.githubusercontent.com/google/supply-chain/main/audits.toml
-#   cargo vet import bytecode-alliance https://raw.githubusercontent.com/bytecodealliance/wasmtime/main/supply-chain/audits.toml
-#   cargo vet prune      # drops the exemptions the imports now cover; writes imports.lock
-# Until then every third-party crate in Cargo.lock is an exemption at its exact version.
-# `cargo vet --locked` still fails on any crate or version that is neither audited nor
-# exempted. The security-auditor signs off every exemption (plan §3).
+# cargo-vet config file
 
 [cargo-vet]
 version = "0.10"

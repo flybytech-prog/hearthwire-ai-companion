@@ -3863,3 +3863,72 @@ def test_proof_a_vendored_home_path_is_caught():
     texts = [("vendor/x/src/lib.rs", "// built in /home/builder/x\n"), ("vendor/y/src/lib.rs", "// a@b.example\n"),
              ("vendor/z/src/lib.rs", "// /home/builderx/ is another user\n")]
     assert vendored_home_problems(texts, "/home/builder") == ["vendor/x/src/lib.rs: names this machine's home folder"]
+
+
+# Task 034 fix round 8 (CI run 51224894996): `cargo-vet vet --locked` fails "A file in the store is not
+# correctly formatted" unless each store file is byte for byte what cargo-vet writes: a blank line,
+# its own header comment, then the TOML, every table after a blank line. cargo-vet drops any other
+# comment, so the store holds none; what the store is for and how to fill it is docs/supply-chain.md.
+SUPPLY_CHAIN = ROOT / "supply-chain"
+VET_HEADERS = {"config.toml": "# cargo-vet config file", "audits.toml": "# cargo-vet audits file",
+               "imports.lock": "# cargo-vet imports lock"}
+
+
+def vet_store_problems(name, text):
+    """Ways a cargo-vet store file differs from cargo-vet's own header layout."""
+    header = VET_HEADERS[name]
+    lines = text.split("\n")
+    problems = []
+    if lines[:2] != ["", header]:
+        problems.append(f"{name}: does not start with a blank line and {header!r}")
+    elif len(lines) > 3 and lines[2] != "":
+        problems.append(f"{name}: no blank line after the header")
+    if not text.endswith("\n"):
+        problems.append(f"{name}: does not end with a newline")
+    # Lines 1 and 2 are the header check's; any comment after them is one cargo-vet would drop.
+    comments = [number for number, line in enumerate(lines[2:], 3) if line.lstrip().startswith("#")]
+    if comments:
+        problems.append(f"{name}: comment lines cargo-vet would drop: {comments}")
+    return problems
+
+
+def test_the_cargo_vet_store_has_cargo_vets_own_headers():
+    assert sorted(path.name for path in SUPPLY_CHAIN.iterdir()) == sorted(VET_HEADERS)
+    for name in VET_HEADERS:
+        assert vet_store_problems(name, (SUPPLY_CHAIN / name).read_text(encoding="utf-8")) == [], name
+
+
+def test_proof_a_cargo_vet_store_file_with_another_header_is_caught():
+    config = (SUPPLY_CHAIN / "config.toml").read_text(encoding="utf-8")
+    header = "\n# cargo-vet config file\n"
+    assert config.startswith(header)
+    mutants = {
+        # Our own words after cargo-vet's header (the line it rewrote at dbc186c).
+        config.replace(header, "\n# cargo-vet config file (task 034; CI only).\n", 1):
+            "config.toml: does not start with a blank line and '# cargo-vet config file'",
+        config[1:]: "config.toml: does not start with a blank line and '# cargo-vet config file'",
+        config.replace("# cargo-vet config file", "# cargo vet config file", 1):
+            "config.toml: does not start with a blank line and '# cargo-vet config file'",
+        config.replace(header + "\n", header, 1): "config.toml: no blank line after the header",
+        config.replace("[cargo-vet]\n", "[cargo-vet]\n# imports: none yet\n", 1):
+            "config.toml: comment lines cargo-vet would drop: [5]",
+        config.replace("[cargo-vet]\n", "[cargo-vet]\n  # indented\n", 1):
+            "config.toml: comment lines cargo-vet would drop: [5]",
+        config.rstrip("\n"): "config.toml: does not end with a newline",
+    }
+    for text, problem in mutants.items():
+        assert text != config
+        assert vet_store_problems("config.toml", text) == [problem]
+    # The dbc186c header: our words on line 2 and ten more comment lines.
+    old = config.replace(header, header.replace("file\n", "file (task 034)\n") + "#\n" * 10, 1)
+    assert vet_store_problems("config.toml", old) == [
+        "config.toml: does not start with a blank line and '# cargo-vet config file'",
+        f"config.toml: comment lines cargo-vet would drop: {list(range(3, 13))}"]
+    # The other two files: swapped headers, and the header alone is a whole (empty) imports.lock.
+    assert vet_store_problems("audits.toml", "\n# cargo-vet imports lock\n\n[audits]\n") == [
+        "audits.toml: does not start with a blank line and '# cargo-vet audits file'"]
+    assert vet_store_problems("imports.lock", "\n# cargo-vet imports lock\n") == []
+    assert vet_store_problems("imports.lock", "# cargo-vet imports lock\n") == [
+        "imports.lock: does not start with a blank line and '# cargo-vet imports lock'"]
+    assert vet_store_problems("audits.toml", "\n# cargo-vet audits file\n[audits]\n") == [
+        "audits.toml: no blank line after the header"]
