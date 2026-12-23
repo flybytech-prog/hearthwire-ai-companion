@@ -204,15 +204,18 @@ jobs:
       # 0.10.5: the current 0.10.x on crates.io (034 audit L3, read 2026-12-21).
       CARGO_VET_VERSION: 0.10.5
     steps:
+      # git first (034 fix round 6): without git in the image, actions/checkout downloads the REST
+      # archive, which honours .gitattributes export-ignore (no /.github, no /tests). One step and
+      # one pacman sync for git and the tools; nothing of the repo is there or runs yet.
+      - name: Install git and the tools (pacman checks every signature)
+        run: |
+          pacman -Syu --noconfirm --needed git rust gcc pkgconf sqlite openssl python cargo-deny cargo-audit
+          pacman -Scc --noconfirm
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install the tools (pacman checks every signature)
-        run: |
-          pacman -Syu --noconfirm --needed rust gcc pkgconf sqlite openssl python cargo-deny cargo-audit
-          pacman -Scc --noconfirm
 
       - name: Cargo config guard (only .cargo/config.toml, no other .cargo folder)
         run: bash .github/ci/rust-tests.sh guard "$GITHUB_WORKSPACE"
