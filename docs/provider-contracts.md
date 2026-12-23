@@ -78,7 +78,7 @@ Each `providers[]` object:
 | `failure_kind` | string or null | `authentication`, `transient`, `rate_limited`, `invalid_response`, `storage`; null when `ok`. |
 | `error_message` | string or null | Fixed text; never a token, a response body or a path. |
 | `retry_at` | ISO string or null | Cooldown end for `rate_limited` (from `Retry-After`). |
-| `last_updated` | ISO string or null | Set on `ok`. |
+| `last_updated` | ISO string or null | Set on `ok`; also on a `paused` provider that keeps its last good numbers. |
 | `available_metrics` | list of strings | Window kinds, then `credits` or `extra_usage` when `billing_usage` is set. |
 | `billing_usage` | object or null | `kind` (`bounded_spend`, `unbounded_spend`, `flex_credit_balance`) plus only the fields that are set: `used_amount`, `limit_amount`, `currency_code`, `remaining_credits`, `usd_value`. |
 | `windows` | list | Each `{caption, kind, used_percent (0..100), color, resets_at}`; `color` is the fixed 60/85 band colour and is not read by the current frontends. |
@@ -86,6 +86,390 @@ Each `providers[]` object:
 The snapshot never holds credential data. `tests/test_golden_snapshots.py`
 pins the exact bytes per provider and scenario (ok, refresh, `429`, `5xx`,
 changed schema) in `tests/fixtures/golden/`; a change there is a contract
+change and must be called out in review.
+
+Schema v3 is asked for with `--schema=3` (next section); a plain `--json`
+keeps printing these v2 bytes unchanged for all of 2.x.
+
+### Usage snapshot v3 (`--json --schema=3`)
+
+The 2.0 helper (`crates/`) prints schema v3 when asked with
+`hearthwire --json --schema=3` (`--schema 3` also works; `3` is the only
+accepted value, and the option may be given once). It accepts `--providers=`
+as v2 does. The 1.x helper has no `--schema` option. 2.0 frontends always ask
+for v3. The types, the serializer and the rules below live in
+`crates/hw-contract/src/v3.rs`; the code is the reference where this text
+and the code differ.
+
+The output is one line of compact JSON (no spaces, UTF-8 not escaped) and a
+newline. Keys appear in the order of the tables below. Numbers are printed in
+the shortest form that reads back the same value; an integer stays an integer
+(`100`) and a fraction keeps its point (`67.0`). Readers compare numbers by
+value, not by text.
+
+Parsing is strict: an unknown key, a missing key and a repeated key are all
+refused. A key whose type says "or null" is always present, with `null` when
+it has no value.
+
+Top level:
+
+| Key | Type | Meaning |
+|-----|------|---------|
+| `schema_version` | int | Always `3`; any other value is refused. |
+| `helper_version` | string | The running helper's version, three dot-separated numbers (`2.0.0`), each 1 to 5 digits. |
+| `generated_at` | time string | UTC time the snapshot was built. |
+| `providers` | list | One object per provider account (below). |
+
+Times are UTC in the form `YYYY-MM-DDTHH:MM:SSZ`, with `.ffffff`
+(six digits of microseconds) before the `Z` only when the microseconds are
+not zero, for example `2027-01-15T12:00:00.123456Z`. A `+00:00` suffix or a
+`.000000` fraction is refused. Years run from 1 to 9999.
+
+Each `providers[]` object:
+
+| Key | Type | Meaning |
+|-----|------|---------|
+| `id` | string | Catalog provider id (`claude`, `codex`, `cursor`, `antigravity`, `copilot`, `devin`, `grok`). |
+| `account` | object | Which account of the provider this is (below). |
+| `status` | string | `ok`, `paused`, `unauthenticated`, `rate_limited`, `error`, `not_installed`. |
+| `failure_kind` | string or null | `authentication`, `storage`, `transient`, `rate_limited`, `invalid_response`, `not_shared`; null when `ok`. |
+| `message` | string or null | One fixed sentence from the vocabulary below; null when `ok`. |
+| `retry_at` | time string or null | Cooldown end for `rate_limited` (from `Retry-After`). |
+| `fetched_at` | time string or null | When the shown numbers were measured. |
+| `stale` | bool | `true`: the last good numbers are kept past a failed check. |
+| `plan` | string or null | Plan label, for example `Max 20x`. |
+| `windows` | list | Usage windows (below). |
+| `billing` | object or null | Spend or balance figure (below). |
+| `available_metrics` | list of strings | The window ids, then the billing metric, each once, in that order. |
+
+The states that are new in v3:
+
+- `paused`: the sign-in lapsed and Hearthwire does not refresh it (2.0 is
+  read-only toward other tools' credentials by default). The last good
+  numbers may be kept with `stale: true`.
+- `not_installed`: a provider that is not installed. It carries no
+  numbers: no windows, no billing, no `fetched_at`, never stale.
+- `not_shared` (a `failure_kind`): the tool does not share its usage with
+  Hearthwire.
+
+`providers[].account`:
+
+| Key | Type | Meaning |
+|-----|------|---------|
+| `key` | string | 12 lowercase hex digits: the first 12 of the SHA-256 over the canonical path of the tool's config folder (for example `~/.claude` resolved), not over `$HOME`, a token or an email. |
+| `label` | string | Display name of the account (rules below). |
+| `source` | string | Where the account was found: `default` (the tool's default folder), `env` (a folder from the tool's environment variable, such as `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME`), `omarchy` (Omarchy's account registry, read-only). |
+| `primary` | bool | The provider's primary account; at most one per provider. |
+
+A label is the Omarchy registry label, else a name from the folder
+(`~/.claude` gives `Default`). It is 1 to 64 characters with no control
+character, and it never contains an email: any `@` is refused, not only
+address-shaped text. When the name would hold an `@`, discovery must use a
+neutral label such as `Account 2` instead (not built yet). Window labels follow the same
+rules.
+
+`providers[].windows[]`:
+
+| Key | Type | Meaning |
+|-----|------|---------|
+| `id` | string | Metric id (table below). |
+| `kind` | string | `session`, `daily`, `weekly`, `monthly`, `scoped`; fixed per `id`. |
+| `label` | string | Window caption, for example `Session · 5h`. |
+| `used_percent` | number | Clamped to 0..100. |
+| `resets_at` | time string or null | When the window resets. |
+| `scope` | string or null | The model name for a `scoped` window; null otherwise. |
+
+A `scoped` window is a limit on one model. Its period is not in `kind`: it
+comes from the `id` (`spark` is the session-length Spark window,
+`spark_weekly` the weekly one; the same for `claude_pool` and
+`claude_pool_weekly`). Frontends read the period from the `id`.
+
+Metric ids per provider, with their v3 `kind` and `scope` (from
+`crates/hw-contract/src/catalog.rs`):
+
+| Provider | Metric id | v3 `kind` | `scope` |
+|----------|-----------|-----------|---------|
+| `claude` | `session` | `session` | null |
+| `claude` | `weekly` | `weekly` | null |
+| `claude` | `sonnet` | `scoped` | `Sonnet` |
+| `claude` | `fable` | `scoped` | `Fable` |
+| `claude` | `extra_usage` | billing only (money) | |
+| `codex` | `session` | `session` | null |
+| `codex` | `weekly` | `weekly` | null |
+| `codex` | `spark` | `scoped` (session period) | `Spark` |
+| `codex` | `spark_weekly` | `scoped` (weekly period) | `Spark` |
+| `codex` | `credits` | billing only (credits balance) | |
+| `cursor` | `total_usage`, `auto_usage`, `api_usage` | `monthly` | null |
+| `antigravity` | `session` | `session` | null |
+| `antigravity` | `weekly` | `weekly` | null |
+| `antigravity` | `claude_pool` | `scoped` (session period) | `Claude` |
+| `antigravity` | `claude_pool_weekly` | `scoped` (weekly period) | `Claude` |
+| `copilot` | `credits` (premium requests), `chat`, `completions` | `monthly` | null |
+| `devin` | `daily` | `daily` | null |
+| `devin` | `weekly` | `weekly` | null |
+| `grok` | `weekly` | `weekly` | null |
+
+`credits` is a monthly window for Copilot and the billing metric for Codex.
+
+`providers[].billing` (null when the provider reports no billing figure):
+
+| Key | Type | Meaning |
+|-----|------|---------|
+| `kind` | string | `spend` or `balance`. There is no `credits` kind. |
+| `used` | number | The figure the kind measures: the amount spent for `spend`, the amount remaining for `balance`. |
+| `limit` | number or null | The spend limit; null for an unbounded spend and for a balance. |
+| `currency` | string | An ISO 4217 code (`USD`), or `credits`. `credits` only with kind `balance`. |
+| `decimal_places` | int | The currency's ISO 4217 minor units: 2 for most codes, 0 for codes such as `JPY` or `KRW`, 3 for codes such as `KWD`; 0 for `credits`. |
+| `value` | object or null | The money worth of a balance (below). Always present. Only a `balance` may have one; a `spend` always has `null`. A balance whose money worth is not known also has `null` (never a made-up `0.00`). |
+
+`billing.value`:
+
+| Key | Type | Meaning |
+|-----|------|---------|
+| `amount` | number | The worth. |
+| `currency` | string | An ISO 4217 code, never `credits`. |
+| `decimal_places` | int | That currency's minor units. |
+
+How a 1.x `billing_usage` becomes v3 `billing`:
+
+| 1.x `kind` | v3 `kind` | `used` | `limit` | `currency` | `value` |
+|------------|-----------|--------|---------|------------|---------|
+| `bounded_spend` | `spend` | `used_amount` | `limit_amount` | `currency_code` | null |
+| `unbounded_spend` | `spend` | `used_amount` | null | `currency_code` | null |
+| `flex_credit_balance` (Codex) | `balance` | `remaining_credits` | null | `credits` | `usd_value` in `USD` with 2 places, or null when 1.x had no `usd_value` |
+
+The billing metric in `available_metrics` is `credits` for a figure in
+credits and `extra_usage` otherwise.
+
+Rules the helper checks before it prints (and a reader can check after
+parsing), each with the fixed rule word it fails with:
+
+- `helper_version`: three dot-separated numbers.
+- `account listed twice`: each (provider id, account key) pair appears once.
+- `two primary accounts`: at most one `primary: true` per provider.
+- `ok with a failure`: an `ok` provider has `failure_kind` and `message`
+  null.
+- `rate_limited failure_kind`: a `rate_limited` provider has `failure_kind`
+  `rate_limited`.
+- `not_installed with numbers`: a `not_installed` provider has no windows,
+  no billing, no `fetched_at`, and is not stale.
+- `stale without fetched_at`: `stale: true` needs a `fetched_at`.
+- `window metric`: a window `id` is a window metric (not `extra_usage`).
+- `window id/kind/scope`: the window `id` is one of the provider's metrics,
+  and its `kind` and `scope` are the ones in the table above.
+- `used_percent`: 0 to 100.
+- `billing metric`: the billing metric (`credits` or `extra_usage`) is one of
+  the provider's metrics.
+- `billing decimal_places`: the currency's minor units.
+- `credits only as balance`: currency `credits` only with kind `balance`
+  (a balance in money is allowed).
+- `value only with balance`: a `spend` has `value: null`.
+- `value currency`: an ISO 4217 code, never `credits`.
+- `value decimal_places`: the value currency's minor units.
+- `available_metrics`: exactly the window ids, then the billing metric,
+  each once, in that order.
+
+The types refuse the rest: an account key that is not 12 lowercase hex
+digits, a label that breaks the label rules, a message outside the
+vocabulary, an unknown status, kind or source, and a time in another form.
+A currency is three uppercase letters or `credits`; anything else fails
+`billing decimal_places` or `value currency`. If the helper's own snapshot
+fails a check, it prints nothing on stdout and stops with "hearthwire: the
+snapshot could not be printed" (exit 1). The error names only the rule word,
+never the offending value.
+
+Compatibility with v2:
+
+- `hearthwire --json` without `--schema` prints v2 byte-identically to 1.x
+  for all of 2.x; it is removed in 3.0. The 2.0 helper builds both forms
+  from the same internal snapshot (`crates/hw-contract/src/v2.rs`).
+- `--catalog` stays v2 in 2.0. `--catalog --schema=3` is refused with
+  "hearthwire: --schema applies to usage runs only" (exit 2).
+- Removed in v3: `windows[].color` (the frontends colour by their own
+  warn/critical settings), `catalog` (only `--catalog` prints it), `icon`
+  and `display_name` (both come from the catalog), and
+  `installed_provider_ids`.
+- Renamed in v3: `provider_id` → `id`, `error_message` → `message`,
+  `last_updated` → `fetched_at`, `billing_usage` → `billing`, and in windows
+  `caption` → `label` and the old `kind` (the metric id) → `id`; the new
+  window `kind` is the period.
+- `used_percent`: every provider already clamps it to 0..100 before the
+  snapshot. The v3 serializer clamps it again; the v2 serializer does not
+  clamp, so v2 prints the value it is given, as 1.x did.
+
+How the v3 states appear in v2:
+
+| v3 | v2 |
+|----|----|
+| `status: paused` | `status: unauthenticated`, with its message (the 1.x widget shows a sign-in hint). |
+| `status: not_installed` | Not listed in `providers`. |
+| `failure_kind: not_shared` | `failure_kind: authentication`. |
+| `fetched_at` | `last_updated` (so a paused provider with kept numbers has one). |
+| `stale`, `account` | No v2 form. |
+| Times | `+00:00` instead of `Z`, same microseconds rule. |
+
+`installed_provider_ids` in v2 lists the installed providers in catalog
+order.
+
+Message vocabulary. `message` (and v2 `error_message`) is always one of
+these sentences, word for word (`crates/hw-contract/src/vocab.rs`). No server
+text, path, token or account name can reach it. Two templates carry only a
+three-digit HTTP status from 100 to 599:
+
+- `<who> usage request failed (<status>).`, where `<who>` is `Claude`,
+  `Codex`, `Copilot`, `Cursor`, `Devin` or `Grok`.
+- `<who> token refresh failed (<status>).`, where `<who>` is `Claude` or
+  `Codex`.
+
+Claude Code:
+
+```text
+Claude could not be reached.
+Claude is rate limited. Try again later.
+Claude returned an invalid refreshed token.
+Claude returned unreadable usage data.
+Not logged in. Run `claude` to authenticate.
+Re-login for live usage. Run `claude` and sign in again.
+Session expired. Run `claude` to log in again.
+Token expired. Run `claude` to log in again.
+Claude Code credentials could not be updated.
+Claude Code is being read by another process. Try again shortly.
+Claude Code is being refreshed by another process. Try again shortly.
+Your Claude organization doesn't allow OAuth sign-ins, so its usage can't be read. Signing in again won't change this.
+```
+
+Codex:
+
+```text
+Codex could not be reached.
+Codex is rate limited. Try again later.
+Codex returned unreadable usage data.
+Not logged in. Run `codex` to authenticate.
+Token expired. Run `codex` to log in again.
+Usage not available for API key.
+Session expired. Run `codex` to log in again.
+Token conflict. Run `codex` to log in again.
+Token revoked. Run `codex` to log in again.
+Codex credentials could not be updated.
+Codex is being refreshed by another process. Try again shortly.
+```
+
+GitHub Copilot:
+
+```text
+Copilot usage data is unavailable for this account.
+Copilot usage response changed.
+GitHub Copilot could not be reached.
+GitHub Copilot is rate limited. Try again later.
+GitHub token expired. Run `gh auth login` again.
+Not logged in. Sign in to GitHub Copilot or run `gh auth login`.
+```
+
+Cursor:
+
+```text
+Cursor could not be reached.
+Cursor could not refresh its session.
+Cursor is rate limited. Try again later.
+Cursor quota response changed.
+Cursor session could not be saved.
+Cursor session expired. Sign in again.
+No active Cursor subscription.
+Not logged in. Sign in through Cursor.
+Cursor's editor sign-in is encrypted and can't be read. Signing in to the Cursor CLI (`agent login`) may help.
+```
+
+Devin:
+
+```text
+Devin could not be reached.
+Devin is rate limited. Try again later.
+Devin quota data is unavailable.
+Devin quota response changed.
+Devin session expired. Run `devin auth login`.
+Not logged in. Run `devin auth login`.
+```
+
+Grok:
+
+```text
+Grok could not be reached.
+Grok could not refresh its session.
+Grok credentials could not be updated.
+Grok is rate limited. Try again later.
+Grok quota response changed.
+Grok session expired. Run `grok login`.
+Grok sign-in data could not be read.
+Grok weekly quota is unavailable for this account.
+Not logged in. Run `grok login`.
+Grok is being refreshed by another process. Try again shortly.
+```
+
+Antigravity:
+
+```text
+Antigravity could not be reached.
+Antigravity could not refresh its session.
+Antigravity is rate limited. Try again later.
+Antigravity quota response changed.
+Antigravity session expired. Sign in again.
+Not logged in. Sign in through Antigravity.
+```
+
+Any provider, when its check fails unexpectedly (`transient`):
+
+```text
+Claude Code could not be refreshed.
+Codex could not be refreshed.
+Cursor could not be refreshed.
+Antigravity could not be refreshed.
+GitHub Copilot could not be refreshed.
+Devin could not be refreshed.
+Grok could not be refreshed.
+```
+
+Any provider that cannot be set up at all (`storage`; Grok's sentence is in its own list):
+
+```text
+Claude Code sign-in data could not be read.
+Codex sign-in data could not be read.
+Cursor sign-in data could not be read.
+Antigravity sign-in data could not be read.
+GitHub Copilot sign-in data could not be read.
+Devin sign-in data could not be read.
+```
+
+Tests that pin the contract:
+
+- `crates/hw-contract/tests/goldens.rs`:
+  `every_v2_golden_reserializes_byte_equal` parses each of the 32 v2
+  goldens in `tests/fixtures/golden/` and prints it back byte for byte;
+  `every_v3_golden_passes_the_schema_and_round_trips_by_value` checks the
+  32 v3 goldens in `tests/fixtures/golden-v3/` (same scenario names) against
+  the schema and compares them as parsed JSON values, numbers by value;
+  `v3_goldens_agree_with_v2_goldens` checks every v3 field that has a v2
+  source against the v2 golden of the same scenario;
+  `synthetic_scenarios_build_the_goldens` builds both forms from one model;
+  `v3_prints_keys_in_plan_order` pins the key order;
+  `v3_schema_refuses_rule_breaks` refuses single changes to a golden.
+- `crates/hw-contract/tests/rules.rs`: one `v3_rule_*` test per rule above,
+  each a single change to a valid snapshot, refused with that rule word, plus
+  `v2_maps_paused_not_installed_and_not_shared` (the v2 mapping, as literal
+  bytes) and `v3_keeps_the_new_states`.
+- `crates/hearthwire/tests/golden_runner.rs` runs the built helper (with the
+  test-only `test-transport` feature) on fixture scenarios under a cleared
+  environment and compares stdout with the v2 golden (bytes) or the v3 golden
+  (parsed values). It refuses a helper built without that feature.
+- `crates/hearthwire/tests/catalog_sync.rs` runs `hearthwire --catalog` and
+  compares it field by field with `plasmoid/contents/ui/ProviderCatalog.js`.
+  The 1.x `tests/test_catalog_sync.py` does the same for `core/catalog.py`.
+
+The v3 goldens were derived from the v2 goldens of the same scenario: the
+renames and mappings above, times with `Z`, `stale: false`, and one account
+per scenario with `label` `Default`, `source` `default`, `primary` `true`,
+`helper_version` `2.0.0`, and a `key` over the fixture folder `/hw-golden/`
+plus the provider's first installation indicator (for example
+`/hw-golden/.claude` gives `8c7c04805c34`). A change to any golden is a contract
 change and must be called out in review.
 
 ## Claude Code
