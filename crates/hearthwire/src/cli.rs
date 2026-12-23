@@ -1,0 +1,294 @@
+//! The command line: the 1.x flag syntax (plan §2.2), `--schema=3` for v3.
+//!
+//! Every option may be given once, only by its full name (1.x: `allow_abbrev=False`,
+//! `_StoreOnce`), as `--name VALUE` or `--name=VALUE`. A value is never echoed.
+
+/// What the arguments ask for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Command {
+    /// `--catalog` (wins over `--json`/`--providers`, as in 1.x).
+    Catalog,
+    /// A usage run: `--json` (or nothing), `--providers=IDS`, `--schema=3`.
+    Usage {
+        schema3: bool,
+        /// `None`: every installed provider; `Some`: the ids asked for, each once.
+        providers: Option<Vec<hw_contract::catalog::ProviderId>>,
+    },
+    /// A 1.x command that 2.0 does not have yet.
+    NotYet,
+    /// The test-transport probe (test-transport builds only).
+    #[cfg(feature = "test-transport")]
+    Probe,
+}
+
+/// The parsed command line.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Args {
+    pub command: Command,
+    /// `--test-fixtures DIR` (test-transport builds only).
+    pub fixtures: Option<std::path::PathBuf>,
+}
+
+/// The arguments are unknown, repeated, malformed or combined in a way 2.0 refuses.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ArgError {
+    Invalid,
+    SchemaWithCatalog,
+}
+
+/// The 1.x options 2.0 does not implement yet (src/hearthwire/cli.py `parser()`).
+const NOT_YET: &[&str] = &[
+    "--detect",
+    "--web-data",
+    "--store",
+    "--applet",
+    "--generation",
+    "--keep",
+    "--sites",
+    "--known",
+    "--site",
+    "--vault",
+    "--method",
+    "--prompts",
+    "--kind",
+    "--id",
+    "--model",
+    "--none",
+    "--read-dropped",
+    "--port-owner",
+    "--address",
+    "--install-info",
+    "--usage-history",
+    "--all",
+    "--sample",
+    "--settings-backup",
+    "--data",
+    "--migrate",
+    "--omarchy-setup",
+    "--keybind",
+    "--autostart",
+    "--bar",
+    "--key",
+    "--agents-panel",
+    "--keep-providers",
+    "--chat-http-warned",
+    "--origin",
+    "--version",
+    "--help",
+    "-h",
+];
+
+/// 1.x `_provider_ids`: comma-separated, items stripped, empty items skipped, every item a
+/// catalog id, duplicates dropped (first kept).
+fn provider_ids(value: &str) -> Result<Vec<hw_contract::catalog::ProviderId>, ArgError> {
+    let mut out = Vec::new();
+    for item in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let id = hw_contract::catalog::ProviderId::parse(item).ok_or(ArgError::Invalid)?;
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+/// Parses the arguments after the program name.
+pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
+    let mut json = false;
+    let mut catalog = false;
+    let mut schema: Option<String> = None;
+    let mut providers: Option<String> = None;
+    #[cfg(feature = "test-transport")]
+    let mut fixtures: Option<std::path::PathBuf> = None;
+    #[cfg(not(feature = "test-transport"))]
+    let fixtures: Option<std::path::PathBuf> = None;
+    #[cfg(feature = "test-transport")]
+    let mut probe = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].to_str().ok_or(ArgError::Invalid)?;
+        i += 1;
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n, Some(v)),
+            _ => (arg, None),
+        };
+        if NOT_YET.contains(&name) {
+            return Ok(Args {
+                command: Command::NotYet,
+                fixtures: None,
+            });
+        }
+        // A value option: `--name=VALUE` or `--name VALUE` (VALUE not an option).
+        let mut value = |inline: Option<&str>| -> Result<String, ArgError> {
+            if let Some(v) = inline {
+                return Ok(v.to_owned());
+            }
+            let v = args
+                .get(i)
+                .and_then(|a| a.to_str())
+                .ok_or(ArgError::Invalid)?;
+            if v.starts_with("--") {
+                return Err(ArgError::Invalid);
+            }
+            i += 1;
+            Ok(v.to_owned())
+        };
+        let flag = |seen: &mut bool| -> Result<(), ArgError> {
+            if inline.is_some() || std::mem::replace(seen, true) {
+                return Err(ArgError::Invalid);
+            }
+            Ok(())
+        };
+        match name {
+            "--json" => flag(&mut json)?,
+            "--catalog" => flag(&mut catalog)?,
+            "--schema" if schema.is_none() => schema = Some(value(inline)?),
+            "--providers" if providers.is_none() => providers = Some(value(inline)?),
+            #[cfg(feature = "test-transport")]
+            n if n == hw_core::test_transport::FIXTURE_FLAG && fixtures.is_none() => {
+                fixtures = Some(value(inline)?.into());
+            }
+            #[cfg(feature = "test-transport")]
+            n if n == hw_core::test_transport::PROBE_FLAG => flag(&mut probe)?,
+            _ => return Err(ArgError::Invalid),
+        }
+    }
+    let schema3 = match schema.as_deref() {
+        None => false,
+        Some("3") => true,
+        Some(_) => return Err(ArgError::Invalid),
+    };
+    #[cfg(feature = "test-transport")]
+    if probe {
+        if json || catalog || schema3 || providers.is_some() || fixtures.is_some() {
+            return Err(ArgError::Invalid);
+        }
+        return Ok(Args {
+            command: Command::Probe,
+            fixtures: None,
+        });
+    }
+    let command = if catalog {
+        if schema3 {
+            return Err(ArgError::SchemaWithCatalog);
+        }
+        // 1.x checks the ids only on usage runs (cli.py `_provider_ids` in the usage
+        // branch): `--catalog` ignores the value of `--providers`, even a bad one.
+        Command::Catalog
+    } else {
+        let providers = providers.as_deref().map(provider_ids).transpose()?;
+        Command::Usage { schema3, providers }
+    };
+    Ok(Args { command, fixtures })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ArgError, Command, parse};
+    use hw_contract::catalog::ProviderId;
+
+    fn p(args: &[&str]) -> Result<Command, ArgError> {
+        let v: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+        parse(&v).map(|a| a.command)
+    }
+
+    #[test]
+    fn the_1x_syntax() {
+        let all = Command::Usage {
+            schema3: false,
+            providers: None,
+        };
+        assert_eq!(p(&[]), Ok(all));
+        assert_eq!(
+            p(&["--json", "--providers=codex, claude,,codex"]),
+            Ok(Command::Usage {
+                schema3: false,
+                providers: Some(vec![ProviderId::Codex, ProviderId::Claude])
+            })
+        );
+        assert_eq!(
+            p(&["--providers", "grok", "--schema", "3", "--json"]),
+            Ok(Command::Usage {
+                schema3: true,
+                providers: Some(vec![ProviderId::Grok])
+            })
+        );
+        assert_eq!(
+            p(&["--json", "--providers="]),
+            Ok(Command::Usage {
+                schema3: false,
+                providers: Some(vec![])
+            })
+        );
+        assert_eq!(
+            p(&["--catalog", "--json", "--providers=claude"]),
+            Ok(Command::Catalog)
+        );
+        // 1.x: `--catalog` does not check the ids (cli.py:627 runs only on usage runs).
+        assert_eq!(
+            p(&["--catalog", "--providers=nope,Claude"]),
+            Ok(Command::Catalog)
+        );
+        assert_eq!(
+            p(&["--providers", "nope", "--catalog"]),
+            Ok(Command::Catalog)
+        );
+        assert_eq!(
+            p(&["--catalog", "--providers=a", "--providers=b"]),
+            Err(ArgError::Invalid)
+        );
+        assert_eq!(
+            p(&["--catalog", "--schema=3"]),
+            Err(ArgError::SchemaWithCatalog)
+        );
+        assert_eq!(p(&["--vault", "unlock"]), Ok(Command::NotYet));
+        assert_eq!(p(&["--json", "--version"]), Ok(Command::NotYet));
+        assert_eq!(p(&["--web-data=list"]), Ok(Command::NotYet));
+    }
+
+    #[test]
+    fn refused() {
+        for bad in [
+            &["--json", "--json"][..],
+            &["--catalog", "--catalog"],
+            &["--json=1"],
+            &["--schema=2"],
+            &["--schema=3", "--schema=3"],
+            &["--schema"],
+            &["--schema", "--json"],
+            &["--providers=claude", "--providers=codex"],
+            &["--providers=Claude"],
+            &["--providers=claude,nope"],
+            &["--jso"],
+            &["--cat"],
+            &["json"],
+            &["-j"],
+            &["--test-fixtures", "/tmp"],
+            &["--test-transport-probe"],
+        ] {
+            #[cfg(feature = "test-transport")]
+            if bad[0].starts_with("--test-") {
+                continue;
+            }
+            assert_eq!(p(bad), Err(ArgError::Invalid), "{bad:?}");
+        }
+    }
+
+    #[cfg(feature = "test-transport")]
+    #[test]
+    fn test_transport_flags() {
+        let v: Vec<std::ffi::OsString> = ["--test-fixtures=/x", "--json"]
+            .iter()
+            .map(Into::into)
+            .collect();
+        assert_eq!(parse(&v).unwrap().fixtures, Some("/x".into()));
+        assert_eq!(p(&["--test-transport-probe"]), Ok(Command::Probe));
+        assert_eq!(
+            p(&["--test-transport-probe", "--json"]),
+            Err(ArgError::Invalid)
+        );
+        assert_eq!(
+            p(&["--test-fixtures=/a", "--test-fixtures=/b"]),
+            Err(ArgError::Invalid)
+        );
+    }
+}

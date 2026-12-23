@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "now": "2027-01-15T00:00:00Z",
+  "synthetic": {
+    "installed": [
+      "devin"
+    ],
+    "reports": [
+      {
+        "provider": "devin",
+        "account": {
+          "home": "/hw-golden/.local/share/devin",
+          "label": "Default",
+          "source": "default",
+          "primary": true
+        },
+        "plan": null,
+        "status": "error",
+        "failure_kind": "transient",
+        "message": "Devin could not be reached.",
+        "retry_at": null,
+        "fetched_at": null,
+        "stale": false,
+        "windows": [],
+        "billing": null
+      }
+    ]
+  }
+}

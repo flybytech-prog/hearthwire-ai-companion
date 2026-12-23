@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "now": "2027-01-15T00:00:00Z",
+  "synthetic": {
+    "installed": [
+      "claude"
+    ],
+    "reports": [
+      {
+        "provider": "claude",
+        "account": {
+          "home": "/hw-golden/.claude",
+          "label": "Default",
+          "source": "default",
+          "primary": true
+        },
+        "plan": "Max 20x",
+        "status": "ok",
+        "failure_kind": null,
+        "message": null,
+        "retry_at": null,
+        "fetched_at": "2027-01-15T00:00:00Z",
+        "stale": false,
+        "windows": [
+          {
+            "metric": "session",
+            "label": "Session · 5h",
+            "used_percent": 42.0,
+            "resets_at": "2027-01-15T12:00:00.123456Z"
+          },
+          {
+            "metric": "weekly",
+            "label": "Weekly · 7d",
+            "used_percent": 18.0,
+            "resets_at": "2027-01-16T11:46:40Z"
+          },
+          {
+            "metric": "sonnet",
+            "label": "Sonnet",
+            "used_percent": 55.0,
+            "resets_at": "2027-01-17T15:33:20Z"
+          },
+          {
+            "metric": "fable",
+            "label": "Fable",
+            "used_percent": 73.0,
+            "resets_at": "2027-01-20T00:00:00Z"
+          }
+        ],
+        "billing": {
+          "kind": "bounded_spend",
+          "used_amount": 5.0,
+          "limit_amount": 10.0,
+          "currency_code": "USD"
+        }
+      }
+    ]
+  }
+}

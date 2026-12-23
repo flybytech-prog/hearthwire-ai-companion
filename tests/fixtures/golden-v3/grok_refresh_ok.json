@@ -1,0 +1,37 @@
+{
+  "schema_version": 3,
+  "helper_version": "2.0.0",
+  "generated_at": "2027-01-15T00:00:00Z",
+  "providers": [
+    {
+      "id": "grok",
+      "account": {
+        "key": "0619aadbaf93",
+        "label": "Default",
+        "source": "default",
+        "primary": true
+      },
+      "status": "ok",
+      "failure_kind": null,
+      "message": null,
+      "retry_at": null,
+      "fetched_at": "2027-01-15T00:00:00Z",
+      "stale": false,
+      "plan": "SuperGrok",
+      "windows": [
+        {
+          "id": "weekly",
+          "kind": "weekly",
+          "label": "Weekly",
+          "used_percent": 36.0,
+          "resets_at": "2027-02-01T00:00:00Z",
+          "scope": null
+        }
+      ],
+      "billing": null,
+      "available_metrics": [
+        "weekly"
+      ]
+    }
+  ]
+}

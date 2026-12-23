@@ -1,0 +1,26 @@
+{
+  "schema_version": 3,
+  "helper_version": "2.0.0",
+  "generated_at": "2027-01-15T00:00:00Z",
+  "providers": [
+    {
+      "id": "devin",
+      "account": {
+        "key": "79f31d50a22d",
+        "label": "Default",
+        "source": "default",
+        "primary": true
+      },
+      "status": "unauthenticated",
+      "failure_kind": "authentication",
+      "message": "Devin session expired. Run `devin auth login`.",
+      "retry_at": null,
+      "fetched_at": null,
+      "stale": false,
+      "plan": null,
+      "windows": [],
+      "billing": null,
+      "available_metrics": []
+    }
+  ]
+}
