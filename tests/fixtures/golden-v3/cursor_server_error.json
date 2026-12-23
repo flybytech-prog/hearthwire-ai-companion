@@ -1,0 +1,26 @@
+{
+  "schema_version": 3,
+  "helper_version": "2.0.0",
+  "generated_at": "2027-01-15T00:00:00Z",
+  "providers": [
+    {
+      "id": "cursor",
+      "account": {
+        "key": "88f3941df73d",
+        "label": "Default",
+        "source": "default",
+        "primary": true
+      },
+      "status": "error",
+      "failure_kind": "transient",
+      "message": "Cursor usage request failed (503).",
+      "retry_at": null,
+      "fetched_at": null,
+      "stale": false,
+      "plan": null,
+      "windows": [],
+      "billing": null,
+      "available_metrics": []
+    }
+  ]
+}
