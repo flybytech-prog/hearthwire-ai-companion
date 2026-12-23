@@ -3727,6 +3727,68 @@ def test_proof_the_cargo_config_guard_must_run_before_the_tools():
     assert "the cargo config guard does not run before the tools" in supply_chain_job_problems(moved)
 
 
+# Task 034 fix round 7 (CI run 51218639526): cargo-vet reads $CARGO and panics without it ("Cargo
+# failed to set $CARGO, how?"). Cargo sets CARGO only when it dispatches a subcommand, and the job
+# runs the cargo-vet binary directly (no `cargo vet`: a cargo alias could shadow it). So the step
+# sets CARGO itself: a fixed absolute path (no PATH lookup, no expansion), in force for the call.
+VET_CALL = '"$RUNNER_TEMP/vet/bin/cargo-vet" vet'
+FIXED_ABSOLUTE = re.compile(r"/(?:[\w.+-]+/)*[\w.+-]+")
+
+
+def vet_cargo_problems(body):
+    """Problems with the CARGO that the supply-chain job's cargo-vet call runs with."""
+    step = next((st for st in body.split("      - name: ") if VET_CALL in st), None)
+    if step is None:
+        return ["no cargo-vet call"]
+    lines = _command_text(_run_block(step)).splitlines()
+    call = next(i for i, line in enumerate(lines) if VET_CALL in line)
+    value = None
+    for line in lines[:call]:
+        if re.fullmatch(r"\s*unset CARGO\s*", line):
+            value = None
+        exported = re.fullmatch(r"\s*export CARGO=(\S*)\s*", line)
+        if exported:
+            value = exported.group(1)
+    prefix = re.match(r"\s*((?:\w+=[^\s;&|]*\s+)*)" + re.escape(VET_CALL), lines[call])
+    for assignment in re.finditer(r"(\w+)=([^\s;&|]*)", prefix.group(1) if prefix else ""):
+        if assignment.group(1) == "CARGO":
+            value = assignment.group(2)
+    if value is None:
+        return ["cargo-vet runs without CARGO set"]
+    if not FIXED_ABSOLUTE.fullmatch(value) or ".." in value.split("/"):
+        return ["cargo-vet runs with a CARGO that is not a fixed absolute path"]
+    return []
+
+
+def test_cargo_vet_runs_with_a_fixed_absolute_cargo():
+    assert vet_cargo_problems(_tests_workflow_jobs()["supply-chain"]) == []
+
+
+def test_proof_cargo_vet_without_a_fixed_absolute_cargo_is_caught():
+    body = _tests_workflow_jobs()["supply-chain"]
+    fixed = "CARGO=/usr/bin/cargo " + VET_CALL
+    assert fixed in body
+    unset = "cargo-vet runs without CARGO set"
+    loose = "cargo-vet runs with a CARGO that is not a fixed absolute path"
+    after = body.replace(fixed, VET_CALL, 1).replace(
+        '          cat "$RUNNER_TEMP/vet.log"\n', '          export CARGO=/usr/bin/cargo\n          cat "$RUNNER_TEMP/vet.log"\n', 1)
+    for changed, problem in [
+        (body.replace(fixed, VET_CALL, 1), unset),
+        (after, unset),
+        (body.replace(fixed, "CARGO=cargo " + VET_CALL, 1), loose),
+        (body.replace(fixed, "CARGO=./cargo " + VET_CALL, 1), loose),
+        (body.replace(fixed, 'CARGO="$RUNNER_TEMP/cargo" ' + VET_CALL, 1), loose),
+        (body.replace(fixed, "CARGO=/usr/bin/../../tmp/cargo " + VET_CALL, 1), loose),
+        (body.replace(fixed, "export CARGO=/usr/bin/cargo\n          unset CARGO\n          " + VET_CALL, 1), unset),
+        (body.replace(fixed, "CARGO=/usr/bin/cargo; " + VET_CALL, 1), unset),
+    ]:
+        assert changed != body
+        assert vet_cargo_problems(changed) == [problem], changed
+    # An exported fixed path before the call is as good as the prefix on the call.
+    exported = body.replace(fixed, "export CARGO=/usr/bin/cargo\n          " + VET_CALL, 1)
+    assert vet_cargo_problems(exported) == []
+
+
 # Task 034 fix round 6 (CI run 51204719463): a `container:` image without git makes actions/checkout
 # download the REST archive, and the archive honours .gitattributes export-ignore (no /.github, no
 # /tests). So every container job that checks out installs git in an earlier step.

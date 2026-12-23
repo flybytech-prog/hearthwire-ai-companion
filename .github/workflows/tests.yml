@@ -242,12 +242,15 @@ jobs:
 
       - name: cargo vet (CI only, 033 decision 5)
         # Built outside the repo: the repo's .cargo/config.toml maps crates.io to vendor/.
+        # cargo-vet needs $CARGO (it runs `$CARGO metadata`); cargo sets it only for `cargo vet`,
+        # which an alias could shadow. So the call gets the pacman cargo by its fixed path
+        # (034 fix round 7, CI run 51218639526: "Cargo failed to set $CARGO, how?").
         run: |
           CARGO_HOME=$(mktemp -d)
           export CARGO_HOME
           (cd "$RUNNER_TEMP" && CARGO_NET_OFFLINE=false cargo install --locked --root "$RUNNER_TEMP/vet" "cargo-vet@$CARGO_VET_VERSION")
           status=0
-          "$RUNNER_TEMP/vet/bin/cargo-vet" vet --locked >"$RUNNER_TEMP/vet.log" 2>&1 || status=$?
+          CARGO=/usr/bin/cargo "$RUNNER_TEMP/vet/bin/cargo-vet" vet --locked >"$RUNNER_TEMP/vet.log" 2>&1 || status=$?
           cat "$RUNNER_TEMP/vet.log"
           if grep -q -E "user-defined alias|both .* exist\. Using" "$RUNNER_TEMP/vet.log"; then exit 1; fi
           exit "$status"
