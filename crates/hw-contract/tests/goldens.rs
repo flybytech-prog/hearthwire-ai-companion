@@ -313,6 +313,23 @@ fn v3_prints_keys_in_plan_order() {
     assert!(text.contains(part), "{part}\nnot in\n{text}");
 }
 
+/// A Codex balance without 1.x `usd_value` prints `value: null` (no made-up 0.00 worth;
+/// review round 3 F1).
+#[test]
+fn v3_balance_without_usd_value_has_value_null() {
+    let mut model = synthetic("codex_ok");
+    let b = model.reports[0].billing.as_mut().unwrap();
+    assert_eq!(b.kind, hw_contract::model::BillingKind::FlexCreditBalance);
+    assert!(b.usd_value.is_some(), "the base must carry a usd_value");
+    b.usd_value = None;
+    let v3 = SnapshotV3::from_model(&model, "2.0.0").unwrap();
+    assert_eq!(v3.providers[0].billing.as_ref().unwrap().value, None);
+    let text = String::from_utf8(v3.to_bytes().unwrap()).unwrap();
+    let part = r#""billing":{"kind":"balance","used":820,"limit":null,"currency":"credits","decimal_places":0,"value":null}"#;
+    assert!(text.contains(part), "{part}\nnot in\n{text}");
+    assert!(SnapshotV3::parse(text.as_bytes()).is_ok());
+}
+
 /// v3 clamps `used_percent` to 0..=100; v2 prints it as measured (1.x bytes).
 #[test]
 fn v3_clamps_used_percent_and_v2_does_not() {

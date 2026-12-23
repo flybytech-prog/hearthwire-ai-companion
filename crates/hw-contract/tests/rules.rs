@@ -227,6 +227,15 @@ fn v3_a_balance_may_be_money() {
     );
 }
 
+/// Plan §2.4 (rev 2026-12-23): `value` is the money worth of a balance, so a spend
+/// billing always has `value: null` (review round 3 R1).
+#[test]
+fn v3_rule_value_only_with_balance() {
+    refused(&golden_v3("claude_ok"), "value only with balance", |v| {
+        p0(v)["billing"]["value"] = json(r#"{"amount":5.0,"currency":"USD","decimal_places":2}"#);
+    });
+}
+
 #[test]
 fn v3_rule_value_currency_is_iso_4217() {
     refused(&golden_v3("codex_ok"), "value currency", |v| {
