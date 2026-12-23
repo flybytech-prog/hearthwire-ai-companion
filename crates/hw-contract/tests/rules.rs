@@ -112,8 +112,9 @@ fn v3_rule_not_installed_has_no_windows() {
 #[test]
 fn v3_rule_not_installed_has_no_billing() {
     refused(&not_installed_base(), "not_installed with numbers", |v| {
-        p0(v)["billing"] =
-            json(r#"{"kind":"spend","used":1,"limit":null,"currency":"USD","decimal_places":2}"#);
+        p0(v)["billing"] = json(
+            r#"{"kind":"spend","used":1,"limit":null,"currency":"USD","decimal_places":2,"value":null}"#,
+        );
     });
 }
 
@@ -192,37 +193,87 @@ fn v3_rule_used_percent_at_least_0() {
 
 #[test]
 fn v3_rule_billing_metric_belongs_to_the_provider() {
-    // A consistent credits figure (credits metric) on claude, which has no credits metric.
-    refused(&golden_v3("claude_ok"), "billing", |v| {
+    // A consistent credits balance (credits metric) on claude, which has no credits metric.
+    refused(&golden_v3("claude_ok"), "billing metric", |v| {
         p0(v)["billing"] = json(
-            r#"{"kind":"credits","used":5,"limit":null,"currency":"credits","decimal_places":0}"#,
+            r#"{"kind":"balance","used":5,"limit":null,"currency":"credits","decimal_places":0,"value":null}"#,
         );
     });
 }
 
 #[test]
 fn v3_rule_billing_decimal_places_are_the_currency_minor_units() {
-    refused(&golden_v3("claude_ok"), "billing", |v| {
+    refused(&golden_v3("claude_ok"), "billing decimal_places", |v| {
         p0(v)["billing"]["decimal_places"] = json("3");
     });
 }
 
+/// 035 decision 3: currency "credits" only with kind balance (there is no credits kind).
 #[test]
-fn v3_rule_credits_kind_needs_currency_credits() {
-    refused(&golden_v3("codex_ok"), "billing", |v| {
-        let b = &mut p0(v)["billing"];
-        b["currency"] = json("\"USD\"");
-        b["decimal_places"] = json("2");
+fn v3_rule_currency_credits_only_as_balance() {
+    refused(&golden_v3("codex_ok"), "credits only as balance", |v| {
+        p0(v)["billing"]["kind"] = json("\"spend\"");
+    });
+}
+
+/// The other direction is allowed: a balance may be money (here USD on claude).
+#[test]
+fn v3_a_balance_may_be_money() {
+    let mut v = golden_v3("claude_ok");
+    p0(&mut v)["billing"]["kind"] = json("\"balance\"");
+    assert_eq!(
+        SnapshotV3::parse(v.to_string().as_bytes()).map(|_| ()),
+        Ok(())
+    );
+}
+
+#[test]
+fn v3_rule_value_currency_is_iso_4217() {
+    refused(&golden_v3("codex_ok"), "value currency", |v| {
+        p0(v)["billing"]["value"]["currency"] = json("\"usd\"");
     });
 }
 
 #[test]
-fn v3_rule_currency_credits_needs_credits_kind() {
-    refused(&golden_v3("claude_ok"), "billing", |v| {
-        let b = &mut p0(v)["billing"];
-        b["currency"] = json("\"credits\"");
-        b["decimal_places"] = json("0");
+fn v3_rule_value_currency_is_never_credits() {
+    // decimal_places 0 is right for credits, so only the currency rule can refuse it.
+    refused(&golden_v3("codex_ok"), "value currency", |v| {
+        let w = &mut p0(v)["billing"]["value"];
+        w["currency"] = json("\"credits\"");
+        w["decimal_places"] = json("0");
     });
+}
+
+#[test]
+fn v3_rule_value_decimal_places_are_the_currency_minor_units() {
+    refused(&golden_v3("codex_ok"), "value decimal_places", |v| {
+        p0(v)["billing"]["value"]["decimal_places"] = json("0");
+    });
+}
+
+/// The removed `credits` kind, a missing `value` key and an unknown `value` key are
+/// refused by the types (strict parse).
+#[test]
+fn v3_billing_shape_is_strict() {
+    let base = golden_v3("codex_ok");
+    assert!(SnapshotV3::parse(base.to_string().as_bytes()).is_ok());
+    let changes: [fn(&mut JsonValue); 3] = [
+        |v| p0(v)["billing"]["kind"] = json("\"credits\""),
+        |v| {
+            p0(v)["billing"].as_object_mut().unwrap().remove("value");
+        },
+        |v| p0(v)["billing"]["value"]["note"] = json("\"x\""),
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        let mut bad = base.clone();
+        change(&mut bad);
+        assert_ne!(bad, base, "case {i}");
+        assert_eq!(
+            SnapshotV3::parse(bad.to_string().as_bytes()).map(|_| ()),
+            Err(ContractError::BadJson),
+            "case {i}"
+        );
+    }
 }
 
 #[test]

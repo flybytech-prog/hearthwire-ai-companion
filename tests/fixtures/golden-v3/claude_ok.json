@@ -57,7 +57,8 @@
         "used": 5.0,
         "limit": 10.0,
         "currency": "USD",
-        "decimal_places": 2
+        "decimal_places": 2,
+        "value": null
       },
       "available_metrics": [
         "session",

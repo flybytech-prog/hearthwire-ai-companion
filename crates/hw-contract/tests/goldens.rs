@@ -181,11 +181,24 @@ fn v3_goldens_agree_with_v2_goldens() {
                     assert_eq!(get(nb, &["used"]).as_f64(), ob["used_amount"].as_f64());
                     assert_eq!(get(nb, &["limit"]).as_f64(), ob["limit_amount"].as_f64());
                     assert_eq!(nb["currency"], ob["currency_code"]);
+                    // Spend kinds carry no separate worth (035 decision 3).
+                    assert_eq!(nb["value"], JsonValue::Null, "{name}");
                 }
                 Some("flex_credit_balance") => {
-                    assert_eq!(nb["kind"], "credits");
+                    // 035 decision 3: a balance in credits; `used` = the remaining credits,
+                    // the dollar worth (1.x usd_value) in `value`.
+                    assert_eq!(nb["kind"], "balance", "{name}");
                     assert_eq!(nb["used"].as_f64(), ob["remaining_credits"].as_f64());
+                    assert_eq!(nb["limit"], JsonValue::Null, "{name}");
                     assert_eq!(nb["currency"], "credits");
+                    assert_eq!(nb["decimal_places"], 0, "{name}");
+                    let usd = ob["usd_value"]
+                        .as_f64()
+                        .expect("the Codex goldens have usd_value");
+                    assert_eq!(nb["value"]["amount"].as_f64(), Some(usd), "{name}");
+                    assert_eq!(nb["value"]["currency"], "USD", "{name}");
+                    assert_eq!(nb["value"]["decimal_places"], 2, "{name}");
+                    assert_eq!(nb["value"].as_object().map(|o| o.len()), Some(3), "{name}");
                 }
                 Some(other) => panic!("{name}: no golden has billing kind {other}"),
             }
@@ -283,10 +296,21 @@ fn v3_prints_keys_in_plan_order() {
     for part in [
         r#"{"id":"session","kind":"session","label":"Session · 5h","used_percent":42.0,"resets_at":"2027-01-15T12:00:00.123456Z","scope":null}"#,
         r#"{"id":"sonnet","kind":"scoped","label":"Sonnet","used_percent":55.0,"resets_at":"2027-01-17T15:33:20Z","scope":"Sonnet"}"#,
-        r#""billing":{"kind":"spend","used":5.0,"limit":10.0,"currency":"USD","decimal_places":2},"available_metrics":["session","weekly","sonnet","fable","extra_usage"]}]}"#,
+        r#""billing":{"kind":"spend","used":5.0,"limit":10.0,"currency":"USD","decimal_places":2,"value":null},"available_metrics":["session","weekly","sonnet","fable","extra_usage"]}]}"#,
     ] {
         assert!(text.contains(part), "{part}\nnot in\n{text}");
     }
+    let out = SnapshotV3::from_model(&synthetic("codex_ok"), "2.0.0")
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let part = concat!(
+        r#""billing":{"kind":"balance","used":820,"limit":null,"currency":"credits","#,
+        r#""decimal_places":0,"value":{"amount":32.8,"currency":"USD","decimal_places":2}},"#,
+        r#""available_metrics":["session","weekly","spark","spark_weekly","credits"]}]}"#,
+    );
+    assert!(text.contains(part), "{part}\nnot in\n{text}");
 }
 
 /// v3 clamps `used_percent` to 0..=100; v2 prints it as measured (1.x bytes).
@@ -363,12 +387,29 @@ fn v3_schema_refuses_rule_breaks() {
     );
 }
 
-/// Finding (035 build.md): serde_json without its `float_roundtrip` feature parses some
-/// 17-digit floats 1 ULP off, so a parsed-then-printed float can differ from 1.x.
-/// A canary: it fails once the feature (or an exact parser) is in place; update then.
+/// 035 decision 1: serde_json's `float_roundtrip` feature is on (root Cargo.toml), so
+/// every float parses to the nearest double, as Python's `float()` does. Without it some
+/// 17-digit floats parse 1 ULP off (035 build.md, float findings).
 #[test]
-fn canary_serde_json_default_float_parsing_is_not_exact() {
+fn serde_json_float_parsing_is_exact() {
+    // The case the round-1 canary found, then every repr in the CPython corpus.
     let v = parse_json_value(b"0.00015000000000000001").unwrap();
     let exact: f64 = "0.00015000000000000001".parse().unwrap();
-    assert_ne!(v.as_f64(), Some(exact));
+    assert_eq!(v.as_f64().map(f64::to_bits), Some(exact.to_bits()));
+    let text = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/python_float_repr.txt"),
+    )
+    .unwrap();
+    let mut n = 0;
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        let (bits, repr) = line.split_once(' ').unwrap();
+        let v = parse_json_value(repr.as_bytes()).unwrap();
+        assert_eq!(
+            v.as_f64().map(f64::to_bits),
+            Some(u64::from_str_radix(bits, 16).unwrap()),
+            "bits {bits}"
+        );
+        n += 1;
+    }
+    assert_eq!(n, 9666);
 }

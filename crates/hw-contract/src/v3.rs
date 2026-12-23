@@ -4,7 +4,11 @@
 //! shortest form; tests compare parsed JSON values (plan Q8a). Removed from v2:
 //! `windows[].color`, `catalog`, `icon` (and `display_name`, `installed_provider_ids`,
 //! which §2.4 does not list). Added: `account`, `paused`, `fetched_at`, `stale`, window
-//! `kind`/`scope`, billing `currency`/`decimal_places`.
+//! `kind`/`scope`, billing `currency`/`decimal_places`/`value`.
+//!
+//! Billing (plan §2.4 rev 2026-12-23, 035 decision 3): `used` is the figure the kind
+//! measures, spent for `spend`, remaining for `balance`. Codex flex credits are a
+//! `balance` in currency `credits`; their money worth goes in the optional `value`.
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -53,6 +57,10 @@ pub struct AccountV3 {
 }
 
 /// v3 `providers[].windows[]`.
+///
+/// A `scoped` window has no period of its own: its period comes from its `id` (for
+/// example `spark` is the session-length Spark window, `spark_weekly` the weekly one;
+/// 035 decision 2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowV3 {
@@ -66,13 +74,24 @@ pub struct WindowV3 {
     pub scope: Option<String>,
 }
 
-/// v3 billing `kind`.
+/// v3 billing `kind` (there is no `credits` kind: credits are a `balance`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BillingKindV3 {
+    /// `used` is the amount spent (of `limit`, when there is one).
     Spend,
+    /// `used` is the amount remaining.
     Balance,
-    Credits,
+}
+
+/// v3 `providers[].billing.value`: the money worth of a balance (Codex credits: 1.x
+/// `usd_value`). The currency is always ISO 4217, never `credits`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BillingValueV3 {
+    pub amount: Number,
+    pub currency: String,
+    pub decimal_places: u8,
 }
 
 /// v3 `providers[].billing`.
@@ -80,11 +99,16 @@ pub enum BillingKindV3 {
 #[serde(deny_unknown_fields)]
 pub struct BillingV3 {
     pub kind: BillingKindV3,
+    /// The figure the kind measures: spent for `spend`, remaining for `balance`.
     pub used: Number,
     #[serde(deserialize_with = "present")]
     pub limit: Option<Number>,
+    /// ISO 4217, or `credits` (only with kind `balance`).
     pub currency: String,
     pub decimal_places: u8,
+    /// Always printed; `null` for spend kinds and when the worth is not known.
+    #[serde(deserialize_with = "present")]
+    pub value: Option<BillingValueV3>,
 }
 
 /// v3 `providers[]`.
@@ -128,7 +152,7 @@ pub fn decimal_places_for(currency: &str) -> Option<u8> {
         "VUV", "XAF", "XOF", "XPF",
     ];
     const THREE: &[&str] = &["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"];
-    if currency == "credits" {
+    if currency == CREDITS {
         return Some(0);
     }
     if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
@@ -146,11 +170,14 @@ pub fn decimal_places_for(currency: &str) -> Option<u8> {
 /// The v3 form of a 1.x billing figure.
 /// - `bounded_spend` → `spend` with `used`/`limit` in `currency_code`;
 /// - `unbounded_spend` → `spend` with `limit: null`;
-/// - `flex_credit_balance` → `credits`: `used` holds the remaining credits (the figure
-///   the kind measures), `limit: null`, `currency: "credits"`; 1.x's `usd_value` has no
-///   v3 field (open question in 035 build.md).
+/// - `flex_credit_balance` → `balance` in currency `credits`: `used` holds the remaining
+///   credits, `limit: null`, and 1.x's `usd_value` becomes `value` in USD (2 places),
+///   `null` when absent (035 decision 3).
+///
+/// Spend kinds always get `value: null`.
 fn billing_v3(b: &Billing) -> Result<BillingV3, ContractError> {
     let bad = ContractError::Invalid("billing");
+    let mut value = None;
     let (kind, used, limit, currency) = match b.kind {
         BillingKind::BoundedSpend => (
             BillingKindV3::Spend,
@@ -164,12 +191,19 @@ fn billing_v3(b: &Billing) -> Result<BillingV3, ContractError> {
             None,
             b.currency_code.clone().ok_or(bad.clone())?,
         ),
-        BillingKind::FlexCreditBalance => (
-            BillingKindV3::Credits,
-            b.remaining_credits.ok_or(bad.clone())?,
-            None,
-            "credits".to_owned(),
-        ),
+        BillingKind::FlexCreditBalance => {
+            value = b.usd_value.map(|amount| BillingValueV3 {
+                amount,
+                currency: "USD".to_owned(),
+                decimal_places: 2,
+            });
+            (
+                BillingKindV3::Balance,
+                b.remaining_credits.ok_or(bad.clone())?,
+                None,
+                CREDITS.to_owned(),
+            )
+        }
     };
     let decimal_places = decimal_places_for(&currency).ok_or(bad)?;
     Ok(BillingV3 {
@@ -178,13 +212,20 @@ fn billing_v3(b: &Billing) -> Result<BillingV3, ContractError> {
         limit,
         currency,
         decimal_places,
+        value,
     })
 }
 
+/// The non-money billing currency (Codex flex credits).
+const CREDITS: &str = "credits";
+
+/// The metric a billing figure adds to `available_metrics`: `credits` for a figure in
+/// credits, else `extra_usage` (as 1.x: flex credits → credits).
 fn billing_metric(b: &BillingV3) -> MetricId {
-    match b.kind {
-        BillingKindV3::Credits => MetricId::Credits,
-        BillingKindV3::Spend | BillingKindV3::Balance => MetricId::ExtraUsage,
+    if b.currency == CREDITS {
+        MetricId::Credits
+    } else {
+        MetricId::ExtraUsage
     }
 }
 
@@ -318,12 +359,24 @@ impl SnapshotV3 {
                     return Err(Invalid("used_percent"));
                 }
             }
-            if let Some(b) = &p.billing
-                && (!entry.has_metric(billing_metric(b))
-                    || decimal_places_for(&b.currency) != Some(b.decimal_places)
-                    || (b.kind == BillingKindV3::Credits) != (b.currency == "credits"))
-            {
-                return Err(Invalid("billing"));
+            if let Some(b) = &p.billing {
+                if !entry.has_metric(billing_metric(b)) {
+                    return Err(Invalid("billing metric"));
+                }
+                if decimal_places_for(&b.currency) != Some(b.decimal_places) {
+                    return Err(Invalid("billing decimal_places"));
+                }
+                if b.currency == CREDITS && b.kind != BillingKindV3::Balance {
+                    return Err(Invalid("credits only as balance"));
+                }
+                if let Some(v) = &b.value {
+                    if v.currency == CREDITS || decimal_places_for(&v.currency).is_none() {
+                        return Err(Invalid("value currency"));
+                    }
+                    if decimal_places_for(&v.currency) != Some(v.decimal_places) {
+                        return Err(Invalid("value decimal_places"));
+                    }
+                }
             }
             let mut metrics: Vec<MetricId> = Vec::new();
             let billing = p.billing.as_ref().map(billing_metric);
