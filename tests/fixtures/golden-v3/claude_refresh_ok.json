@@ -1,0 +1,72 @@
+{
+  "schema_version": 3,
+  "helper_version": "2.0.0",
+  "generated_at": "2027-01-15T00:00:00Z",
+  "providers": [
+    {
+      "id": "claude",
+      "account": {
+        "key": "8c7c04805c34",
+        "label": "Default",
+        "source": "default",
+        "primary": true
+      },
+      "status": "ok",
+      "failure_kind": null,
+      "message": null,
+      "retry_at": null,
+      "fetched_at": "2027-01-15T00:00:00Z",
+      "stale": false,
+      "plan": "Max 20x",
+      "windows": [
+        {
+          "id": "session",
+          "kind": "session",
+          "label": "Session · 5h",
+          "used_percent": 42.0,
+          "resets_at": "2027-01-15T12:00:00.123456Z",
+          "scope": null
+        },
+        {
+          "id": "weekly",
+          "kind": "weekly",
+          "label": "Weekly · 7d",
+          "used_percent": 18.0,
+          "resets_at": "2027-01-16T11:46:40Z",
+          "scope": null
+        },
+        {
+          "id": "sonnet",
+          "kind": "scoped",
+          "label": "Sonnet",
+          "used_percent": 55.0,
+          "resets_at": "2027-01-17T15:33:20Z",
+          "scope": "Sonnet"
+        },
+        {
+          "id": "fable",
+          "kind": "scoped",
+          "label": "Fable",
+          "used_percent": 73.0,
+          "resets_at": "2027-01-20T00:00:00Z",
+          "scope": "Fable"
+        }
+      ],
+      "billing": {
+        "kind": "spend",
+        "used": 5.0,
+        "limit": 10.0,
+        "currency": "USD",
+        "decimal_places": 2,
+        "value": null
+      },
+      "available_metrics": [
+        "session",
+        "weekly",
+        "sonnet",
+        "fable",
+        "extra_usage"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "schema_version": 3,
+  "helper_version": "2.0.0",
+  "generated_at": "2027-01-15T00:00:00Z",
+  "providers": [
+    {
+      "id": "cursor",
+      "account": {
+        "key": "88f3941df73d",
+        "label": "Default",
+        "source": "default",
+        "primary": true
+      },
+      "status": "ok",
+      "failure_kind": null,
+      "message": null,
+      "retry_at": null,
+      "fetched_at": "2027-01-15T00:00:00Z",
+      "stale": false,
+      "plan": "Pro",
+      "windows": [
+        {
+          "id": "total_usage",
+          "kind": "monthly",
+          "label": "Total Usage",
+          "used_percent": 25.0,
+          "resets_at": "2027-02-01T00:00:00Z",
+          "scope": null
+        },
+        {
+          "id": "auto_usage",
+          "kind": "monthly",
+          "label": "Auto Usage",
+          "used_percent": 30.5,
+          "resets_at": "2027-02-01T00:00:00Z",
+          "scope": null
+        },
+        {
+          "id": "api_usage",
+          "kind": "monthly",
+          "label": "API Usage",
+          "used_percent": 40.0,
+          "resets_at": "2027-02-01T00:00:00Z",
+          "scope": null
+        }
+      ],
+      "billing": null,
+      "available_metrics": [
+        "total_usage",
+        "auto_usage",
+        "api_usage"
+      ]
+    }
+  ]
+}

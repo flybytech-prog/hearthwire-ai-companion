@@ -1,0 +1,58 @@
+{
+  "format": 1,
+  "now": "2027-01-15T00:00:00Z",
+  "synthetic": {
+    "installed": [
+      "codex"
+    ],
+    "reports": [
+      {
+        "provider": "codex",
+        "account": {
+          "home": "/hw-golden/.codex",
+          "label": "Default",
+          "source": "default",
+          "primary": true
+        },
+        "plan": "Pro 20x",
+        "status": "ok",
+        "failure_kind": null,
+        "message": null,
+        "retry_at": null,
+        "fetched_at": "2027-01-15T00:00:00Z",
+        "stale": false,
+        "windows": [
+          {
+            "metric": "session",
+            "label": "Session · 5h",
+            "used_percent": 67.0,
+            "resets_at": "2027-01-16T11:46:40Z"
+          },
+          {
+            "metric": "weekly",
+            "label": "Weekly · 7d",
+            "used_percent": 31.0,
+            "resets_at": "2027-01-15T00:10:00Z"
+          },
+          {
+            "metric": "spark",
+            "label": "Spark",
+            "used_percent": 100,
+            "resets_at": "2027-01-15T00:05:00Z"
+          },
+          {
+            "metric": "spark_weekly",
+            "label": "Spark Weekly",
+            "used_percent": 22.0,
+            "resets_at": null
+          }
+        ],
+        "billing": {
+          "kind": "flex_credit_balance",
+          "remaining_credits": 820,
+          "usd_value": 32.8
+        }
+      }
+    ]
+  }
+}

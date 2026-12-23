@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "now": "2027-01-15T00:00:00Z",
+  "synthetic": {
+    "installed": [
+      "claude"
+    ],
+    "reports": [
+      {
+        "provider": "claude",
+        "account": {
+          "home": "/hw-golden/.claude",
+          "label": "Default",
+          "source": "default",
+          "primary": true
+        },
+        "plan": null,
+        "status": "rate_limited",
+        "failure_kind": "rate_limited",
+        "message": "Claude is rate limited. Try again later.",
+        "retry_at": "2027-01-15T00:05:00Z",
+        "fetched_at": null,
+        "stale": false,
+        "windows": [],
+        "billing": null
+      }
+    ]
+  }
+}
