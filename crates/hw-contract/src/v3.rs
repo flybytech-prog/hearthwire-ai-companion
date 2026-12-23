@@ -106,7 +106,8 @@ pub struct BillingV3 {
     /// ISO 4217, or `credits` (only with kind `balance`).
     pub currency: String,
     pub decimal_places: u8,
-    /// Always printed; `null` for spend kinds and when the worth is not known.
+    /// Always printed; `null` for spend kinds and when the worth is not known (the
+    /// schema refuses a value on a spend: `value only with balance`).
     #[serde(deserialize_with = "present")]
     pub value: Option<BillingValueV3>,
 }
@@ -368,6 +369,9 @@ impl SnapshotV3 {
                 }
                 if b.currency == CREDITS && b.kind != BillingKindV3::Balance {
                     return Err(Invalid("credits only as balance"));
+                }
+                if b.kind != BillingKindV3::Balance && b.value.is_some() {
+                    return Err(Invalid("value only with balance"));
                 }
                 if let Some(v) = &b.value {
                     if v.currency == CREDITS || decimal_places_for(&v.currency).is_none() {
