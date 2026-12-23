@@ -1,0 +1,18 @@
+[package]
+name = "hw-vault"
+description = "Hearthwire 2.0: hw-vault"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rustix.workspace = true
+zeroize.workspace = true
+base64.workspace = true
+hw-core.workspace = true
+hw-sys.workspace = true

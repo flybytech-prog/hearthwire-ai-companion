@@ -1,0 +1,29 @@
+[package]
+name = "hw-sys"
+description = "Hearthwire 2.0: the only crate allowed unsafe (supervised spawn via pre_exec)"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Not `workspace = true`: this is the one crate where `unsafe_code` is not forbidden
+# (033 decision 2). Every other rule of [workspace.lints] is repeated here, plus the
+# unsafe-specific denials. tests/workspace_policy.rs (crate `hearthwire`) checks this table.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
+multiple_unsafe_ops_per_block = "deny"
+print_literal = "deny"
+
+[dependencies]
+rustix.workspace = true

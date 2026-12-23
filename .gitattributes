@@ -39,3 +39,8 @@ secrets export-ignore
 fixtures/live export-ignore
 # Local Claude Code notes, settings and the test lab.
 .claude export-ignore
+/target export-ignore
+# vendor/ ships in the source archive whole (plan §3): the name patterns above
+# (build, .vscode, ...) must not drop a vendored file, or cargo's checksum check fails.
+# -text: no end-of-line conversion either; every byte must match its checksum.
+/vendor/** -export-ignore -text
