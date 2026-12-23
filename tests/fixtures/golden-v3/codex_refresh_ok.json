@@ -53,11 +53,16 @@
         }
       ],
       "billing": {
-        "kind": "credits",
+        "kind": "balance",
         "used": 820,
         "limit": null,
         "currency": "credits",
-        "decimal_places": 0
+        "decimal_places": 0,
+        "value": {
+          "amount": 32.8,
+          "currency": "USD",
+          "decimal_places": 2
+        }
       },
       "available_metrics": [
         "session",
