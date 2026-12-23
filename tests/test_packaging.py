@@ -3727,6 +3727,76 @@ def test_proof_the_cargo_config_guard_must_run_before_the_tools():
     assert "the cargo config guard does not run before the tools" in supply_chain_job_problems(moved)
 
 
+# Task 034 fix round 6 (CI run 51204719463): a `container:` image without git makes actions/checkout
+# download the REST archive, and the archive honours .gitattributes export-ignore (no /.github, no
+# /tests). So every container job that checks out installs git in an earlier step.
+GIT_INSTALL = re.compile(r"(?m)^\s*(?:run: )?[^\n#]*\b(?:pacman -S\w*|apt-get install|apt install|dnf install)\b"
+                         r"[^\n#]*(?<![\w.-])git(?![\w.-])")
+
+
+def _all_steps(body):
+    """Every step of a job body (split at ``- ``, named or not), in order."""
+    if "\n    steps:\n" not in body:
+        return []
+    parts = re.split(r"(?m)^      - ", body.split("\n    steps:\n", 1)[1])
+    return [part for part in parts if part.strip()]
+
+
+def container_checkout_problems(text):
+    """Container jobs that check out before (or without) a step that installs git."""
+    problems = []
+    for job, lines in _jobs(text).items():
+        body = "\n".join(lines)
+        if not re.search(r"(?m)^    container:", body):
+            continue
+        steps = _all_steps(body)
+        checkout = next((i for i, st in enumerate(steps) if re.search(r"uses: actions/checkout@", st)), None)
+        if checkout is None:
+            continue
+        if not any(GIT_INSTALL.search(st) and "uses:" not in st for st in steps[:checkout]):
+            problems.append(f"{job}: checks out in a container without installing git first (archive checkout)")
+    return problems
+
+
+def test_every_container_job_installs_git_before_its_checkout():
+    for path in WORKFLOWS:
+        assert container_checkout_problems(path.read_text(encoding="utf-8")) == [], path.name
+    assert "supply-chain" in [job for job, lines in _jobs(TESTS_WORKFLOW.read_text(encoding="utf-8")).items()
+                              if any(line.startswith("    container:") for line in lines)]
+
+
+def test_proof_a_container_checkout_without_git_first_is_caught():
+    text = TESTS_WORKFLOW.read_text(encoding="utf-8")
+    body = _tests_workflow_jobs()["supply-chain"]
+    head, *steps = body.split("      - name: ")
+    git = next(st for st in steps if GIT_INSTALL.search(st))
+    checkout = next(st for st in steps if "uses: actions/checkout@" in st)
+    problem = ["supply-chain: checks out in a container without installing git first (archive checkout)"]
+    # Dropped.
+    dropped = "      - name: ".join([head, *[st for st in steps if st is not git]])
+    assert container_checkout_problems(text.replace(body, dropped, 1)) == problem
+    # Moved after the checkout.
+    rest = [st for st in steps if st is not git]
+    rest.insert(rest.index(checkout) + 1, git)
+    moved = "      - name: ".join([head, *rest])
+    assert container_checkout_problems(text.replace(body, moved, 1)) == problem
+    # git dropped from the package list.
+    no_git = body.replace(" git rust ", " rust ", 1)
+    assert no_git != body
+    assert container_checkout_problems(text.replace(body, no_git, 1)) == problem
+    # A nameless checkout step first is a checkout too; github or git-lfs is not git.
+    sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+    tiny = ("jobs:\n  x:\n    container: a@sha256:0\n    steps:\n      - uses: actions/checkout@" + sha + " # v7.0.1\n"
+            "      - run: pacman -Syu --noconfirm --needed git\n")
+    assert container_checkout_problems(tiny) == [
+        "x: checks out in a container without installing git first (archive checkout)"]
+    lfs = tiny.replace("      - uses:", "      - run: pacman -S --noconfirm git-lfs github-cli\n      - uses:", 1)
+    assert container_checkout_problems(lfs) != []
+    fixed = tiny.replace("      - uses:", "      - run: dnf install -y git\n      - uses:", 1)
+    assert container_checkout_problems(fixed) == []
+    assert container_checkout_problems(tiny.replace("    container: a@sha256:0\n", "")) == []
+
+
 def test_proof_a_vendored_home_path_is_caught():
     texts = [("vendor/x/src/lib.rs", "// built in /home/builder/x\n"), ("vendor/y/src/lib.rs", "// a@b.example\n"),
              ("vendor/z/src/lib.rs", "// /home/builderx/ is another user\n")]
