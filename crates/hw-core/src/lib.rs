@@ -34,24 +34,35 @@ pub mod test_transport {
     use std::io::{self, Read};
     use std::path::Path;
 
-    /// Reads `name` from the fixture directory `dir`: a regular file (no symlink, checked
-    /// without following one), at most `MAX_FIXTURE_BYTES`. `name` is one plain file name.
+    use rustix::fs::{Mode, OFlags};
+
+    /// Reads `name` from the fixture directory `dir`: a regular file, at most
+    /// `MAX_FIXTURE_BYTES`. `name` is one plain file name. The directory and the file are
+    /// each opened with `O_NOFOLLOW` (no symlink is followed, no check-then-open gap), the
+    /// file without blocking (a FIFO never hangs the run), and the checks are made on the
+    /// opened handle.
     pub fn read_fixture(dir: &Path, name: &str) -> io::Result<Vec<u8>> {
         if name.is_empty() || name.contains('/') || name == "." || name == ".." {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
-        if !fs::symlink_metadata(dir)?.is_dir() {
-            return Err(io::Error::from(io::ErrorKind::InvalidInput));
-        }
-        let path = dir.join(name);
-        let meta = fs::symlink_metadata(&path)?;
+        let dir_fd = rustix::fs::open(
+            dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let file_fd = rustix::fs::openat(
+            &dir_fd,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let file = fs::File::from(file_fd);
+        let meta = file.metadata()?;
         if !meta.file_type().is_file() || meta.len() > MAX_FIXTURE_BYTES {
             return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
         let mut out = Vec::new();
-        fs::File::open(&path)?
-            .take(MAX_FIXTURE_BYTES + 1)
-            .read_to_end(&mut out)?;
+        file.take(MAX_FIXTURE_BYTES + 1).read_to_end(&mut out)?;
         if out.len() as u64 > MAX_FIXTURE_BYTES {
             return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
@@ -78,6 +89,27 @@ pub mod test_transport {
             assert_eq!(read_fixture(&d, "scenario.json").unwrap(), b"{}");
             std::os::unix::fs::symlink(d.join("scenario.json"), d.join("link.json")).unwrap();
             assert!(read_fixture(&d, "link.json").is_err(), "symlink followed");
+            // A symlinked fixture directory is refused too (opened with O_NOFOLLOW).
+            let dir_link = d.with_extension("link");
+            let _ = fs::remove_file(&dir_link);
+            std::os::unix::fs::symlink(&d, &dir_link).unwrap();
+            assert!(
+                read_fixture(&dir_link, "scenario.json").is_err(),
+                "directory symlink followed"
+            );
+            fs::remove_file(&dir_link).unwrap();
+            // A FIFO is not a regular file: refused at once, never waited on.
+            let dfd = rustix::fs::open(&d, rustix::fs::OFlags::RDONLY, rustix::fs::Mode::empty())
+                .unwrap();
+            rustix::fs::mknodat(
+                &dfd,
+                "fifo.json",
+                rustix::fs::FileType::Fifo,
+                rustix::fs::Mode::from_raw_mode(0o600),
+                0,
+            )
+            .unwrap();
+            assert!(read_fixture(&d, "fifo.json").is_err(), "fifo read");
             fs::create_dir(d.join("sub")).unwrap();
             assert!(read_fixture(&d, "sub").is_err(), "directory read");
             for bad in ["", ".", "..", "sub/x", "../scenario.json"] {

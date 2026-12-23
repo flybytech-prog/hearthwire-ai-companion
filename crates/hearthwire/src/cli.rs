@@ -167,13 +167,15 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
             fixtures: None,
         });
     }
-    let providers = providers.as_deref().map(provider_ids).transpose()?;
     let command = if catalog {
         if schema3 {
             return Err(ArgError::SchemaWithCatalog);
         }
+        // 1.x checks the ids only on usage runs (cli.py `_provider_ids` in the usage
+        // branch): `--catalog` ignores the value of `--providers`, even a bad one.
         Command::Catalog
     } else {
+        let providers = providers.as_deref().map(provider_ids).transpose()?;
         Command::Usage { schema3, providers }
     };
     Ok(Args { command, fixtures })
@@ -220,6 +222,19 @@ mod tests {
         assert_eq!(
             p(&["--catalog", "--json", "--providers=claude"]),
             Ok(Command::Catalog)
+        );
+        // 1.x: `--catalog` does not check the ids (cli.py:627 runs only on usage runs).
+        assert_eq!(
+            p(&["--catalog", "--providers=nope,Claude"]),
+            Ok(Command::Catalog)
+        );
+        assert_eq!(
+            p(&["--providers", "nope", "--catalog"]),
+            Ok(Command::Catalog)
+        );
+        assert_eq!(
+            p(&["--catalog", "--providers=a", "--providers=b"]),
+            Err(ArgError::Invalid)
         );
         assert_eq!(
             p(&["--catalog", "--schema=3"]),

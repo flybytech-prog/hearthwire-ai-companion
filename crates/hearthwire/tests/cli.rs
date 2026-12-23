@@ -90,6 +90,28 @@ fn catalog_runs_on_the_system_clock() {
     assert!(rest.ends_with(",\"installed_provider_ids\":[],\"providers\":[]}\n"));
 }
 
+/// 1.x prints the catalog whatever `--providers` says (it checks the ids only on usage
+/// runs, cli.py:627); the value is never echoed.
+#[test]
+fn catalog_ignores_the_providers_value() {
+    for args in [
+        &["--catalog", "--providers=nope"][..],
+        &[
+            "--json",
+            "--catalog",
+            "--providers",
+            "claude,secret-token-value",
+        ][..],
+    ] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(out.stderr.is_empty(), "{args:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.ends_with(",\"installed_provider_ids\":[],\"providers\":[]}\n"));
+        assert!(!text.contains("secret-token-value") && !text.contains("nope"));
+    }
+}
+
 /// Without the feature the test-only flags are unknown options.
 #[cfg(not(feature = "test-transport"))]
 #[test]

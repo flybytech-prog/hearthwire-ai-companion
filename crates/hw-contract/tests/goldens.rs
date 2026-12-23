@@ -338,10 +338,6 @@ fn v3_schema_refuses_rule_breaks() {
             "\"message\": \"Claude says: token abc\"",
         ),
         ("\"failure_kind\": null", "\"failure_kind\": \"transient\""),
-        (
-            "\"fetched_at\": \"2027-01-15T00:00:00Z\"",
-            "\"fetched_at\": null, \"stale\": true",
-        ),
         ("\"retry_at\": null,", ""),
     ];
     for (from, to) in cases {
@@ -349,6 +345,22 @@ fn v3_schema_refuses_rule_breaks() {
         assert_ne!(bad, good, "{from} not found");
         assert!(SnapshotV3::parse(bad.as_bytes()).is_err(), "accepted: {to}");
     }
+    // Stale without fetched_at: two replacements, no duplicate key (review round 1 F1),
+    // refused by that rule and no other (tests/rules.rs has one case per rule).
+    let bad = good
+        .replacen(
+            "\"fetched_at\": \"2027-01-15T00:00:00Z\"",
+            "\"fetched_at\": null",
+            1,
+        )
+        .replacen("\"stale\": false", "\"stale\": true", 1);
+    assert_eq!(bad.matches("\"stale\"").count(), 1);
+    assert_eq!(
+        SnapshotV3::parse(bad.as_bytes()).map(|_| ()),
+        Err(hw_contract::ContractError::Invalid(
+            "stale without fetched_at"
+        ))
+    );
 }
 
 /// Finding (035 build.md): serde_json without its `float_roundtrip` feature parses some
