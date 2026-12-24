@@ -24,7 +24,9 @@
 //!   process of the run whose parent died becomes the helper's child. After each run,
 //!   on the deadline and on a normal exit, those known to be the run's (in its group,
 //!   in a group one of them leads, or started with the run's own `HOME=` entry) are
-//!   killed and reaped; other children are left. `reap_adopted`, at the end of the usage
+//!   killed and reaped; other children are left. A group gets its signal only while
+//!   its leader is an unreaped child of ours (its number cannot be reused before the
+//!   reap; review L9). `reap_adopted`, at the end of the usage
 //!   run, kills and reaps whatever child is left (one that changed its environment).
 //! - `Slots`: at most N runs at once (review L6).
 
@@ -356,7 +358,8 @@ fn kill_and_reap(p: &Proc) {
 /// process. Those known to be the run's, i.e. in the run's group or in a group one of
 /// them leads, or started with the run's own `HOME=` entry (`marker`), are killed with
 /// their groups and reaped, in rounds until none is left (at most `CLEANUP_LIMIT`).
-/// Any other child of this process is left alone.
+/// Any other child of this process is left alone. Whether anything is left comes only
+/// from the list of children: `groups` is only for the membership test (review L9).
 fn contain(group: Pid, marker: Option<&[u8]>) {
     let until = Instant::now() + CLEANUP_LIMIT;
     let mut groups = vec![raw(group)];
@@ -374,12 +377,10 @@ fn contain(group: Pid, marker: Option<&[u8]>) {
             }
             kill_and_reap(&p);
         }
-        for g in groups.iter().filter_map(|g| Pid::from_raw(*g)) {
-            if rustix::process::test_kill_process_group(g).is_ok() {
-                kill_group(g);
-                left = true;
-            }
-        }
+        // No signal to a group by its number here (review L9): its leader may be reaped
+        // already and the number free for another process. The run's group got its kill
+        // in `run` and each escapee group in `kill_and_reap`, both while the leader was
+        // an unreaped child; what was in them is a child of ours now (next round).
         if !left || Instant::now() >= until {
             break;
         }
@@ -1068,6 +1069,73 @@ mod tests {
             "exited=true a=gone b=gone f=alive other_alive=true \
              timed_out=true t=gone final=gone"
         );
+    }
+
+    /// The code of the top-level function that starts with `head` (up to its `}`).
+    fn body<'a>(code: &'a str, head: &str) -> &'a str {
+        let at = code
+            .find(head)
+            .unwrap_or_else(|| panic!("{head} not found"));
+        let rest = &code[at..];
+        &rest[..rest.find("\n}\n").expect("the function's end")]
+    }
+
+    /// Review L9: a process group gets a signal only while its leader is an unreaped
+    /// child of this process, so its number cannot have gone to another process. Once
+    /// a leader is reaped and its group empty, the number is free; a later
+    /// `kill(-N, ...)` could hit a foreign group. So: no probe of a group by number; the
+    /// one `kill_process_group` is in `kill_group`; `kill_group` is called only from
+    /// `kill_and_reap` (before the `waitid` that reaps that leader) and from `run` (never
+    /// after a `child.wait()`); `contain` and `reap_adopted` signal only through
+    /// `kill_and_reap`, i.e. children of the current snapshot, none reaped yet.
+    #[test]
+    fn no_group_is_signalled_after_its_leader_is_reaped() {
+        let src = include_str!("program.rs");
+        let code: String = src[..src.find("#[cfg(test)]").expect("the test module")]
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let code = code.as_str();
+        assert!(
+            !code.contains("test_kill_process_group"),
+            "a group is probed by its number"
+        );
+        assert_eq!(code.matches("kill_process_group(").count(), 1);
+        assert!(body(code, "fn kill_group(").contains("kill_process_group("));
+        assert_eq!(code.matches("rustix::process::kill_process(").count(), 1);
+
+        let kar = body(code, "fn kill_and_reap(");
+        let run = body(code, "pub fn run(");
+        let calls = code.matches("kill_group(").count() - 1; // less `fn kill_group(`
+        assert_eq!(
+            kar.matches("kill_group(").count() + run.matches("kill_group(").count(),
+            calls,
+            "kill_group is called outside kill_and_reap and run"
+        );
+        let reap = kar.find("waitid(").expect("kill_and_reap reaps");
+        assert!(!kar[reap..].contains("kill_"), "a kill after the reap");
+        assert!(kar.contains("rustix::process::kill_process("));
+        for f in ["fn contain(", "pub fn reap_adopted("] {
+            let b = body(code, f);
+            assert!(b.contains("kill_and_reap("), "{f}");
+            assert!(
+                !b.replace("kill_and_reap(", "").contains("kill"),
+                "{f} signals on its own"
+            );
+        }
+        // In `run`: nothing is signalled after a reap of the leader.
+        let waits: Vec<usize> = run.match_indices("child.wait()").map(|(i, _)| i).collect();
+        assert_eq!(waits.len(), 2);
+        for (n, &w) in waits.iter().enumerate() {
+            let after = &run[w..];
+            let upto = if n + 1 < waits.len() {
+                &after[..after.find("return ").expect("the early return")]
+            } else {
+                after
+            };
+            assert!(!upto.contains("kill"), "a kill after child.wait()");
+        }
     }
 
     /// Only absolute folders count; the first executable regular file wins; a folder,
