@@ -838,6 +838,78 @@ mod with_test_transport {
         );
     }
 
+    /// The pids an `antigravity_escapee` run noted, for the checks and the cleanup.
+    fn escapee_pids(home: &Path) -> Vec<i32> {
+        ["kept-env.pid", "no-env.pid"]
+            .iter()
+            .filter_map(|f| {
+                fs::read_to_string(home.join(".gemini/antigravity-cli").join(f))
+                    .ok()?
+                    .trim()
+                    .parse()
+                    .ok()
+            })
+            .collect()
+    }
+
+    /// Whether `pid` still runs (a zombie counts as gone): looked at for up to 3 s.
+    fn still_runs(pid: i32) -> bool {
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_secs(3) {
+            match fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Err(_) => return false,
+                Ok(st)
+                    if st
+                        .rsplit_once(") ")
+                        .is_some_and(|(_, r)| r.starts_with('Z')) =>
+                {
+                    return false;
+                }
+                Ok(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+        true
+    }
+
+    /// Test cleanup: whatever the outcome, a `sleep` left by the fake agy is killed.
+    struct KillLeft(Vec<i32>);
+    impl Drop for KillLeft {
+        fn drop(&mut self) {
+            for pid in &self.0 {
+                let cmd = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+                if cmd.starts_with(b"/usr/bin/sleep") {
+                    let _ = Command::new("/usr/bin/kill")
+                        .args(["-KILL", &pid.to_string()])
+                        .status();
+                }
+            }
+        }
+    }
+
+    /// 037c review M1, end to end: an `agy` that leaves two processes behind in their own
+    /// sessions, both holding its stdout (one keeps its environment, one clears it). The
+    /// answer is read at once (not a 30 s "could not be reached"), and when the helper
+    /// ends, neither process is left: the helper adopted them (subreaper), killed the
+    /// one it could tell to be the run's after the run, and the other at the end of the
+    /// usage run.
+    #[test]
+    fn an_agy_that_leaves_processes_behind() {
+        let t0 = std::time::Instant::now();
+        let ran = run_scenario_in("antigravity_escapee", &["--json", "--schema=3"]);
+        let took = t0.elapsed();
+        let pids = escapee_pids(&ran.scratch.home());
+        let _cleanup = KillLeft(pids.clone());
+        assert_eq!(pids.len(), 2, "the fake agy did not run");
+        assert_eq!(ran.out.status.code(), Some(0));
+        let v = parse_json_value(&ran.out.stdout).unwrap();
+        assert_eq!(v["providers"][0]["id"], "antigravity");
+        assert_eq!(v["providers"][0]["status"], "ok", "{v:?}");
+        assert!(took < std::time::Duration::from_secs(15), "{took:?}");
+        for pid in pids {
+            assert!(!still_runs(pid), "a process agy left is still running");
+        }
+    }
+
     /// 037c multi-account (plan M): the default Codex home (which Omarchy's registry
     /// also lists, as "Main") and a registry account "Work" (its email is never shown).
     /// v3 lists both, one primary; v2 keeps one entry per provider, the first (1.x).
@@ -886,10 +958,14 @@ mod with_test_transport {
         // Each account has its own last-good file.
         let cache = home.join(".cache/hearthwire/limits");
         assert_eq!(fs::read_dir(&cache).unwrap().count(), 2);
-        let out = run_scenario("multi_account", &["--json"]);
-        let v = parse_json_value(&out.stdout).unwrap();
+        // v2 prints one account per provider and reads only that one (review M2): one
+        // usage request, so one last-good file.
+        let ran = run_scenario_in("multi_account", &["--json"]);
+        let v = parse_json_value(&ran.out.stdout).unwrap();
         assert_eq!(v["providers"].as_array().unwrap().len(), 1);
         assert_eq!(v["providers"][0]["provider_id"], "codex");
+        let cache = ran.scratch.home().join(".cache/hearthwire/limits");
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
     }
 
     /// The scan's own positive control: each kind of leak is caught.

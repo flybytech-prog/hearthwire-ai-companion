@@ -245,7 +245,9 @@ mod policy_tests {
             "(os(\"DBUS_SESSION_BUS_ADDRESS\"), os(\"disabled:\"))",
             "pub const TIMEOUT: Duration = Duration::from_secs(30);",
             "pub const MAX_BYTES: usize = 1024 * 1024;",
-            "crate::cache::remove_legacy_antigravity(ctx.dirs, ctx.owner);",
+            "pub const MAX_PARALLEL: usize = 2;",
+            "static RUNS: program::Slots = program::Slots::new(MAX_PARALLEL);",
+            "    let _slot = RUNS.take();\n    let Ok(scratch) = Scratch::create(",
         ] {
             assert!(c.contains(must), "antigravity.rs lacks {must}");
         }
@@ -282,6 +284,28 @@ mod policy_tests {
             "pub const ARGS: [&str; 6] = [\n    \"-p\",\n    \"/usage\",\n    \"--output-format\",\n    \"json\",\n    \"--log-file\",\n    \"/dev/null\",\n];"
         ));
         assert_eq!(c.matches("program::run(").count(), 1);
+    }
+
+    /// 037c review L3: only antigravity.rs runs a program (`hw_core::program`); no other
+    /// module names it, so no other provider can start a process.
+    #[test]
+    fn only_antigravity_runs_a_program() {
+        for (name, src) in SOURCES {
+            if *name != "antigravity.rs" {
+                assert!(!code(src).contains("program::"), "{name}: program::");
+            }
+        }
+    }
+
+    /// 037c review L5 (plan §2.5): every usage run removes 1.x's Antigravity token cache,
+    /// before any account is read.
+    #[test]
+    fn every_usage_run_removes_the_1x_antigravity_cache() {
+        let c = code(include_str!("run.rs"));
+        assert!(c.contains(
+            "    crate::cache::remove_legacy_antigravity(ctx.dirs, ctx.owner);\n    reports_with(\n"
+        ));
+        assert_eq!(c.matches("remove_legacy_antigravity(").count(), 1);
     }
 
     /// 037c: Devin is read-only in every mode (1.x never refreshed its API key): no

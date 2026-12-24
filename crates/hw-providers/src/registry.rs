@@ -11,6 +11,10 @@
 //! - Untrusted values skip the field, not the record: a label that is no valid label (an
 //!   `@`, a control character, too long) is dropped (the neutral label is used instead);
 //!   an entry without an absolute `home` is skipped. At most `MAX_ACCOUNTS` entries.
+//!
+//! PROVISIONAL (037c review M4): the meaning of `home` and `login` (above all `agy.json`'s
+//! `home`, taken as agy's own folder) comes from our Omarchy notes; a read-only look at
+//! Omarchy's installed scripts in a lab VM confirms it (`run.rs` module docs).
 
 use std::path::{Path, PathBuf};
 

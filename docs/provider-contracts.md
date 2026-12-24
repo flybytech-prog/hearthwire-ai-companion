@@ -177,7 +177,9 @@ Accounts (2.0). Each provider lists, in this order:
 1. The env home, when its variable is set to an absolute path:
    `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME`. `source: env`, never
    `primary` (Omarchy selects added accounts by these variables). It comes
-   first because it is the account 1.x read.
+   first because it is the account 1.x read. A variable that names the
+   default folder itself (`CLAUDE_CONFIG_DIR=~/.claude`) is the default
+   account below, not an env account.
 2. The default folder (`~/.claude`, `~/.codex`, `~/.grok`, `~/.cursor`,
    `~/.config/github-copilot`, `~/.local/share/devin`,
    `~/.gemini/antigravity-cli`): `source: default`, `primary: true`. It is
@@ -194,8 +196,19 @@ Accounts (2.0). Each provider lists, in this order:
 The same folder found twice is one account. A registry entry for a folder
 already listed gives it the registry label and `source: omarchy`. It keeps
 its place and its `primary`. Omarchy's `<home>.lock` is then taken before a
-refresh. v3 lists every account. v2 lists one entry per provider: the
-first, which is the account 1.x read.
+refresh. Two Claude accounts whose sign-in file is in the same folder are
+one account too: a registry entry joined that way gives the listed account
+its label, `source: omarchy` and its own `home` (the one Omarchy's lock is
+about). v3 lists and reads every account. v2 lists one entry per provider:
+the first, which is the account 1.x read, and reads only that one, so no
+other account's token is sent and no other `agy` is started.
+
+Provisional (037c review M4): what Omarchy's registry `home` and `login`
+mean comes from our own notes on Omarchy, not yet from Omarchy's installed
+`omarchy-agent-account-state` and `omarchy-agent-usage-agy`. Above all, an
+`agy.json` `home` is taken as agy's own folder (`~/.gemini/antigravity-cli`),
+not as a HOME-like folder that holds it. A read-only look at those scripts
+in an Omarchy lab VM confirms or corrects this before task 038 relies on it.
 
 `providers[].windows[]`:
 
@@ -687,13 +700,32 @@ through Antigravity." The isolation:
 - stdin is closed and stderr dropped. The run gets a new session and 30
   seconds; then its whole process group is killed. At most 1 MiB of output
   is read, and it is never printed or stored.
+- When agy exits, its process group is killed and only what is already in
+  the pipe is read, for 200 ms: a process that left agy's session and keeps
+  the pipe open cannot turn an answer into a timeout.
+- A usage run makes the helper adopt orphans (`PR_SET_CHILD_SUBREAPER`).
+  After every agy run, on a normal exit and at the deadline, what agy left
+  outside its group (a detached helper or server: in a group one of them
+  leads, or started with the run's own `HOME`) is killed and reaped. Other
+  children of the helper are left. At the end of the usage run, every child
+  still left is killed and reaped.
+- At most two agy runs go on at once; the other accounts wait for a slot.
+  Each agy is a whole JavaScript runtime, and up to 17 accounts (16 registry
+  ones and the default) would otherwise start at once.
+- A scratch folder that a killed helper left behind (`agy-<pid>-<n>` of a
+  pid that is gone, a folder of the current user) is removed by the next
+  agy run. A link inside is removed as a link; its target is never entered.
 
 The answer goes through the 1.x mappers above: the summary buckets, else
 the models, and the plan from the paid or current tier. A Google error
 object reports a sign-in problem (401, 403), a rate limit (429 with its
-`retryDelay`) or `transient`. The first such run removes 1.x's
-`antigravity-auth.json` cache and its temporary files from
-`$XDG_CACHE_HOME/hearthwire/`, by exact name only.
+`retryDelay`) or `transient`. Every 2.0 usage run, whether or not it reads
+Antigravity, removes 1.x's `antigravity-auth.json` cache and its temporary
+files from `$XDG_CACHE_HOME/hearthwire/`, by exact name only.
+
+agy's own output is not known yet; the mapping follows the Cloud Code
+answers agy is a client of, and stays provisional until a lab check records
+what agy prints.
 
 ## GitHub Copilot
 

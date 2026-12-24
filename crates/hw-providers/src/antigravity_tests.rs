@@ -310,18 +310,65 @@ fn a_hanging_agy_is_unreachable() {
     );
 }
 
-/// Plan §2.5: an Antigravity run removes 1.x's token cache (the full rules are in
-/// `cache::tests`).
+/// 037c review L6: at most two agy runs at once (`MAX_PARALLEL`). Four accounts read at the
+/// same moment: each fake agy notes how many runs are going on as it starts (its own
+/// file plus the others'), and no count is above two.
 #[test]
-fn a_run_removes_the_1x_token_cache() {
-    let f = fx("agy-old");
-    let app = f.s.join("cache").join(hw_core::storage::APP_DIR);
-    std::fs::create_dir_all(&app).unwrap();
-    std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o700)).unwrap();
-    std::fs::write(app.join(crate::cache::LEGACY_AGY_CACHE), b"{}").unwrap();
-    let r = run_fx(&f);
-    assert_eq!(msg_of(&r), INSTALL_AGY);
-    assert!(!app.join(crate::cache::LEGACY_AGY_CACHE).exists());
+fn at_most_two_agy_runs_at_once() {
+    let f = fx("agy-par");
+    let r = f.rec.display();
+    let answer = summary().to_string();
+    let script = format!(
+        "#!/bin/sh\n\
+         : > {r}/run.$$\n\
+         set -- {r}/run.*\n\
+         printf '%s\\n' \"$#\" >> {r}/counts\n\
+         /usr/bin/sleep 1\n\
+         /usr/bin/rm -f {r}/run.$$\n\
+         printf '%s\\n' '{answer}'\n"
+    );
+    let p = f.bin.join("agy");
+    std::fs::write(&p, script).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let t = Script::default();
+    let mut ctx = context(&t, &f.dirs, ts(NOW), &[]);
+    ctx.search_path = f.bin.display().to_string();
+    let ctx = &ctx;
+    let home = &f.home;
+    let got: Vec<Status> = std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..4)
+            .map(|_| sc.spawn(move || fetch_with(ctx, home, Duration::from_secs(20)).status))
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(got, vec![Status::Ok; 4]);
+    let counts: Vec<usize> = read(&f, "counts")
+        .lines()
+        .map(|l| l.trim().parse().unwrap())
+        .collect();
+    assert_eq!(counts.len(), 4, "{counts:?}");
+    // A literal 2, not `MAX_PARALLEL`: the test pins the number (round 1's CN13 lesson).
+    assert!(counts.iter().all(|n| (1..=2).contains(n)), "{counts:?}");
+}
+
+/// 037c review L8: an answer that also carries a token and an email (fields the mapper
+/// never takes) gives a reading that holds neither; the golden scan proves the same for
+/// the whole run (`antigravity_ok`'s fake agy prints such fields).
+#[test]
+fn extra_fields_of_the_answer_never_reach_the_reading() {
+    let mut answer = summary();
+    answer["response"]["account"] = json!({
+        "email": "me@example",
+        "access_token": "fixture-tok-agy-access",
+    });
+    answer["refresh_token"] = json!("fixture-tok-agy-refresh");
+    answer["paidTier"]["email"] = json!("me@example");
+    let r = outcome(exited(true, answer.to_string().as_bytes()), ts(NOW));
+    assert_eq!(r.status, Status::Ok);
+    let shown = format!("{r:?}");
+    for bad in ["fixture-tok", "@", "token"] {
+        assert!(!shown.contains(bad), "{bad} in {shown}");
+    }
 }
 
 /// 1.x test_antigravity_summary_four_buckets: the first bucket of each kind, fixed
