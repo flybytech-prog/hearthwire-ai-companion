@@ -30,6 +30,9 @@ pub struct Args {
     /// `--http-allow=LIST` as given (design-http-allowlist.md §3: argv only, never env;
     /// given once, never empty). main.rs parses it into `hw_net::HttpAllow`.
     pub http_allow: Option<String>,
+    /// `--refresh=IDS` (plan Q4, 037): the providers whose credential Hearthwire may
+    /// refresh, each once. Empty = read only (the default).
+    pub refresh: Vec<hw_contract::catalog::ProviderId>,
 }
 
 /// The arguments are unknown, repeated, malformed or combined in a way 2.0 refuses.
@@ -101,6 +104,7 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
     let mut schema: Option<String> = None;
     let mut providers: Option<String> = None;
     let mut http_allow: Option<String> = None;
+    let mut refresh: Option<String> = None;
     #[cfg(feature = "test-transport")]
     let mut fixtures: Option<std::path::PathBuf> = None;
     #[cfg(not(feature = "test-transport"))]
@@ -120,6 +124,7 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
                 command: Command::NotYet,
                 fixtures: None,
                 http_allow: None,
+                refresh: Vec::new(),
             });
         }
         // A value option: `--name=VALUE` or `--name VALUE` (VALUE not an option).
@@ -148,6 +153,7 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
             "--catalog" => flag(&mut catalog)?,
             "--schema" if schema.is_none() => schema = Some(value(inline)?),
             "--providers" if providers.is_none() => providers = Some(value(inline)?),
+            "--refresh" if refresh.is_none() => refresh = Some(value(inline)?),
             "--http-allow" if http_allow.is_none() => {
                 let v = value(inline)?;
                 if v.is_empty() {
@@ -177,6 +183,7 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
             || providers.is_some()
             || fixtures.is_some()
             || http_allow.is_some()
+            || refresh.is_some()
         {
             return Err(ArgError::Invalid);
         }
@@ -184,8 +191,14 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
             command: Command::Probe,
             fixtures: None,
             http_allow: None,
+            refresh: Vec::new(),
         });
     }
+    let refresh = refresh
+        .as_deref()
+        .map(provider_ids)
+        .transpose()?
+        .unwrap_or_default();
     let command = if catalog {
         if schema3 {
             return Err(ArgError::SchemaWithCatalog);
@@ -201,6 +214,7 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
         command,
         fixtures,
         http_allow,
+        refresh,
     })
 }
 
@@ -286,6 +300,28 @@ mod tests {
         );
         // An invalid list is the run's business (main.rs), not a usage error.
         assert_eq!(a(&["--http-allow=NOT VALID"]), Ok(Some("NOT VALID".into())));
+    }
+
+    /// 037: `--refresh=IDS`, given once, catalog ids only; default read only.
+    #[test]
+    fn refresh_option() {
+        let r = |args: &[&str]| {
+            let v: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            parse(&v).map(|a| a.refresh)
+        };
+        assert_eq!(r(&["--json"]), Ok(vec![]));
+        assert_eq!(
+            r(&["--refresh=claude,codex,claude", "--json"]),
+            Ok(vec![ProviderId::Claude, ProviderId::Codex])
+        );
+        assert_eq!(r(&["--refresh", "codex"]), Ok(vec![ProviderId::Codex]));
+        assert_eq!(r(&["--refresh="]), Ok(vec![]));
+        assert_eq!(r(&["--refresh=nope"]), Err(ArgError::Invalid));
+        assert_eq!(
+            r(&["--refresh=claude", "--refresh=codex"]),
+            Err(ArgError::Invalid)
+        );
+        assert_eq!(r(&["--refresh"]), Err(ArgError::Invalid));
     }
 
     #[test]

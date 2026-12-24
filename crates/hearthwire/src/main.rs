@@ -1,10 +1,12 @@
 //! hearthwire: the 2.0 helper CLI (plan §2.1, §2.2).
 //!
 //! Task 035: `--catalog` (v2 bytes, as 1.x), and the usage-run surface `--json` (v2) /
-//! `--json --schema=3` wired to hw-contract's serializers. Real provider runs come in 037:
-//! until then a usage run prints one fixed sentence and exits 2. In a `test-transport`
-//! build, `--test-fixtures DIR` gives the clock and, for synthetic scenarios, the
-//! provider results (plan §2.2).
+//! `--json --schema=3` wired to hw-contract's serializers. Task 037a: a usage run reads
+//! the installed providers through hw-providers (Claude and Codex; the others get a fixed
+//! "not implemented" reading and one stderr line). `--refresh=IDS` opts providers in to
+//! credential refresh (read only by default). In a `test-transport` build,
+//! `--test-fixtures DIR` gives the clock, the recorded answers (`transport.json`) and,
+//! for synthetic scenarios, the provider results (plan §2.2); no login shell is run then.
 #![forbid(unsafe_code)]
 
 mod cli;
@@ -16,7 +18,6 @@ use std::process::ExitCode;
 // Declared now so Cargo.lock and vendor/ hold the approved graph (task 034); used from
 // each crate's own phase on.
 use hw_desktop as _;
-use hw_providers as _;
 use hw_update as _;
 use hw_vault as _;
 
@@ -24,7 +25,8 @@ use hw_contract::time::Timestamp;
 
 /// stderr carries fixed sentences only (plan §2.5).
 const NOT_YET: &str = "hearthwire: not yet implemented";
-const USAGE_NOT_YET: &str = "hearthwire: usage runs are not implemented in 2.0 yet";
+/// 037a: some installed providers are not ported yet (their reading is a plain error).
+const PROVIDERS_NOT_YET: &str = "hearthwire: some providers are not implemented in 2.0 yet";
 const BAD_ARGS: &str = "hearthwire: unknown, repeated or invalid option";
 const SCHEMA_WITH_CATALOG: &str = "hearthwire: --schema applies to usage runs only";
 const NO_CLOCK: &str = "hearthwire: the system clock is out of range";
@@ -74,14 +76,132 @@ fn usage_run(
     bytes.map_or(Outcome::Fail(NOT_PRINTED, 1), Outcome::Print)
 }
 
+/// A login shell that is never run (fixture runs: the scenario's HOME only).
+#[cfg(feature = "test-transport")]
+struct NoShell;
+
+#[cfg(feature = "test-transport")]
+impl hw_core::env::ShellRunner for NoShell {
+    fn run(
+        &self,
+        _shell: &std::path::Path,
+        _args: &[&str],
+        _env: &[(std::ffi::OsString, std::ffi::OsString)],
+        _timeout: std::time::Duration,
+    ) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// What a provider run reads with.
+struct RunInputs<'a> {
+    transport: &'a (dyn hw_core::transport::Transport + Sync),
+    env: &'a hw_core::env::LoginShellEnv<'a>,
+    keyring: &'a (dyn hw_core::keyring::KeyringLookup + Sync),
+    now: Timestamp,
+}
+
+/// A usage run on the providers (037a).
+fn provider_run(
+    inputs: &RunInputs<'_>,
+    http_allow: &hw_net::HttpAllow,
+    refresh: &[hw_contract::catalog::ProviderId],
+    schema3: bool,
+    providers: Option<&[hw_contract::catalog::ProviderId]>,
+) -> Outcome {
+    use hw_contract::catalog::ProviderId;
+    let home = inputs.env.home();
+    let installed = discovery::installed(inputs.env, home.as_deref());
+    let wanted: Vec<ProviderId> = ProviderId::ALL
+        .into_iter()
+        .filter(|p| installed.contains(p) && providers.is_none_or(|ids| ids.contains(p)))
+        .collect();
+    let dirs = hw_core::storage::XdgDirs::from_env();
+    let ctx = hw_providers::ctx::Context {
+        transport: inputs.transport,
+        dirs: &dirs,
+        keyring: inputs.keyring,
+        now: inputs.now,
+        refresh: refresh.to_vec(),
+        http_allow,
+        owner: hw_core::storage::Owner::current(),
+        version: env!("CARGO_PKG_VERSION"),
+        lock_rules: hw_core::lock::MkdirRules::DEFAULT,
+        read_lock_timeout: hw_core::lock::DEFAULT_TIMEOUT,
+        memo: hw_providers::ctx::Memo::default(),
+    };
+    let reports = hw_providers::run::reports(&ctx, inputs.env, home.as_deref(), &wanted, schema3);
+    if wanted.iter().any(|p| !hw_providers::run::implemented(*p)) {
+        let _ = writeln!(std::io::stderr(), "{PROVIDERS_NOT_YET}");
+    }
+    let snapshot = hw_contract::model::Snapshot {
+        generated_at: inputs.now,
+        installed,
+        reports,
+    };
+    usage_run(&snapshot, schema3, None)
+}
+
+/// A real usage run: the system clock, the login shell, `secret-tool`, https.
+fn live_run(
+    http_allow: &hw_net::HttpAllow,
+    refresh: &[hw_contract::catalog::ProviderId],
+    schema3: bool,
+    providers: Option<&[hw_contract::catalog::ProviderId]>,
+) -> Outcome {
+    let Some(now) = system_now() else {
+        return Outcome::Fail(NO_CLOCK, 1);
+    };
+    let runner = hw_core::env::StdShellRunner;
+    let env = hw_core::env::LoginShellEnv::from_process(&runner);
+    let secret_tool =
+        hw_core::keyring::SecretTool::find(&env.search_path(), std::env::vars_os().collect());
+    let keyring: &(dyn hw_core::keyring::KeyringLookup + Sync) = match &secret_tool {
+        Some(s) => s,
+        None => &hw_core::keyring::NoKeyring,
+    };
+    let transport = hw_net::HttpsTransport::new();
+    let inputs = RunInputs {
+        transport: &transport,
+        env: &env,
+        keyring,
+        now,
+    };
+    provider_run(&inputs, http_allow, refresh, schema3, providers)
+}
+
+/// A recorded usage run (`--test-fixtures DIR` without synthetic data).
+#[cfg(feature = "test-transport")]
+fn fixture_run(
+    dir: &std::path::Path,
+    now: Timestamp,
+    http_allow: &hw_net::HttpAllow,
+    refresh: &[hw_contract::catalog::ProviderId],
+    schema3: bool,
+    providers: Option<&[hw_contract::catalog::ProviderId]>,
+) -> Outcome {
+    let Ok(transport) = hw_core::test_transport::FixtureTransport::load(dir) else {
+        return Outcome::Fail(BAD_FIXTURES, 2);
+    };
+    let shell = NoShell;
+    let env = hw_core::env::LoginShellEnv::new(hw_core::storage::XdgDirs::from_env(), &shell, None);
+    let inputs = RunInputs {
+        transport: &transport,
+        env: &env,
+        keyring: &hw_core::keyring::NoKeyring,
+        now,
+    };
+    provider_run(&inputs, http_allow, refresh, schema3, providers)
+}
+
 fn run(args: &[std::ffi::OsString]) -> Outcome {
     let args = match cli::parse(args) {
         Ok(a) => a,
         Err(cli::ArgError::Invalid) => return Outcome::Fail(BAD_ARGS, 2),
         Err(cli::ArgError::SchemaWithCatalog) => return Outcome::Fail(SCHEMA_WITH_CATALOG, 2),
     };
-    // Parsed once at start (design §3); every plain-http call of 037 gets `&http_allow`.
-    let _http_allow = match args.http_allow.as_deref().map(hw_net::HttpAllow::parse) {
+    // Parsed once at start (design §3); the providers get `&http_allow` in their context.
+    let http_allow = match args.http_allow.as_deref().map(hw_net::HttpAllow::parse) {
         None => hw_net::HttpAllow::empty(),
         Some(Ok(list)) => list,
         Some(Err(_)) => {
@@ -115,10 +235,21 @@ fn run(args: &[std::ffi::OsString]) -> Outcome {
                 .map_or(Outcome::Fail(NOT_PRINTED, 1), Outcome::Print)
         }
         cli::Command::Usage { schema3, providers } => {
-            match scenario.as_ref().and_then(|s| s.synthetic.as_ref()) {
-                Some(snapshot) => usage_run(snapshot, schema3, providers.as_deref()),
-                // Provider runs (real or recorded) come with the providers in 037.
-                None => Outcome::Fail(USAGE_NOT_YET, 2),
+            let providers = providers.as_deref();
+            match scenario.as_ref() {
+                Some(s) => match s.synthetic.as_ref() {
+                    Some(snapshot) => usage_run(snapshot, schema3, providers),
+                    #[cfg(feature = "test-transport")]
+                    None => match args.fixtures.as_deref() {
+                        Some(dir) => {
+                            fixture_run(dir, s.now, &http_allow, &args.refresh, schema3, providers)
+                        }
+                        None => Outcome::Fail(BAD_FIXTURES, 2),
+                    },
+                    #[cfg(not(feature = "test-transport"))]
+                    None => Outcome::Fail(NOT_YET, 2),
+                },
+                None => live_run(&http_allow, &args.refresh, schema3, providers),
             }
         }
     }

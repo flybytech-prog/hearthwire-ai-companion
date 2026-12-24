@@ -134,14 +134,20 @@ fn the_checker_catches_leaks() {
     );
 }
 
-/// hw-core and hw-net never print: their errors are values with fixed sentences.
+/// hw-core, hw-net and hw-providers never print: their errors are values with fixed
+/// sentences (037: the providers' readings).
 #[test]
 fn the_libraries_print_nothing() {
+    let mut seen = 0;
     for f in non_test_files() {
         let s = f.display().to_string();
-        if !(s.contains("/crates/hw-core/") || s.contains("/crates/hw-net/")) {
+        if !(s.contains("/crates/hw-core/")
+            || s.contains("/crates/hw-net/")
+            || s.contains("/crates/hw-providers/"))
+        {
             continue;
         }
+        seen += usize::from(s.contains("/crates/hw-providers/"));
         let c = code(&non_test(&std::fs::read_to_string(&f).unwrap()));
         for p in [
             "println!",
@@ -155,6 +161,44 @@ fn the_libraries_print_nothing() {
             assert!(!c.contains(p), "{s}: {p}");
         }
     }
+    assert!(seen >= 8, "only {seen} hw-providers files scanned");
+}
+
+/// A sentence-like literal: starts with a capital letter, has a space, ends with `.`.
+fn sentence_like(lit: &str) -> bool {
+    lit.starts_with(|c: char| c.is_ascii_uppercase()) && lit.contains(' ') && lit.ends_with('.')
+}
+
+/// 037: every sentence the providers can show is a vocabulary sentence (hw-contract
+/// `SENTENCES`): a source scan of every string literal in hw-providers' non-test code.
+/// `Message::fixed` refuses any other text, so a typo would silently drop the message;
+/// this test makes it loud. No literal is built with `format!` into a message: the two
+/// templates go through `Message::usage_request_failed` / `token_refresh_failed` only.
+#[test]
+fn provider_sentences_are_vocabulary_sentences() {
+    let mut found = 0;
+    for f in non_test_files() {
+        let s = f.display().to_string();
+        if !s.contains("/crates/hw-providers/") {
+            continue;
+        }
+        let toks = non_test(&std::fs::read_to_string(&f).unwrap());
+        for lit in common::strings(&toks) {
+            if sentence_like(&lit) {
+                found += 1;
+                assert!(
+                    hw_contract::vocab::SENTENCES.contains(&lit.as_str()),
+                    "{s}: {lit:?} is not a vocabulary sentence"
+                );
+            }
+        }
+        let c = code(&toks);
+        assert!(
+            !c.contains("Message::parse"),
+            "{s}: a message parsed from text"
+        );
+    }
+    assert!(found >= 25, "only {found} provider sentences found");
 }
 
 /// Every `message()` in hw-core and hw-net returns a constant: no string literal and no

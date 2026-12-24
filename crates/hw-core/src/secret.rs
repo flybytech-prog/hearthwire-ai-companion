@@ -20,7 +20,9 @@
 //! let _t = s.clone();
 //! ```
 
-use zeroize::Zeroize;
+/// The zeroize trait, for types that hold secrets in their own shape (037: the ordered
+/// JSON tree of a credential file). Re-exported so no other crate needs a zeroize edge.
+pub use zeroize::Zeroize;
 
 /// A zeroize-on-drop wrapper with a redacted `Debug` and no `Display` or `Clone`.
 pub struct Secret<T: Zeroize>(T);

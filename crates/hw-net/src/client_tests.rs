@@ -926,6 +926,20 @@ fn loopback_http_checks_the_port_owner() {
         loopback_http_at(&with_body, &other, me).map(|_| ()),
         Err(NetError::PlainHttpCredential)
     );
+    // ... and so does a query string (036 audit N1: a `?key=` style API).
+    let with_query = Request::get(Target::Override(format!(
+        "http://127.0.0.1:{q}/api?key=fixture-query-key"
+    )));
+    assert!(with_query.carries_data());
+    assert_eq!(
+        loopback_http_at(&with_query, &other, me).map(|_| ()),
+        Err(NetError::PlainHttpCredential)
+    );
+    let empty_query = Request::get(Target::Override(format!("http://127.0.0.1:{q}/api?")));
+    assert!(
+        empty_query.carries_data(),
+        "an empty query is still a query"
+    );
     // No listener at all.
     let none = fake_proc(1, me);
     assert_eq!(

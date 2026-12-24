@@ -160,9 +160,19 @@ impl Request {
         }
     }
 
-    /// True when the request carries a header or a body (possible credentials).
+    /// True when the request carries a header, a body or a query string (possible
+    /// credentials: a `?key=` style API puts its key in the URL; 036 audit N1). A target
+    /// that does not parse counts as carrying data (fail closed).
     pub fn carries_data(&self) -> bool {
-        !self.headers.is_empty() || self.body.is_some()
+        !self.headers.is_empty() || self.body.is_some() || self.target_has_query()
+    }
+
+    fn target_has_query(&self) -> bool {
+        match &self.target {
+            Target::Declared(t) | Target::Override(t) => {
+                Url::parse(t).map_or(true, |u| u.query.is_some())
+            }
+        }
     }
 }
 
@@ -587,6 +597,23 @@ mod tests {
         let shown = format!("{r:?}");
         assert!(!shown.contains("fixture-"), "{shown}");
         assert!(shown.contains("x-session"), "{shown}");
+    }
+
+    /// 036 audit N1: a header, a body or a query string is data; an unparsable target is
+    /// data too (fail closed); a bare URL is not.
+    #[test]
+    fn a_query_string_counts_as_data() {
+        let t = |u: &str| Request::get(Target::Override(u.into()));
+        assert!(!t("http://127.0.0.1:8080/api").carries_data());
+        assert!(t("http://127.0.0.1:8080/api?key=fixture").carries_data());
+        assert!(t("http://127.0.0.1:8080/?").carries_data());
+        assert!(t("not a url").carries_data());
+        let d = Request::get(Target::Declared("https://api.vendor.test/u?x=1".into()));
+        assert!(d.carries_data());
+        let mut h = t("http://127.0.0.1:8080/api");
+        h.headers
+            .push(("authorization", Secret::new("fixture".to_owned())));
+        assert!(h.carries_data());
     }
 
     #[test]

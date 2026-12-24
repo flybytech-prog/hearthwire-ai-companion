@@ -1,13 +1,21 @@
 //! The process-level golden runner (task 035, plan §2.2).
 //!
 //! It spawns the built helper under a cleared environment (no HOME/XDG/bus/display from
-//! the host: only HOME and TMPDIR, both a new scratch folder), feeds it a scenario's
-//! fixture directory with `--test-fixtures`, and compares stdout with the v2 golden
-//! (bytes) or the v3 golden (parsed values, plan Q8a).
+//! the host: only HOME, TMPDIR and XDG_RUNTIME_DIR, all in a new scratch folder), feeds it
+//! a scenario's fixture directory with `--test-fixtures`, and compares stdout with the v2
+//! golden (bytes) or the v3 golden (parsed values, plan Q8a).
+//!
+//! A provider scenario (037) has `transport.json` (the recorded answers) and `home/`, the
+//! fake home copied into the scratch HOME before each run. Names starting with `dot-` are
+//! copied as `.`-names (`.claude/` is git-ignored everywhere, so the fixtures cannot hold
+//! one). The v3 `account.key` is checked against the scratch home's own key (sha256 of the
+//! canonical config folder), then compared as the golden's. Every run's stdout, stderr and
+//! every file the helper wrote (cache, runtime) is scanned for token-like text and emails
+//! (`scan`); the fixture tokens all start with `fixture-tok-`.
 //!
 //! It refuses to run against a helper built without `test-transport`: the probe must
-//! answer with the marker, or the run fails with a message that says so. Provider
-//! scenarios are listed and ignored until 037 brings the providers.
+//! answer with the marker, or the run fails with a message that says so. The scenarios
+//! of the providers 2.0 does not have yet stay listed and ignored (037b/c).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,30 +37,130 @@ fn scenarios_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scenarios")
 }
 
-/// A new, empty scratch folder for one run (HOME and TMPDIR of the child).
-fn scratch(tag: &str) -> PathBuf {
-    let base = std::env::temp_dir().join(format!(
-        "hw-golden-{tag}-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let _ = fs::remove_dir_all(&base);
-    fs::create_dir_all(&base).expect("scratch");
-    base
+/// A new, empty scratch folder for one run: `home/` (HOME), `tmp/` (TMPDIR), `rt/`
+/// (XDG_RUNTIME_DIR, 0700). Removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!(
+            "hw-golden-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        for d in ["home", "tmp", "rt"] {
+            fs::create_dir_all(base.join(d)).expect("scratch");
+        }
+        fs::set_permissions(base.join("rt"), fs::Permissions::from_mode(0o700)).unwrap();
+        Self(base)
+    }
+
+    fn home(&self) -> PathBuf {
+        self.0.join("home")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(feature = "test-transport")]
+/// Copies the fixture tree `from` into `to` (`dot-x` as `.x`; files 0600, folders 0700).
+fn copy_home(from: &Path, to: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name().into_string().unwrap();
+        let name = name
+            .strip_prefix("dot-")
+            .map_or(name.clone(), |n| format!(".{n}"));
+        let dest = to.join(name);
+        let t = e.file_type().unwrap();
+        if t.is_dir() {
+            fs::create_dir_all(&dest).unwrap();
+            fs::set_permissions(&dest, fs::Permissions::from_mode(0o700)).unwrap();
+            copy_home(&e.path(), &dest);
+        } else {
+            assert!(t.is_file(), "fixture homes hold files and folders only");
+            fs::copy(e.path(), &dest).unwrap();
+            fs::set_permissions(&dest, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+}
+
+fn spawn_in(bin: &Path, args: &[&str], s: &Scratch) -> Output {
+    Command::new(bin)
+        .args(args)
+        .env_clear()
+        .env("HOME", s.home())
+        .env("TMPDIR", s.0.join("tmp"))
+        .env("XDG_RUNTIME_DIR", s.0.join("rt"))
+        .current_dir(s.home())
+        .output()
+        .expect("run hearthwire")
 }
 
 fn spawn(bin: &Path, args: &[&str], tag: &str) -> Output {
-    let home = scratch(tag);
-    let out = Command::new(bin)
-        .args(args)
-        .env_clear()
-        .env("HOME", &home)
-        .env("TMPDIR", &home)
-        .current_dir(&home)
-        .output()
-        .expect("run hearthwire");
-    let _ = fs::remove_dir_all(&home);
-    out
+    spawn_in(bin, args, &Scratch::new(tag))
+}
+
+#[cfg(feature = "test-transport")]
+/// Why `text` holds something no output may hold (None = clean): a fixture token, an
+/// email-like `@`, a JWT or bearer header, common token prefixes.
+fn leak(text: &[u8]) -> Option<&'static str> {
+    let t = String::from_utf8_lossy(text);
+    for (p, why) in [
+        ("fixture-tok-", "a fixture token"),
+        ("eyJ", "a JWT"),
+        ("Bearer", "a bearer header"),
+        ("sk-", "an API key prefix"),
+        ("ghp_", "a GitHub token prefix"),
+        ("@", "an email-like address"),
+        ("refresh_token", "a token field"),
+        ("access_token", "a token field"),
+    ] {
+        if t.contains(p) {
+            return Some(why);
+        }
+    }
+    None
+}
+
+#[cfg(feature = "test-transport")]
+/// Every file below `dir` that the run wrote, except the fixture home's own credential
+/// files (`keep`: they hold the fixture tokens by design).
+fn written_files(dir: &Path, keep: &[PathBuf], out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd {
+        let p = e.unwrap().path();
+        let m = fs::symlink_metadata(&p).unwrap();
+        if m.is_dir() {
+            written_files(&p, keep, out);
+        } else if !keep.contains(&p) {
+            out.push(p);
+        }
+    }
+}
+
+#[cfg(feature = "test-transport")]
+/// The output scan (037 slice 8): stdout, stderr and every file the helper wrote.
+fn scan(name: &str, out: &Output, s: &Scratch, credential_files: &[PathBuf]) {
+    for (what, bytes) in [("stdout", &out.stdout), ("stderr", &out.stderr)] {
+        if let Some(why) = leak(bytes) {
+            panic!("{name}: {what} holds {why}");
+        }
+    }
+    let mut files = Vec::new();
+    written_files(&s.0, credential_files, &mut files);
+    for f in files {
+        if let Some(why) = leak(&fs::read(&f).unwrap()) {
+            panic!("{name}: {} holds {why}", f.display());
+        }
+    }
 }
 
 /// The probe: a test-transport build prints exactly the marker line and exits 0.
@@ -75,17 +183,77 @@ fn helper() -> PathBuf {
     bin
 }
 
+/// One scenario run: its output and the scratch folder it ran in (kept for the checks).
 #[cfg(feature = "test-transport")]
-fn run_scenario(name: &str, extra: &[&str]) -> Output {
+struct Ran {
+    out: Output,
+    scratch: Scratch,
+    /// The fixture home's credential files (as copied in).
+    credentials: Vec<PathBuf>,
+}
+
+#[cfg(feature = "test-transport")]
+fn run_scenario_in(name: &str, extra: &[&str]) -> Ran {
     let dir = scenarios_dir().join(name);
     assert!(
         dir.join("scenario.json").is_file(),
-        "scenario {name}: no fixture directory (provider scenarios come with task 037)"
+        "scenario {name}: no fixture directory (the provider is not in 2.0 yet)"
     );
-    let dir = dir.to_str().expect("utf-8 path").to_owned();
-    let mut args = vec!["--test-fixtures", dir.as_str()];
+    let s = Scratch::new(name);
+    let mut credentials = Vec::new();
+    if dir.join("home").is_dir() {
+        copy_home(&dir.join("home"), &s.home());
+        written_files(&s.home(), &[], &mut credentials);
+    }
+    let d = dir.to_str().expect("utf-8 path").to_owned();
+    let mut args = vec!["--test-fixtures", d.as_str()];
     args.extend_from_slice(extra);
-    spawn(&helper(), &args, name)
+    let out = spawn_in(&helper(), &args, &s);
+    Ran {
+        out,
+        scratch: s,
+        credentials,
+    }
+}
+
+#[cfg(feature = "test-transport")]
+fn run_scenario(name: &str, extra: &[&str]) -> Output {
+    run_scenario_in(name, extra).out
+}
+
+/// The config folder of a provider's default account below `home`.
+#[cfg(feature = "test-transport")]
+fn default_home(home: &Path, provider: &str) -> PathBuf {
+    match provider {
+        "claude" => home.join(".claude"),
+        "codex" => home.join(".codex"),
+        other => panic!("no default home for {other}"),
+    }
+}
+
+/// v3: each report's `account.key` must be the scratch home's own key; it is then
+/// replaced by the golden's (the goldens use `/hw-golden/<folder>`).
+#[cfg(feature = "test-transport")]
+fn check_account_keys(name: &str, got: &mut JsonValue, want: &JsonValue, home: &Path) {
+    let n = got["providers"].as_array().map_or(0, Vec::len);
+    assert_eq!(
+        n,
+        want["providers"].as_array().map_or(0, Vec::len),
+        "{name}: providers"
+    );
+    for i in 0..n {
+        let id = got["providers"][i]["id"].as_str().unwrap().to_owned();
+        let dir = fs::canonicalize(default_home(home, &id)).unwrap();
+        let key =
+            hw_contract::model::AccountKey::from_canonical_home(dir.as_os_str().as_encoded_bytes())
+                .unwrap();
+        assert_eq!(
+            got["providers"][i]["account"]["key"].as_str(),
+            Some(key.as_str()),
+            "{name}: account.key is not the key of the scratch home"
+        );
+        got["providers"][i]["account"]["key"] = want["providers"][i]["account"]["key"].clone();
+    }
 }
 
 #[cfg(feature = "test-transport")]
@@ -107,7 +275,16 @@ fn same_value(a: &JsonValue, b: &JsonValue) -> bool {
 #[cfg(feature = "test-transport")]
 /// Runs `scenario` and checks it against the goldens of `golden` (v2 bytes, v3 values).
 fn check(scenario: &str, golden: &str) {
-    let out = run_scenario(scenario, &["--json"]);
+    check_with(scenario, golden, &[]);
+}
+
+#[cfg(feature = "test-transport")]
+fn check_with(scenario: &str, golden: &str, extra: &[&str]) {
+    let mut v2 = vec!["--json"];
+    v2.extend_from_slice(extra);
+    let ran = run_scenario_in(scenario, &v2);
+    scan(scenario, &ran.out, &ran.scratch, &ran.credentials);
+    let out = ran.out;
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -122,7 +299,11 @@ fn check(scenario: &str, golden: &str) {
         String::from_utf8_lossy(&out.stdout)
     );
 
-    let out = run_scenario(scenario, &["--json", "--schema=3"]);
+    let mut v3 = vec!["--json", "--schema=3"];
+    v3.extend_from_slice(extra);
+    let ran = run_scenario_in(scenario, &v3);
+    scan(scenario, &ran.out, &ran.scratch, &ran.credentials);
+    let out = &ran.out;
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -141,6 +322,9 @@ fn check(scenario: &str, golden: &str) {
     .unwrap();
     // The v3 goldens hold the plan's "2.0.0"; the version was checked above.
     got["helper_version"] = want["helper_version"].clone();
+    if !scenario.starts_with("synthetic_") {
+        check_account_keys(scenario, &mut got, &want, &ran.scratch.home());
+    }
     assert!(
         same_value(&got, &want),
         "{scenario}: v3 values differ from golden-v3/{golden}.json\n got: {}",
@@ -244,20 +428,246 @@ mod with_test_transport {
         )
     }
 
-    /// A scenario without synthetic data is a provider scenario: not before 037.
+    /// A scenario without synthetic data is a provider run: an empty home has nothing
+    /// installed (037a; before 037 this exited 2).
     #[test]
-    fn provider_scenarios_are_not_run_yet() {
+    fn an_empty_home_reports_no_providers() {
         let out = run_scenario("clock_only", &["--json"]);
-        assert_eq!(out.status.code(), Some(2));
-        assert!(out.stdout.is_empty());
-        assert_eq!(
-            out.stderr,
-            b"hearthwire: usage runs are not implemented in 2.0 yet\n"
+        assert_eq!(out.status.code(), Some(0));
+        assert!(out.stderr.is_empty());
+        let v = parse_json_value(&out.stdout).unwrap();
+        assert_eq!(v["installed_provider_ids"], JsonValue::Array(vec![]));
+        assert_eq!(v["providers"], JsonValue::Array(vec![]));
+    }
+
+    /// The provider scenarios of 037a: v2 bytes and v3 values equal the goldens.
+    #[test]
+    fn claude_ok() {
+        check("claude_ok", "claude_ok");
+    }
+
+    #[test]
+    fn claude_rate_limited() {
+        check("claude_rate_limited", "claude_rate_limited");
+    }
+
+    #[test]
+    fn claude_schema_changed() {
+        check("claude_schema_changed", "claude_schema_changed");
+    }
+
+    #[test]
+    fn claude_server_error() {
+        check("claude_server_error", "claude_server_error");
+    }
+
+    /// With `--refresh=claude` the 1.x refresh runs under Claude Code's lock: the golden
+    /// bytes, and the credential file holds the new tokens (key order kept), the lock
+    /// folder is gone.
+    #[test]
+    fn claude_refresh_ok() {
+        check_with(
+            "claude_refresh_ok",
+            "claude_refresh_ok",
+            &["--refresh=claude"],
         );
+        let ran = run_scenario_in("claude_refresh_ok", &["--json", "--refresh=claude"]);
+        let home = ran.scratch.home().join(".claude");
+        let saved = fs::read_to_string(home.join(".credentials.json")).unwrap();
+        assert_eq!(
+            saved,
+            r#"{"claudeAiOauth":{"accessToken":"fixture-tok-claude-new","refreshToken":"fixture-tok-claude-r2","expiresAt":1799974800000,"scopes":["user:profile","user:inference"],"subscriptionType":"max","rateLimitTier":"default_claude_max_20x"}}"#
+        );
+        assert!(!home.join(".oauth_refresh.lock").exists());
+    }
+
+    /// Read-only default (plan Q4): the same scenario without `--refresh` never sends the
+    /// refresh token; v2 shows 1.x's sign-in error, v3 `paused`; the file is untouched.
+    #[test]
+    fn claude_refused_token_is_paused_without_refresh() {
+        paused_check("claude_refresh_ok", "claude", &[]);
+    }
+
+    #[test]
+    fn codex_ok() {
+        check("codex_ok", "codex_ok");
+    }
+
+    #[test]
+    fn codex_rate_limited() {
+        check("codex_rate_limited", "codex_rate_limited");
+    }
+
+    #[test]
+    fn codex_schema_changed() {
+        check("codex_schema_changed", "codex_schema_changed");
+    }
+
+    #[test]
+    fn codex_server_error() {
+        check("codex_server_error", "codex_server_error");
+    }
+
+    /// Intentionally changed from 1.x (build-a.md): Codex has no lock of its own, so
+    /// even with `--refresh=codex` a home outside Omarchy's registry is never refreshed
+    /// (037 decision 3, fail closed). golden/codex_refresh_ok.json stays the 1.x record.
+    #[test]
+    fn codex_refresh_ok_fails_closed() {
+        paused_check("codex_refresh_ok", "codex", &[]);
+        paused_check("codex_refresh_ok", "codex", &["--refresh=codex"]);
+    }
+
+    /// A refused token, read only: v2 unauthenticated with "Token expired. Run `<cli>`
+    /// to log in again.", v3 paused (no numbers: nothing was cached), no refresh POST.
+    fn paused_check(scenario: &str, provider: &str, extra: &[&str]) {
+        let sentence = format!("Token expired. Run `{provider}` to log in again.");
+        let mut args = vec!["--json"];
+        args.extend_from_slice(extra);
+        let ran = run_scenario_in(scenario, &args);
+        scan(scenario, &ran.out, &ran.scratch, &ran.credentials);
+        assert_eq!(ran.out.status.code(), Some(0));
+        assert!(ran.out.stderr.is_empty());
+        let v = parse_json_value(&ran.out.stdout).unwrap();
+        let p = &v["providers"][0];
+        assert_eq!(p["status"], "unauthenticated");
+        assert_eq!(p["failure_kind"], "authentication");
+        assert_eq!(p["error_message"], sentence.as_str());
+        for f in &ran.credentials {
+            let name = f.strip_prefix(ran.scratch.home()).unwrap();
+            let orig = scenarios_dir().join(scenario).join("home").join(
+                name.iter()
+                    .map(|c| {
+                        let c = c.to_str().unwrap();
+                        c.strip_prefix('.')
+                            .map_or(c.to_owned(), |n| format!("dot-{n}"))
+                    })
+                    .collect::<PathBuf>(),
+            );
+            assert_eq!(fs::read(f).unwrap(), fs::read(orig).unwrap(), "untouched");
+        }
+        args.push("--schema=3");
+        let out = run_scenario(scenario, &args);
+        let v = parse_json_value(&out.stdout).unwrap();
+        let p = &v["providers"][0];
+        assert_eq!(p["status"], "paused");
+        assert_eq!(p["failure_kind"], "authentication");
+        assert_eq!(p["message"], sentence.as_str());
+        assert_eq!(p["stale"], false);
+        assert_eq!(p["windows"], JsonValue::Array(vec![]));
+    }
+
+    /// An installed provider 2.0 does not have yet: a plain error with no message, and
+    /// one fixed stderr line (037a).
+    #[test]
+    fn a_provider_not_ported_yet() {
+        let ran = run_scenario_in("not_ported_grok", &["--json"]);
+        scan("not_ported_grok", &ran.out, &ran.scratch, &ran.credentials);
+        assert_eq!(ran.out.status.code(), Some(0));
+        assert_eq!(
+            ran.out.stderr,
+            b"hearthwire: some providers are not implemented in 2.0 yet\n"
+        );
+        let v = parse_json_value(&ran.out.stdout).unwrap();
+        assert_eq!(v["installed_provider_ids"], serde_json_array(&["grok"]));
+        let p = &v["providers"][0];
+        assert_eq!(p["provider_id"], "grok");
+        assert_eq!(p["status"], "error");
+        assert_eq!(p["failure_kind"], JsonValue::Null);
+        assert_eq!(p["error_message"], JsonValue::Null);
+        let out = run_scenario("not_ported_grok", &["--json", "--schema=3"]);
+        let v = parse_json_value(&out.stdout).unwrap();
+        assert_eq!(v["providers"][0]["status"], "error");
+        assert_eq!(v["providers"][0]["account"]["label"], "Default");
+    }
+
+    /// The scan's own positive control: each kind of leak is caught.
+    #[test]
+    fn the_output_scan_catches_leaks() {
+        for bad in [
+            &b"fixture-tok-claude-access"[..],
+            b"me@example",
+            b"eyJhbGciOi",
+            b"Authorization: Bearer x",
+            b"sk-proj-1",
+            b"ghp_abc",
+            b"{\"refresh_token\":1}",
+        ] {
+            assert!(leak(bad).is_some(), "{}", String::from_utf8_lossy(bad));
+        }
+        assert_eq!(leak(b"{\"status\":\"ok\"}"), None);
+    }
+
+    /// The last-good cache through the CLI (v3 only): a good run stores the numbers; a
+    /// later failing run in the same home shows them as stale, v2 does not.
+    #[test]
+    fn v3_keeps_the_last_good_numbers_as_stale() {
+        let s = Scratch::new("stale");
+        copy_home(&scenarios_dir().join("codex_ok/home"), &s.home());
+        let fixtures = |n: &str| scenarios_dir().join(n).to_str().unwrap().to_owned();
+        let ok = fixtures("codex_ok");
+        let out = spawn_in(
+            &helper(),
+            &["--test-fixtures", &ok, "--json", "--schema=3"],
+            &s,
+        );
+        assert_eq!(out.status.code(), Some(0));
+        let cache = s.home().join(".cache/hearthwire/limits");
+        let files: Vec<_> = fs::read_dir(&cache).unwrap().collect();
+        assert_eq!(files.len(), 1);
+        // Within 15 s the probe is reused; the clock is fixed, so the server error
+        // scenario gets the stored reading back: ok, fetched_at kept.
+        let err = fixtures("codex_server_error");
+        let out = spawn_in(
+            &helper(),
+            &["--test-fixtures", &err, "--json", "--schema=3"],
+            &s,
+        );
+        let v = parse_json_value(&out.stdout).unwrap();
+        assert_eq!(v["providers"][0]["status"], "ok");
+        // Age the stored reading past the reuse window: now the failure shows the
+        // numbers as stale in v3, and v2 shows the 1.x error with no numbers.
+        let f = files[0].as_ref().unwrap().path();
+        let text = fs::read_to_string(&f).unwrap();
+        fs::write(
+            &f,
+            text.replace("2027-01-15T00:00:00Z", "2027-01-14T23:50:00Z"),
+        )
+        .unwrap();
+        let out = spawn_in(
+            &helper(),
+            &["--test-fixtures", &err, "--json", "--schema=3"],
+            &s,
+        );
+        let v = parse_json_value(&out.stdout).unwrap();
+        let p = &v["providers"][0];
+        assert_eq!(p["status"], "error");
+        assert_eq!(p["stale"], true);
+        assert_eq!(p["fetched_at"], "2027-01-14T23:50:00Z");
+        assert_eq!(p["windows"].as_array().unwrap().len(), 4);
+        let out = spawn_in(&helper(), &["--test-fixtures", &err, "--json"], &s);
+        let v = parse_json_value(&out.stdout).unwrap();
+        assert_eq!(v["providers"][0]["windows"], JsonValue::Array(vec![]));
+        assert_eq!(v["providers"][0]["last_updated"], JsonValue::Null);
+        assert!(leak(&fs::read(&f).unwrap()).is_none(), "the cache file");
     }
 }
 
-/// Every v2 golden has a provider scenario here (pending until 037).
+/// The goldens 037a runs (`with_test_transport`), and the one 2.0 changed on purpose
+/// (`codex_refresh_ok`: fail closed, see `codex_refresh_ok_fails_closed`).
+const RUN: &[&str] = &[
+    "claude_ok",
+    "claude_rate_limited",
+    "claude_refresh_ok",
+    "claude_schema_changed",
+    "claude_server_error",
+    "codex_ok",
+    "codex_rate_limited",
+    "codex_refresh_ok",
+    "codex_schema_changed",
+    "codex_server_error",
+];
+
+/// Every v2 golden is run or listed as pending (037b/c).
 #[test]
 fn every_golden_is_listed() {
     let mut names: Vec<String> = fs::read_dir(repo().join("tests/fixtures/golden"))
@@ -267,7 +677,7 @@ fn every_golden_is_listed() {
         .map(|p| p.file_stem().unwrap().to_str().unwrap().to_owned())
         .collect();
     names.sort();
-    let mut listed: Vec<String> = PENDING.iter().map(|s| (*s).to_owned()).collect();
+    let mut listed: Vec<String> = PENDING.iter().chain(RUN).map(|s| (*s).to_owned()).collect();
     listed.sort();
     assert_eq!(names, listed, "add the new golden's scenario to PENDING");
 }
@@ -275,13 +685,13 @@ fn every_golden_is_listed() {
 macro_rules! pending {
     ($($name:ident),* $(,)?) => {
         const PENDING: &[&str] = &[$(stringify!($name)),*];
-        /// The provider scenarios: their fixture directories (recorded responses, a fake
-        /// home) and the provider code come in 037, which removes the `ignore`.
+        /// The scenarios of the providers 2.0 does not have yet: their fixture
+        /// directories and the provider code come in 037b/c, which remove the `ignore`.
         #[cfg(feature = "test-transport")]
         mod pending_until_037 {
             $(
                 #[test]
-                #[ignore = "pending: provider scenarios run from task 037 on"]
+                #[ignore = "pending: these providers come in 037b/c"]
                 fn $name() {
                     super::check(stringify!($name), stringify!($name));
                 }
@@ -296,16 +706,6 @@ pending!(
     antigravity_refresh_ok,
     antigravity_schema_changed,
     antigravity_server_error,
-    claude_ok,
-    claude_rate_limited,
-    claude_refresh_ok,
-    claude_schema_changed,
-    claude_server_error,
-    codex_ok,
-    codex_rate_limited,
-    codex_refresh_ok,
-    codex_schema_changed,
-    codex_server_error,
     cursor_ok,
     cursor_rate_limited,
     cursor_refresh_ok,
