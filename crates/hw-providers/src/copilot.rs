@@ -4,8 +4,9 @@
 //!   `hosts.json` (the `oauth_token` of the first `github.com` or `github.com:*` entry, in
 //!   file order), then the GitHub CLI's `<config>/gh/hosts.yml` (the `oauth_token` of the
 //!   `github.com:` block), then the keyring item `service="gh:github.com"` (a
-//!   `go-keyring-base64:` value decoded). No program is run for it (never a CLI that
-//!   could prompt), and nothing is ever written.
+//!   `go-keyring-base64:` value decoded). This module runs no program (never `gh` or
+//!   another CLI that could prompt); the keyring lookup is 036's, which runs the
+//!   read-only `secret-tool lookup` (as 1.x did). Nothing is ever written.
 //! - Usage: `GET https://api.github.com/copilot_internal/user`. Windows Credits
 //!   (premium interactions, a monthly window, valid for Copilot in v3), Chat and
 //!   Completions; unlimited and zero-entitlement buckets are not shown.

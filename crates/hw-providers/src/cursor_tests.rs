@@ -379,6 +379,241 @@ fn unreadable_databases_are_no_value() {
     assert!(state_values(&blob, me).access.is_none());
 }
 
+/// A FIFO at `p`. std has no stable `mkfifo` and hw-providers has no rustix, so the tests
+/// use coreutils' `mkfifo` (tests only; the crate's code runs no program).
+fn mkfifo(p: &Path) {
+    let st = std::process::Command::new("mkfifo")
+        .args(["-m", "600"])
+        .arg(p)
+        .status()
+        .unwrap();
+    assert!(st.success(), "mkfifo");
+}
+
+/// `p` with the kernel's ` (deleted)` mark: what `/proc/self/fd/N` reads once the file
+/// the handle holds is unlinked.
+fn deleted_name(p: &Path) -> PathBuf {
+    let mut s = p.as_os_str().to_owned();
+    s.push(" (deleted)");
+    PathBuf::from(s)
+}
+
+fn no_values(v: &StateValues) -> bool {
+    v.access.is_none() && v.refresh.is_none() && v.membership.is_none()
+}
+
+/// `state_values_with` on a thread, with a deadline: a read that hangs (SQLite opening a
+/// FIFO) fails the test. `fifo` is then opened for writing without blocking (O_NONBLOCK,
+/// 0o4000 on Linux), which lets a reader blocked on it go, so no thread is left behind.
+fn values_within(
+    path: &Path,
+    hook: impl FnMut(Step, Option<&Path>) + Send + 'static,
+    fifo: Option<PathBuf>,
+) -> StateValues {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    let me = hw_core::storage::Owner::current();
+    std::thread::spawn(move || {
+        let _ = tx.send(state_values_with(&path, me, hook));
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+        Ok(v) => v,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the read thread panicked"),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            if let Some(f) = fifo {
+                let _ = std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(0o4000)
+                    .open(f);
+            }
+            panic!("the state read hung: SQLite opened a FIFO");
+        }
+    }
+}
+
+/// 037b review M1, proof 1: SQLite opens by name, so a file planted at the name the
+/// checked handle reads as (`<db> (deleted)` once `<db>` is unlinked) must never be read.
+#[test]
+fn the_checked_file_is_never_swapped_for_one_at_the_deleted_name() {
+    let f = fx("cu-plant");
+    make_editor(&f.db, &editor("checked-access", "r", "pro"));
+    let planted = deleted_name(&f.db);
+    let (db, pl) = (f.db.clone(), planted.clone());
+    let v = values_within(
+        &f.db,
+        move |step, _| {
+            if step == Step::Opened {
+                std::fs::remove_file(&db).unwrap();
+                make_editor(&pl, &editor("planted-access", "planted-r", "free"));
+            }
+        },
+        None,
+    );
+    assert!(no_values(&v), "the planted database was read");
+    assert!(planted.exists());
+}
+
+/// 037b review M1, proof 3: a FIFO planted at the deleted name never hangs the run.
+#[test]
+fn the_checked_file_is_never_swapped_for_a_fifo_at_the_deleted_name() {
+    let f = fx("cu-plant-fifo");
+    make_editor(&f.db, &editor("checked-access", "r", "pro"));
+    let planted = deleted_name(&f.db);
+    let (db, pl) = (f.db.clone(), planted.clone());
+    let v = values_within(
+        &f.db,
+        move |step, _| {
+            if step == Step::Opened {
+                std::fs::remove_file(&db).unwrap();
+                mkfifo(&pl);
+            }
+        },
+        Some(planted),
+    );
+    assert!(no_values(&v));
+}
+
+/// A deleted file is not read, even when the deleted name is another link to the same
+/// inode (the ` (deleted)` rule on its own: the same-file check passes here).
+#[test]
+fn the_checked_file_is_not_read_once_deleted() {
+    let f = fx("cu-deleted");
+    make_editor(&f.db, &editor("checked-access", "r", "pro"));
+    let (db, pl) = (f.db.clone(), deleted_name(&f.db));
+    let v = values_within(
+        &f.db,
+        move |step, _| {
+            if step == Step::Opened {
+                std::fs::hard_link(&db, &pl).unwrap();
+                std::fs::remove_file(&db).unwrap();
+            }
+        },
+        None,
+    );
+    assert!(no_values(&v));
+}
+
+/// The same-file check before SQLite's open: another database renamed over the name
+/// after it was taken is refused and never opened. The swap is undone after the reads,
+/// so only the check before the open can see it.
+#[test]
+fn the_checked_file_is_checked_by_name_before_the_open() {
+    let f = fx("cu-pre");
+    make_editor(&f.db, &editor("checked-access", "r", "pro"));
+    let keep = f.db.with_file_name("keep.vscdb");
+    std::fs::hard_link(&f.db, &keep).unwrap();
+    let other = f.db.with_file_name("other.vscdb");
+    make_editor(&other, &editor("planted-access", "planted-r", "free"));
+    let v = values_within(
+        &f.db,
+        move |step, name| match step {
+            Step::Named => std::fs::rename(&other, name.unwrap()).unwrap(),
+            Step::Read => std::fs::rename(&keep, name.unwrap()).unwrap(),
+            _ => {}
+        },
+        None,
+    );
+    assert!(no_values(&v), "the swapped-in database was read");
+}
+
+/// The same-file check before SQLite's open, with a FIFO renamed over the name: refused
+/// by its type and never opened, so nothing hangs.
+#[test]
+fn the_checked_file_is_checked_by_name_before_the_open_a_fifo_never_hangs() {
+    let f = fx("cu-pre-fifo");
+    make_editor(&f.db, &editor("checked-access", "r", "pro"));
+    let fifo = f.db.with_file_name("fifo");
+    mkfifo(&fifo);
+    let v = values_within(
+        &f.db,
+        move |step, name| {
+            if step == Step::Named {
+                std::fs::rename(&fifo, name.unwrap()).unwrap();
+            }
+        },
+        Some(f.db.clone()),
+    );
+    assert!(no_values(&v));
+}
+
+/// The same-file check after the reads: another file renamed over the name between the
+/// check and SQLite's open was read, so the values are dropped.
+#[test]
+fn the_checked_file_is_checked_again_after_the_reads() {
+    let f = fx("cu-post");
+    make_editor(&f.db, &editor("checked-access", "r", "pro"));
+    let other = f.db.with_file_name("other.vscdb");
+    make_editor(&other, &editor("planted-access", "planted-r", "free"));
+    let v = values_within(
+        &f.db,
+        move |step, name| {
+            if step == Step::Checked {
+                std::fs::rename(&other, name.unwrap()).unwrap();
+            }
+        },
+        None,
+    );
+    assert!(
+        no_values(&v),
+        "the values of the swapped-in database were kept"
+    );
+}
+
+/// `SQLITE_OPEN_NOFOLLOW`: a link that appears in the name between the check and the
+/// open is refused (here a folder moved away and linked back, so the name still leads
+/// to the checked file and only NOFOLLOW tells).
+#[test]
+fn the_checked_file_is_never_opened_through_a_new_link() {
+    let f = fx("cu-nofollow");
+    make_editor(&f.db, &editor("checked-access", "r", "pro"));
+    let folder = f.db.parent().unwrap().to_path_buf();
+    let moved = folder.with_file_name("globalStorage.real");
+    let v = values_within(
+        &f.db,
+        move |step, _| {
+            if step == Step::Checked {
+                std::fs::rename(&folder, &moved).unwrap();
+                std::os::unix::fs::symlink(&moved, &folder).unwrap();
+            }
+        },
+        None,
+    );
+    assert!(no_values(&v), "SQLite opened the name through a link");
+    // The link itself is fine for the next run (followed by `foreign::open`).
+    let v = state_values(&f.db, hw_core::storage::Owner::current());
+    assert_eq!(v.access.unwrap().expose(), "checked-access");
+}
+
+/// A database reached through links (a linked folder, a linked file) still reads: the
+/// handle's name has every link resolved. Names with URI characters (`%`, `?`, `#`, a
+/// space, a non-UTF-8 byte) are percent-encoded.
+#[test]
+fn a_database_behind_links_and_odd_names_still_reads() {
+    use std::os::unix::ffi::OsStrExt;
+    let s = scratch("cu-names");
+    let odd = s.join(std::ffi::OsStr::from_bytes(b"odd %3F?#&=+ \xff dir"));
+    let db = odd.join("st ate#1.vscdb");
+    make_editor(&db, &editor("odd-access", "r", "pro"));
+    let me = hw_core::storage::Owner::current();
+    assert_eq!(state_values(&db, me).access.unwrap().expose(), "odd-access");
+    let dir_link = s.join("linked-dir");
+    std::os::unix::fs::symlink(&odd, &dir_link).unwrap();
+    let file_link = s.join("linked.vscdb");
+    std::os::unix::fs::symlink(dir_link.join("st ate#1.vscdb"), &file_link).unwrap();
+    for p in [dir_link.join("st ate#1.vscdb"), file_link] {
+        assert_eq!(
+            state_values(&p, me).access.unwrap().expose(),
+            "odd-access",
+            "{p:?}"
+        );
+    }
+    assert_eq!(
+        sqlite_uri(Path::new("/a b/%?#/é~x-y_z.vscdb")),
+        "file:/a%20b/%25%3F%23/%C3%A9~x-y_z.vscdb?mode=ro&immutable=1"
+    );
+}
+
 /// 1.x test_cursor_refresh_saves_over_a_token_stored_with_whitespace (028 B3): the
 /// stored token is read stripped and sent stripped (2.0 has no save to compare).
 #[test]

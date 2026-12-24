@@ -535,6 +535,19 @@ Any other `401`/`403` still tries one refresh.
 API-key-only documents are detected but cannot read ChatGPT subscription
 usage.
 
+The 2.0 helper reads Codex read-only by default: an access token whose JWT
+expiry has passed is reported `paused` with no request, and so is a token the
+usage request refuses. It refreshes only with `--refresh=codex`, and only
+under a lock that is safe to take. Codex has no lock of its own, so that is
+Omarchy's account lock for the Codex home, taken only when Omarchy's registry
+lists that home. Otherwise, and always for a Secret Service sign-in (its new
+tokens could not be stored), the refresh is skipped and the read-only rule
+applies: a token that has not expired is still used. The 1.x `flock` rule
+described under Grok is not used by 2.0. Under the lock the refresh follows
+the rest of that rule: the source is re-read, at most one `POST` is sent per
+refresh token, and the result is written back with compare-before-write,
+only while the lock is still its own.
+
 ## Cursor
 
 - Auth: `~/.config/Cursor/User/globalStorage/state.vscdb` (plus the legacy
@@ -575,9 +588,14 @@ refresh. An access token whose JWT expiry has passed, or that the usage
 request refuses, is reported `paused` and the next sign-in is tried. After
 the editor and Secret Service logins it also reads the Cursor CLI's file
 login: `$XDG_CONFIG_HOME/cursor/auth.json` (else `~/.config/cursor/auth.json`),
-then `~/.cursor/auth.json`, field `accessToken`. A sealed value there is never
-sent either. While Cursor is writing its database, a read may see the value
-before its last change. The next run reads it again.
+then `~/.cursor/auth.json`, field `accessToken` (or `access_token`). A sealed
+value there is never sent either. While Cursor is writing its database, a
+read may see the value before its last change. The next run reads it again.
+The helper first opens `state.vscdb` itself (a link is followed; it must be a
+regular file of the current user). SQLite then opens it by its resolved name,
+never through a link, and that name must still hold the file the helper
+checked, both before SQLite opens it and after the read; otherwise the
+database gives no value.
 
 ## Antigravity
 
@@ -651,9 +669,10 @@ through to its final target, leaving the link in place; the write is refused
 (`storage`) if the target is missing, is not a regular file, or is not owned
 by the current user.
 
-Claude Code, Codex, and Grok rotate refresh tokens, so each refresh holds a
-per-provider cross-process lock (`flock` on an empty lock file, waiting up to
-30 seconds). Under the lock the helper re-reads the exact credential source.
+In the 1.x helper, Claude Code, Codex, and Grok rotate refresh tokens, so each
+refresh holds a per-provider cross-process lock (`flock` on an empty lock file,
+waiting up to 30 seconds). Under the lock the helper re-reads the exact
+credential source.
 If another process already rotated the tokens, the helper uses them and sends
 no refresh. Otherwise it sends at most one refresh `POST` per refresh token
 and writes the result back with compare-before-write. If that write fails, the
@@ -671,6 +690,18 @@ the Secret Service lookup fails, it reports `storage`. Neither case sends a
 refresh. The usage request
 itself never runs under the lock. Provider CLIs do not take this lock;
 compare-before-write still catches their concurrent writes.
+
+The 2.0 helper reads Grok read-only by default: a token within five minutes
+of its expiry is still used while it has not expired, and an expired or
+refused token is reported `paused` with no refresh. It refreshes only with
+`--refresh=grok`, and never under the 1.x `flock`. The Grok CLI has no known
+lock of its own, so a refresh runs only under Omarchy's account lock for the
+Grok home, taken only when Omarchy's registry lists that home. Otherwise the
+refresh is skipped and the read-only rule applies. If that lock stays busy,
+a token that has not expired is still used; an expired one reports a
+`transient` failure. Under the lock the helper re-reads `auth.json`, sends at
+most one refresh `POST` per refresh token, and writes the result back with
+compare-before-write, only while the lock is still its own.
 
 ## Chat tab
 
