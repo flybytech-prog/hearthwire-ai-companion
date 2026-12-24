@@ -195,6 +195,13 @@ struct Ran {
 
 #[cfg(feature = "test-transport")]
 fn run_scenario_in(name: &str, extra: &[&str]) -> Ran {
+    run_scenario_staged(name, extra, |_| {})
+}
+
+/// `run_scenario_in`; `staged` runs once the fixture home is copied in, right before the
+/// helper starts (037b review L2: the times of a copied file are taken there).
+#[cfg(feature = "test-transport")]
+fn run_scenario_staged(name: &str, extra: &[&str], staged: impl FnOnce(&Scratch)) -> Ran {
     let dir = scenarios_dir().join(name);
     assert!(
         dir.join("scenario.json").is_file(),
@@ -209,7 +216,9 @@ fn run_scenario_in(name: &str, extra: &[&str]) -> Ran {
     let d = dir.to_str().expect("utf-8 path").to_owned();
     let mut args = vec!["--test-fixtures", d.as_str()];
     args.extend_from_slice(extra);
-    let out = spawn_in(&helper(), &args, &s);
+    let bin = helper();
+    staged(&s);
+    let out = spawn_in(&bin, &args, &s);
     // Every scenario run is scanned (037a review L3).
     scan(&format!("{name} {extra:?}"), &out, &s, &credentials);
     Ran {
@@ -593,12 +602,28 @@ mod with_test_transport {
 
     /// Plan §2.5 through the CLI: after a run (and one with `--refresh=cursor`) the
     /// editor's folder holds only `state.vscdb`, byte-equal to the fixture (no `-wal`,
-    /// `-shm` or journal), with the fixture's mtime.
+    /// `-shm` or journal), with the mtime and ctime (to the ns) it had before the run.
     #[test]
     fn cursor_never_writes_the_state_database() {
+        use std::os::unix::fs::MetadataExt;
+        const DB: &str = ".config/Cursor/User/globalStorage/state.vscdb";
+        let times = |p: &Path| {
+            let m = fs::metadata(p).unwrap();
+            (m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())
+        };
         for extra in [&["--json"][..], &["--json", "--refresh=cursor"]] {
-            let ran = run_scenario_in("cursor_ok", extra);
+            let mut before = None;
+            let ran = run_scenario_staged("cursor_ok", extra, |s| {
+                before = Some(times(&s.home().join(DB)));
+                // A write in the same clock tick would keep the times: wait one out.
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            });
             assert_eq!(ran.out.status.code(), Some(0));
+            assert_eq!(
+                Some(times(&ran.scratch.home().join(DB))),
+                before,
+                "{extra:?}: the state database's times changed"
+            );
             let folder = ran.scratch.home().join(".config/Cursor/User/globalStorage");
             let names: Vec<String> = fs::read_dir(&folder)
                 .unwrap()

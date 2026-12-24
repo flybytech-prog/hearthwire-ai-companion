@@ -10,11 +10,22 @@
 //!   value is never sent, and one sealed value seals that whole login. With nothing
 //!   readable left: "Cursor's editor sign-in is encrypted ...".
 //! - `state.vscdb` is opened through `hw_core::foreign::open` (a regular file of the
-//!   session user, a link followed as 1.x) and read by SQLite through that handle
-//!   (`/proc/self/fd/N`) with `mode=ro&immutable=1` and `PRAGMA query_only`: SQLite takes
-//!   no lock and never writes the file, a journal, a `-wal` or a `-shm` (proven by
-//!   `cursor_tests`). The cost of `immutable`: while Cursor is writing, a read may see an
-//!   older value (one not yet out of the `-wal`) or fail; both read as "no value here".
+//!   session user, a link followed as 1.x) and read by SQLite with `mode=ro&immutable=1`
+//!   and `PRAGMA query_only`: SQLite takes no lock and never writes the file, a journal, a
+//!   `-wal` or a `-shm` (proven by `cursor_tests`). The cost of `immutable`: while Cursor
+//!   is writing, a read may see an older value (one not yet out of the `-wal`) or fail;
+//!   both read as "no value here".
+//! - SQLite cannot read a handle: it opens its file by name, and `/proc/self/fd/N` too is
+//!   only a name to it (it follows the link's text; 037b review M1). So the checked handle
+//!   only vouches for its name: the kernel's name of the handle (absolute, every link
+//!   resolved; a deleted file's ` (deleted)` name is refused) must be a regular file with
+//!   the handle's device and inode, before SQLite opens it and again after the reads, and
+//!   SQLite opens that name with `SQLITE_OPEN_NOFOLLOW` (a link that appears in it is
+//!   refused). What is left: whoever can rename entries in the database's folders (the
+//!   session user, as a rule) can swap in another file between the check and SQLite's
+//!   open and swap it back before the second check, or plant a FIFO there that holds the
+//!   open. 1.x had no check at all (`is_file()`, then the open by name), so this is no
+//!   worse than 1.x.
 //! - No refresh in any mode, `--refresh=cursor` included: a refresh would need a write
 //!   (the new access token), so it is always skipped and the read-only rule applies (037
 //!   decision 5): a token whose JWT expiry has not passed (or that has no JWT expiry) is
@@ -22,7 +33,11 @@
 //!   tried (a lapsed editor token gives way to a CLI one that has not lapsed, as
 //!   Omarchy's collector does).
 
+use std::fmt::Write as _;
+use std::fs::File;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use hw_contract::catalog::MetricId;
@@ -69,6 +84,8 @@ pub const SEALED_PREFIX: &str = "cursor-safe-storage:";
 
 /// The URI parameters of every `state.vscdb` open (module docs).
 const SQLITE_URI_PARAMS: &str = "?mode=ro&immutable=1";
+/// The kernel's mark on the name of an open file that was deleted.
+const UNLINKED_MARK: &[u8] = b" (deleted)";
 const SELECT: &str = "SELECT value FROM ItemTable WHERE key = ?1 LIMIT 1";
 
 const QUOTA_CHANGED: &str = "Cursor quota response changed.";
@@ -124,18 +141,80 @@ struct StateValues {
     membership: Option<Secret<String>>,
 }
 
+/// Where `state_values_with` stands (the hook's argument; tests swap files there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// `foreign::open` gave the checked handle.
+    Opened,
+    /// The handle's name was taken.
+    Named,
+    /// The name was checked, right before SQLite opens it.
+    Checked,
+    /// The three values were read, right before the name is checked again.
+    Read,
+}
+
+/// The kernel's name of the open `file` (`/proc/self/fd/N`): absolute, with every link
+/// resolved. `None` for a deleted file (` (deleted)`) or any other text.
+fn name_of(file: &File) -> Option<PathBuf> {
+    let name = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+    (name.is_absolute() && !name.as_os_str().as_bytes().ends_with(UNLINKED_MARK)).then_some(name)
+}
+
+/// True while `name` (its last part not followed) is a regular file with the device and
+/// inode of the open `file`. (The type check is belt and braces: `foreign::open` only
+/// gives a regular file, so an equal inode is one.)
+fn same_file(name: &Path, file: &File) -> bool {
+    let (Ok(at), Ok(held)) = (std::fs::symlink_metadata(name), file.metadata()) else {
+        return false;
+    };
+    at.file_type().is_file() && (at.dev(), at.ino()) == (held.dev(), held.ino())
+}
+
+/// The read-only SQLite URI of an absolute name: every byte outside `A-Za-z0-9-._~/`
+/// as `%HH` (a `%`, `?` or `#` would otherwise end or change the path).
+fn sqlite_uri(name: &Path) -> String {
+    let mut uri = String::from("file:");
+    for &b in name.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            uri.push(char::from(b));
+        } else {
+            let _ = write!(uri, "%{b:02X}");
+        }
+    }
+    uri.push_str(SQLITE_URI_PARAMS);
+    uri
+}
+
 /// Opens `path` read-only (module docs) and reads the sign-in values.
 fn state_values(path: &Path, owner: Owner) -> StateValues {
+    state_values_with(path, owner, |_, _| {})
+}
+
+/// `state_values`; `hook` runs at each `Step` (with the name once there is one).
+fn state_values_with(
+    path: &Path,
+    owner: Owner,
+    mut hook: impl FnMut(Step, Option<&Path>),
+) -> StateValues {
     let Ok(Some(file)) = foreign::open(path, owner) else {
         return StateValues::default();
     };
-    // SQLite opens the file it is handed by its descriptor's path, so the file checked
-    // by `foreign::open` is the file read (no swap in between).
-    let uri = format!("file:/proc/self/fd/{}{SQLITE_URI_PARAMS}", file.as_raw_fd());
+    hook(Step::Opened, None);
+    // SQLite opens by name (module docs): the handle's own name, if it still names it.
+    let Some(name) = name_of(&file) else {
+        return StateValues::default();
+    };
+    hook(Step::Named, Some(&name));
+    if !same_file(&name, &file) {
+        return StateValues::default();
+    }
+    hook(Step::Checked, Some(&name));
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let Ok(conn) = Connection::open_with_flags(&uri, flags) else {
+    let Ok(conn) = Connection::open_with_flags(sqlite_uri(&name), flags) else {
         return StateValues::default();
     };
     if conn.pragma_update(None, "query_only", true).is_err() {
@@ -160,6 +239,11 @@ fn state_values(path: &Path, owner: Owner) -> StateValues {
         membership: get(MEMBERSHIP_KEY),
     };
     drop(conn);
+    hook(Step::Read, Some(&name));
+    // The values count only if the name still holds the checked file.
+    if !same_file(&name, &file) {
+        return StateValues::default();
+    }
     drop(file);
     values
 }

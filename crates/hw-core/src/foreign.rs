@@ -10,7 +10,9 @@
 //!   a regular file of the session user, at most `MAX_BYTES`. It never changes a mode and
 //!   never writes. New in 2.0: the owner check (1.x read any readable file) and the cap.
 //! - `open` (037b): the same open and checks as `read`, no size cap, for a reader that
-//!   reads the file through the handle itself (Cursor's SQLite database).
+//!   opens the file again by name (Cursor's SQLite database). The handle vouches only for
+//!   itself: such a reader must check that the name it opens still holds the handle's
+//!   file (cursor.rs does, before its open and after its reads).
 //! - `stamp`: which sign-in a file holds, without reading it (1.x `file_login_stamp`).
 //! - `replace` (only with refresh on, under the tool's own lock): 1.x
 //!   `atomic_write_private(follow_symlinks=True, expected_text=...)`. A link is followed to
@@ -131,10 +133,14 @@ pub fn read(path: &Path, owner: Owner) -> Result<Option<Secret<Vec<u8>>>, Foreig
 }
 
 /// Opens another tool's file for a reader that reads it itself (037b: Cursor's SQLite
-/// `state.vscdb`, read through `/proc/self/fd/N`, so the file checked here is the file
-/// read): the same open and checks as `read` (a link followed as 1.x, a regular file of
-/// the session user), read-only, with no size cap (the reader reads only what it needs).
-/// `Ok(None)` when it does not exist. Nothing is read or changed here.
+/// `state.vscdb`): the same open and checks as `read` (a link followed as 1.x, a regular
+/// file of the session user), read-only, with no size cap (the reader reads only what it
+/// needs). `Ok(None)` when it does not exist. Nothing is read or changed here.
+///
+/// The checks cover this handle only. SQLite opens its file by name, and it takes even
+/// `/proc/self/fd/N` as a name (it follows the link's text, 037b review M1), so a reader
+/// like that must check that the name it opens still holds this handle's file (device
+/// and inode), before its open and after its reads (cursor.rs `same_file`).
 pub fn open(path: &Path, owner: Owner) -> Result<Option<File>, ForeignError> {
     let Some(fd) = open_fd(path)? else {
         return Ok(None);

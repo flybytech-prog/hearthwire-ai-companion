@@ -127,8 +127,11 @@ mod policy_tests {
         ] {
             let c = src(name);
             assert!(c.contains("foreign::read("), "{name}");
+            // Reading a link's text (Cursor: the handle's name, 037b review M1) reads no
+            // file; every other `std::fs::read*` is a read outside foreign.
+            let c_reads = c.replace("std::fs::read_link(", "");
             assert!(
-                !c.contains("std::fs::read") && !c.contains("fs::File::open"),
+                !c_reads.contains("std::fs::read") && !c.contains("fs::File::open"),
                 "{name}: a read outside foreign"
             );
             let writes = ["claude.rs", "codex.rs", "grok.rs"].contains(&name);
@@ -148,19 +151,31 @@ mod policy_tests {
     /// 037b, plan §2.5 (Cursor write-back removed in every mode): `state.vscdb` is opened
     /// read-only, immutable and `query_only`, through `foreign::open`, and no statement
     /// can write. The runtime proof is in `cursor::tests` (bytes, times, no `-wal`/`-shm`).
+    /// 037b review M1: SQLite opens the handle's own name, never through a link
+    /// (`SQLITE_OPEN_NOFOLLOW`), and that name must hold the checked file before the open
+    /// and after the reads (the runtime proofs: `cursor::tests::the_checked_file_*`).
     #[test]
     fn cursor_reads_sqlite_only_read_only() {
         let c = code(include_str!("cursor.rs"));
         for must in [
             "foreign::open(",
             "OpenFlags::SQLITE_OPEN_READ_ONLY",
+            "OpenFlags::SQLITE_OPEN_NOFOLLOW",
             "\"?mode=ro&immutable=1\"",
             "pragma_update(None, \"query_only\", true)",
             "\"SELECT value FROM ItemTable WHERE key = ?1 LIMIT 1\"",
+            "open_with_flags(sqlite_uri(&name), flags)",
+            "std::fs::read_link(format!(\"/proc/self/fd/{}\", file.as_raw_fd()))",
+            "const UNLINKED_MARK: &[u8] = b\" (deleted)\";",
         ] {
             assert!(c.contains(must), "cursor.rs lacks {must}");
         }
         assert_eq!(c.matches("open_with_flags(").count(), 1, "one SQLite open");
+        assert_eq!(
+            c.matches("if !same_file(&name, &file) {").count(),
+            2,
+            "the same-file check before the open and after the reads"
+        );
         assert_eq!(c.matches("query_row(").count(), 1, "one statement");
         for bad in [
             "SQLITE_OPEN_READ_WRITE",
@@ -185,10 +200,14 @@ mod policy_tests {
         }
     }
 
-    /// 037b: Copilot reads its files and the keyring only: no program is run (a CLI that
-    /// could prompt), no refresh.
+    /// 037b: Copilot reads its files and the keyring only, and never refreshes. copilot.rs
+    /// itself runs no program (no `gh` or other CLI that could prompt). The keyring lookup
+    /// (`ctx.keyring`) is 036's `SecretTool`, which runs the read-only
+    /// `secret-tool lookup service gh:github.com` (5 s timeout, supervised), as 1.x did
+    /// and as Codex and Cursor do (037b review L1; whether it prompts on a locked
+    /// collection is a lab-VM check, build-fix2-b.md).
     #[test]
-    fn copilot_runs_no_program_and_never_refreshes() {
+    fn copilot_runs_no_program_itself_and_never_refreshes() {
         let c = code(include_str!("copilot.rs"));
         for bad in ["Command", "process::", "spawn", "refresh::", "SecretTool"] {
             assert!(!c.contains(bad), "copilot.rs: {bad}");
