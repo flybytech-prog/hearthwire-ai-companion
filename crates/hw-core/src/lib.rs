@@ -2,16 +2,23 @@
 //! environment capture, discovery, strict JSON limits, time and the `Transport` trait
 //! (plan §2.1).
 //!
-//! Task 034: an empty skeleton, except the `test-transport` marker.
+//! Task 036: the foundations that 037-039 build on (plan §2.1, §2.5, revision 3). Each
+//! OS-specific piece sits behind a small trait (`storage::Dirs`, `env::ShellRunner`,
+//! `transport::Transport`); 2.0 has the Linux implementations only.
 #![forbid(unsafe_code)]
 
 // Declared now so Cargo.lock and vendor/ hold the approved graph (task 034); used from
-// each crate's own phase on.
-use rustix as _;
-use serde as _;
-use serde_json as _;
+// a later phase on.
 use time as _;
-use zeroize as _;
+
+pub mod discovery;
+pub mod env;
+pub mod json;
+pub mod lock;
+pub mod secret;
+pub mod storage;
+pub mod transport;
+pub mod url;
 
 /// The fixture transport (plan §2.2). Compiled only with the `test-transport` feature,
 /// which is off by default and in every release build.
@@ -27,8 +34,9 @@ pub mod test_transport {
     pub const PROBE_FLAG: &str = "--test-transport-probe";
     /// The scenario file in a fixture directory (hw_contract::fixture).
     pub const SCENARIO_FILE: &str = "scenario.json";
-    /// The largest fixture file read.
-    pub const MAX_FIXTURE_BYTES: u64 = 1024 * 1024;
+    /// The largest fixture file read: room for answers over the 1 MiB body cap (036:
+    /// the cap test needs a body of `MAX_BODY + 1` bytes).
+    pub const MAX_FIXTURE_BYTES: u64 = 4 * 1024 * 1024;
 
     use std::fs;
     use std::io::{self, Read};
@@ -67,6 +75,94 @@ pub mod test_transport {
             return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
         Ok(out)
+    }
+
+    /// The recorded answers of the fixture transport in a fixture directory.
+    pub const TRANSPORT_FILE: &str = "transport.json";
+
+    use crate::secret::Secret;
+    use crate::transport::{HostSet, MAX_BODY, NetError, Reply, Request, Transport, check_target};
+
+    /// The fixture transport (plan §2.2): answers from `transport.json`
+    /// (`{"responses": [{"method", "url", "status", "headers", "body"} | {"method", "url",
+    /// "fail": "transport" | "cut_short"}]}`), matched by method and the URL rebuilt from
+    /// its parsed parts. It applies the same target rules as hw-net before looking.
+    #[derive(Debug)]
+    pub struct FixtureTransport {
+        responses: Vec<serde_json::Value>,
+    }
+
+    impl FixtureTransport {
+        /// Reads `dir/transport.json` (strict JSON, `MAX_FIXTURE_BYTES`).
+        pub fn load(dir: &Path) -> io::Result<Self> {
+            let bytes = read_fixture(dir, TRANSPORT_FILE)?;
+            let doc = crate::json::parse_object(
+                &bytes,
+                crate::json::Limits {
+                    max_bytes: MAX_FIXTURE_BYTES as usize,
+                    max_depth: 8,
+                },
+            )
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+            let responses = doc
+                .get("responses")
+                .and_then(|r| r.as_array())
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?
+                .clone();
+            Ok(Self { responses })
+        }
+    }
+
+    impl Transport for FixtureTransport {
+        fn send(&self, hosts: &HostSet, request: &Request) -> Result<Reply, NetError> {
+            let url = check_target(hosts, &request.target)?;
+            let want = url.request_string();
+            let r = self
+                .responses
+                .iter()
+                .find(|r| {
+                    r.get("method").and_then(|m| m.as_str()) == Some(request.method.as_str())
+                        && r.get("url").and_then(|u| u.as_str()) == Some(want.as_str())
+                })
+                .ok_or(NetError::NoFixture)?;
+            match r.get("fail").and_then(|f| f.as_str()) {
+                Some("transport") => return Err(NetError::Transport),
+                Some("cut_short") => return Err(NetError::CutShort),
+                Some(_) => return Err(NetError::NoFixture),
+                None => {}
+            }
+            let status = r
+                .get("status")
+                .and_then(|s| s.as_u64())
+                .and_then(|s| u16::try_from(s).ok())
+                .filter(|s| (100..=599).contains(s))
+                .ok_or(NetError::NoFixture)?;
+            if (300..400).contains(&status) {
+                return Err(NetError::Redirect(status));
+            }
+            let body = r
+                .get("body")
+                .and_then(|b| b.as_str())
+                .unwrap_or("")
+                .as_bytes();
+            if body.len() as u64 > MAX_BODY {
+                return Err(NetError::TooLarge);
+            }
+            let headers = r
+                .get("headers")
+                .and_then(|h| h.as_object())
+                .map(|h| {
+                    h.iter()
+                        .filter_map(|(k, v)| Some((k.to_ascii_lowercase(), v.as_str()?.to_owned())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(Reply {
+                status,
+                headers,
+                body: Secret::new(body.to_vec()),
+            })
+        }
     }
 
     #[cfg(test)]
@@ -119,6 +215,88 @@ pub mod test_transport {
             fs::write(d.join("big.json"), big).unwrap();
             assert!(read_fixture(&d, "big.json").is_err(), "over the cap");
             assert!(read_fixture(&d, "missing.json").is_err());
+            fs::remove_dir_all(&d).unwrap();
+        }
+
+        #[test]
+        fn fixture_transport_answers_and_refuses_like_the_real_one() {
+            use super::FixtureTransport;
+            use crate::transport::{HostSet, NetError, Request, Target, Transport};
+            let d = scratch("ft");
+            fs::write(
+                d.join("transport.json"),
+                br#"{"responses":[
+                {"method":"GET","url":"https://api.vendor.test/u","status":200,"headers":{"X-A":"1"},"body":"{\"ok\":true}"},
+                {"method":"GET","url":"https://api.vendor.test/r","status":302,"body":""},
+                {"method":"GET","url":"https://api.vendor.test/t","fail":"transport"},
+                {"method":"GET","url":"https://evil.test/u","status":200,"body":""}]}"#,
+            )
+            .unwrap();
+            let t = FixtureTransport::load(&d).unwrap();
+            let hosts = HostSet {
+                owner: "test",
+                hosts: &["api.vendor.test"],
+            };
+            let send = |u: &str| t.send(&hosts, &Request::get(Target::Declared(u.into())));
+            let r = send("https://api.vendor.test/u").unwrap();
+            assert_eq!(r.status, 200);
+            assert_eq!(r.header("x-a"), Some("1"));
+            assert!(r.json_object().is_ok());
+            assert_eq!(
+                send("https://api.vendor.test/r").map(|_| ()),
+                Err(NetError::Redirect(302))
+            );
+            assert_eq!(
+                send("https://api.vendor.test/t").map(|_| ()),
+                Err(NetError::Transport)
+            );
+            assert_eq!(
+                send("https://api.vendor.test/none").map(|_| ()),
+                Err(NetError::NoFixture)
+            );
+            // The host rule comes first, even when a fixture would answer.
+            assert_eq!(
+                send("https://evil.test/u").map(|_| ()),
+                Err(NetError::HostNotAllowed)
+            );
+            assert_eq!(
+                send("http://api.vendor.test/u").map(|_| ()),
+                Err(NetError::HttpsRequired)
+            );
+            fs::remove_dir_all(&d).unwrap();
+        }
+
+        /// The fixture transport has the real body cap (1 MiB).
+        #[test]
+        fn fixture_transport_caps_the_body() {
+            use super::FixtureTransport;
+            use crate::transport::{HostSet, MAX_BODY, NetError, Request, Target, Transport};
+            let d = scratch("ft-cap");
+            let body = |n: u64| "a".repeat(usize::try_from(n).unwrap());
+            let doc = format!(
+                r#"{{"responses":[{{"method":"GET","url":"https://api.vendor.test/max","status":200,"body":"{}"}},{{"method":"GET","url":"https://api.vendor.test/over","status":200,"body":"{}"}}]}}"#,
+                body(MAX_BODY),
+                body(MAX_BODY + 1)
+            );
+            fs::write(d.join("transport.json"), doc).unwrap();
+            let t = FixtureTransport::load(&d).unwrap();
+            let hosts = HostSet {
+                owner: "test",
+                hosts: &["api.vendor.test"],
+            };
+            let send = |u: &str| t.send(&hosts, &Request::get(Target::Declared(u.into())));
+            assert_eq!(
+                send("https://api.vendor.test/max")
+                    .unwrap()
+                    .body
+                    .expose()
+                    .len() as u64,
+                MAX_BODY
+            );
+            assert_eq!(
+                send("https://api.vendor.test/over").map(|_| ()),
+                Err(NetError::TooLarge)
+            );
             fs::remove_dir_all(&d).unwrap();
         }
     }
