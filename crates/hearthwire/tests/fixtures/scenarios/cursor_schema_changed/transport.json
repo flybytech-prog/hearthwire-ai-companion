@@ -1,0 +1,16 @@
+{
+  "responses": [
+    {
+      "method": "POST",
+      "url": "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+      "status": 200,
+      "body": "{\"enabled\": true}"
+    },
+    {
+      "method": "POST",
+      "url": "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo",
+      "status": 200,
+      "body": "{\"planInfo\": {\"planName\": \"Pro\"}}"
+    }
+  ]
+}

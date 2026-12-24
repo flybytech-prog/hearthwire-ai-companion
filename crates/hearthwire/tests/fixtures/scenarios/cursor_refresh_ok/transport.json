@@ -1,0 +1,22 @@
+{
+  "responses": [
+    {
+      "method": "POST",
+      "url": "https://api2.cursor.sh/oauth/token",
+      "status": 200,
+      "body": "{\"access_token\": \"eyJhbGciOiJub25lIn0.eyJleHAiOjE4MDAwNTc2MDB9.\"}"
+    },
+    {
+      "method": "POST",
+      "url": "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
+      "status": 200,
+      "body": "{\"enabled\": true, \"billingCycleEnd\": \"2027-02-01T00:00:00Z\", \"planUsage\": {\"totalPercentUsed\": 25, \"autoPercentUsed\": 30.5, \"apiPercentUsed\": 40}}"
+    },
+    {
+      "method": "POST",
+      "url": "https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo",
+      "status": 200,
+      "body": "{\"planInfo\": {\"planName\": \"Pro\"}}"
+    }
+  ]
+}

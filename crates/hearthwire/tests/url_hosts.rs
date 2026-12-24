@@ -17,13 +17,20 @@ mod common;
 use common::{Tok, non_test, non_test_files, strings};
 use hw_core::transport::HostSet;
 
-/// Every crate's declared hosts: 037a adds Claude's and Codex's (the other providers
-/// come in 037b/c, the updater in 042); each adds its `HostSet` here.
+/// Every crate's declared hosts: 037a adds Claude's and Codex's, 037b Grok's, Cursor's
+/// and Copilot's (Antigravity and Devin come in 037c, the updater in 042); each adds its
+/// `HostSet` here.
 fn declared() -> Vec<HostSet> {
-    vec![hw_providers::claude::HOSTS, hw_providers::codex::HOSTS]
+    vec![
+        hw_providers::claude::HOSTS,
+        hw_providers::codex::HOSTS,
+        hw_providers::grok::HOSTS,
+        hw_providers::cursor::HOSTS,
+        hw_providers::copilot::HOSTS,
+    ]
 }
 
-/// 037a: the providers' URL constants are found by the scan and each is in its own
+/// 037a/b: the providers' URL constants are found by the scan and each is in its own
 /// provider's set (not only in some set).
 #[test]
 fn provider_urls_are_in_their_own_host_set() {
@@ -31,20 +38,39 @@ fn provider_urls_are_in_their_own_host_set() {
     for (set, urls) in [
         (
             hw_providers::claude::HOSTS,
-            [
+            &[
                 hw_providers::claude::USAGE_URL,
                 hw_providers::claude::REFRESH_URL,
-            ],
+            ][..],
         ),
         (
             hw_providers::codex::HOSTS,
-            [
+            &[
                 hw_providers::codex::USAGE_URL,
                 hw_providers::codex::REFRESH_URL,
             ],
         ),
+        (
+            hw_providers::grok::HOSTS,
+            &[
+                hw_providers::grok::USAGE_URL,
+                hw_providers::grok::SETTINGS_URL,
+                hw_providers::grok::REFRESH_URL,
+            ],
+        ),
+        (
+            hw_providers::cursor::HOSTS,
+            &[
+                hw_providers::cursor::USAGE_URL,
+                hw_providers::cursor::PLAN_URL,
+            ],
+        ),
+        (
+            hw_providers::copilot::HOSTS,
+            &[hw_providers::copilot::USAGE_URL],
+        ),
     ] {
-        for url in urls {
+        for &url in urls {
             assert!(lits.iter().any(|l| l == url), "{url} not found by the scan");
             assert!(violations(&[url.to_owned()], &[set]).is_empty(), "{url}");
         }

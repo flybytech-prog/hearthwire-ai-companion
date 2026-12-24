@@ -9,6 +9,8 @@
 //!   file is a link), opens without blocking (a FIFO never hangs the run), and takes only
 //!   a regular file of the session user, at most `MAX_BYTES`. It never changes a mode and
 //!   never writes. New in 2.0: the owner check (1.x read any readable file) and the cap.
+//! - `open` (037b): the same open and checks as `read`, no size cap, for a reader that
+//!   reads the file through the handle itself (Cursor's SQLite database).
 //! - `stamp`: which sign-in a file holds, without reading it (1.x `file_login_stamp`).
 //! - `replace` (only with refresh on, under the tool's own lock): 1.x
 //!   `atomic_write_private(follow_symlinks=True, expected_text=...)`. A link is followed to
@@ -73,7 +75,8 @@ const READ_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NOCTTY)
     .union(OFlags::CLOEXEC);
 
-fn checked(fd: OwnedFd, owner: Owner) -> Result<(File, u64), ForeignError> {
+/// A regular file of the session user (any size), with its size.
+fn ours(fd: OwnedFd, owner: Owner) -> Result<(File, u64), ForeignError> {
     let st = rustix::fs::fstat(&fd).map_err(|_| ForeignError::Io)?;
     if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
         return Err(ForeignError::WrongType);
@@ -82,10 +85,16 @@ fn checked(fd: OwnedFd, owner: Owner) -> Result<(File, u64), ForeignError> {
         return Err(ForeignError::NotOwned);
     }
     let size = u64::try_from(st.st_size).unwrap_or(u64::MAX);
+    Ok((File::from(fd), size))
+}
+
+/// `ours`, at most `MAX_BYTES`.
+fn checked(fd: OwnedFd, owner: Owner) -> Result<(File, u64), ForeignError> {
+    let (file, size) = ours(fd, owner)?;
     if size > MAX_BYTES {
         return Err(ForeignError::TooLarge);
     }
-    Ok((File::from(fd), size))
+    Ok((file, size))
 }
 
 /// Reads at most `MAX_BYTES` into a buffer sized up front (no reallocation copies of the
@@ -102,16 +111,35 @@ fn read_all(file: File, size: u64) -> Result<Secret<Vec<u8>>, ForeignError> {
     Ok(out)
 }
 
+/// Opens another tool's file read-only, following a link as 1.x did, without blocking.
+fn open_fd(path: &Path) -> Result<Option<OwnedFd>, ForeignError> {
+    match rustix::fs::open(path, READ_FLAGS, Mode::empty()) {
+        Ok(fd) => Ok(Some(fd)),
+        Err(Errno::NOENT) => Ok(None),
+        Err(Errno::LOOP | Errno::NOTDIR) => Err(ForeignError::WrongType),
+        Err(_) => Err(ForeignError::Io),
+    }
+}
+
 /// Reads another tool's file (module docs). `Ok(None)` when it does not exist.
 pub fn read(path: &Path, owner: Owner) -> Result<Option<Secret<Vec<u8>>>, ForeignError> {
-    let fd = match rustix::fs::open(path, READ_FLAGS, Mode::empty()) {
-        Ok(fd) => fd,
-        Err(Errno::NOENT) => return Ok(None),
-        Err(Errno::LOOP | Errno::NOTDIR) => return Err(ForeignError::WrongType),
-        Err(_) => return Err(ForeignError::Io),
+    let Some(fd) = open_fd(path)? else {
+        return Ok(None);
     };
     let (file, size) = checked(fd, owner)?;
     read_all(file, size).map(Some)
+}
+
+/// Opens another tool's file for a reader that reads it itself (037b: Cursor's SQLite
+/// `state.vscdb`, read through `/proc/self/fd/N`, so the file checked here is the file
+/// read): the same open and checks as `read` (a link followed as 1.x, a regular file of
+/// the session user), read-only, with no size cap (the reader reads only what it needs).
+/// `Ok(None)` when it does not exist. Nothing is read or changed here.
+pub fn open(path: &Path, owner: Owner) -> Result<Option<File>, ForeignError> {
+    let Some(fd) = open_fd(path)? else {
+        return Ok(None);
+    };
+    ours(fd, owner).map(|(file, _)| Some(file))
 }
 
 /// True when `path` does not exist, following links (1.x `signed_out_file`: a dangling
@@ -281,6 +309,46 @@ mod tests {
         std::fs::write(&big, vec![b' '; usize::try_from(MAX_BYTES).unwrap() + 1]).unwrap();
         assert_eq!(read(&big, me).map(|_| ()), Err(ForeignError::TooLarge));
         assert_eq!(ForeignError::Changed.message(), MSG_FOREIGN_CHANGED);
+    }
+
+    /// 037b: `open` checks as `read` does (link followed, regular files of the session
+    /// user only), has no size cap, and changes nothing.
+    #[test]
+    fn open_checks_like_read_without_the_cap() {
+        let s = scratch("foreign-open");
+        let me = Owner::current();
+        let f = s.join("state.vscdb");
+        std::fs::write(&f, vec![b'x'; usize::try_from(MAX_BYTES).unwrap() + 1]).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let before = std::fs::metadata(&f).unwrap();
+        let got = open(&f, me).unwrap().unwrap();
+        let st = rustix::fs::fstat(&got).unwrap();
+        assert_eq!(st.st_ino, before.ino());
+        assert_eq!(mode(&f), 0o644);
+        let l = s.join("link.vscdb");
+        symlink(&f, &l).unwrap();
+        assert!(open(&l, me).unwrap().is_some());
+        assert!(open(&s.join("missing"), me).unwrap().is_none());
+        assert_eq!(open(&s, me).map(|_| ()), Err(ForeignError::WrongType));
+        assert_eq!(
+            open(&f, Owner(me.0.wrapping_add(1))).map(|_| ()),
+            Err(ForeignError::NotOwned)
+        );
+        let after = std::fs::metadata(&f).unwrap();
+        assert_eq!(
+            (
+                after.mtime(),
+                after.mtime_nsec(),
+                after.ctime(),
+                after.ctime_nsec()
+            ),
+            (
+                before.mtime(),
+                before.mtime_nsec(),
+                before.ctime(),
+                before.ctime_nsec()
+            )
+        );
     }
 
     #[test]

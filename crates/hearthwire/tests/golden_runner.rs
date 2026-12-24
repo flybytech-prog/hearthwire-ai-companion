@@ -16,7 +16,7 @@
 //!
 //! It refuses to run against a helper built without `test-transport`: the probe must
 //! answer with the marker, or the run fails with a message that says so. The scenarios
-//! of the providers 2.0 does not have yet stay listed and ignored (037b/c).
+//! of the providers 2.0 does not have yet stay listed and ignored (037c).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -230,6 +230,9 @@ fn default_home(home: &Path, provider: &str) -> PathBuf {
     match provider {
         "claude" => home.join(".claude"),
         "codex" => home.join(".codex"),
+        "grok" => home.join(".grok"),
+        "cursor" => home.join(".cursor"),
+        "copilot" => home.join(".config/github-copilot"),
         other => panic!("no default home for {other}"),
     }
 }
@@ -246,7 +249,10 @@ fn check_account_keys(name: &str, got: &mut JsonValue, want: &JsonValue, home: &
     );
     for i in 0..n {
         let id = got["providers"][i]["id"].as_str().unwrap().to_owned();
-        let dir = fs::canonicalize(default_home(home, &id)).unwrap();
+        // As the helper: the canonical folder, or the path as given when it does not
+        // exist (Cursor's `~/.cursor` with only the editor's database).
+        let given = default_home(home, &id);
+        let dir = fs::canonicalize(&given).unwrap_or(given);
         let key =
             hw_contract::model::AccountKey::from_canonical_home(dir.as_os_str().as_encoded_bytes())
                 .unwrap();
@@ -518,6 +524,192 @@ mod with_test_transport {
         paused_check("codex_refresh_ok", "codex", &["--refresh=codex"]);
     }
 
+    /// The provider scenarios of 037b: Grok.
+    #[test]
+    fn grok_ok() {
+        check("grok_ok", "grok_ok");
+    }
+
+    #[test]
+    fn grok_rate_limited() {
+        check("grok_rate_limited", "grok_rate_limited");
+    }
+
+    #[test]
+    fn grok_server_error() {
+        check("grok_server_error", "grok_server_error");
+    }
+
+    #[test]
+    fn grok_schema_changed() {
+        check("grok_schema_changed", "grok_schema_changed");
+    }
+
+    /// 028 B2: a weekly period without a percent is a changed response, not 0 %.
+    #[test]
+    fn grok_missing_percent() {
+        check("grok_missing_percent", "grok_missing_percent");
+    }
+
+    /// Intentionally changed from 1.x (build-b.md): Grok has no lock of its own, so even
+    /// with `--refresh=grok` a home outside Omarchy's registry is never refreshed (037
+    /// decision 3, fail closed); the refused token is paused (decision 5).
+    /// golden/grok_refresh_ok.json stays the 1.x record.
+    #[test]
+    fn grok_refresh_ok_fails_closed() {
+        paused_check("grok_refresh_ok", "grok", &[]);
+        paused_check("grok_refresh_ok", "grok", &["--refresh=grok"]);
+    }
+
+    /// The provider scenarios of 037b: Cursor (read only in every mode).
+    #[test]
+    fn cursor_ok() {
+        check("cursor_ok", "cursor_ok");
+    }
+
+    #[test]
+    fn cursor_rate_limited() {
+        check("cursor_rate_limited", "cursor_rate_limited");
+    }
+
+    #[test]
+    fn cursor_server_error() {
+        check("cursor_server_error", "cursor_server_error");
+    }
+
+    #[test]
+    fn cursor_schema_changed() {
+        check("cursor_schema_changed", "cursor_schema_changed");
+    }
+
+    /// Intentionally changed from 1.x (plan §2.5, build-b.md): Cursor is never refreshed
+    /// (a refresh would write the editor's database), so an expired token is paused, with
+    /// and without `--refresh=cursor`. golden/cursor_refresh_ok.json stays the 1.x record.
+    #[test]
+    fn cursor_refresh_ok_is_paused_in_every_mode() {
+        paused_check("cursor_refresh_ok", "cursor", &[]);
+        paused_check("cursor_refresh_ok", "cursor", &["--refresh=cursor"]);
+    }
+
+    /// Plan §2.5 through the CLI: after a run (and one with `--refresh=cursor`) the
+    /// editor's folder holds only `state.vscdb`, byte-equal to the fixture (no `-wal`,
+    /// `-shm` or journal), with the fixture's mtime.
+    #[test]
+    fn cursor_never_writes_the_state_database() {
+        for extra in [&["--json"][..], &["--json", "--refresh=cursor"]] {
+            let ran = run_scenario_in("cursor_ok", extra);
+            assert_eq!(ran.out.status.code(), Some(0));
+            let folder = ran.scratch.home().join(".config/Cursor/User/globalStorage");
+            let names: Vec<String> = fs::read_dir(&folder)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            assert_eq!(names, ["state.vscdb"], "{extra:?}");
+            let orig = scenarios_dir()
+                .join("cursor_ok")
+                .join("home")
+                .join("dot-config/Cursor/User/globalStorage/state.vscdb");
+            assert_eq!(
+                fs::read(folder.join("state.vscdb")).unwrap(),
+                fs::read(orig).unwrap()
+            );
+        }
+    }
+
+    /// Plan §1 C (030): the Cursor CLI's `~/.cursor/auth.json` alone reads like the
+    /// editor's sign-in (the same numbers as `cursor_ok`).
+    #[test]
+    fn cursor_cli_auth_json_alone() {
+        let v2 = run_scenario("cursor_cli_auth", &["--json"]);
+        let want = fs::read(repo().join("tests/fixtures/golden/cursor_ok.json")).unwrap();
+        assert!(v2.stdout == want, "{}", String::from_utf8_lossy(&v2.stdout));
+    }
+
+    /// Copilot has no 1.x goldens: its scenarios check the values here. The Credits
+    /// window is valid in v3 (037a rule: only Codex credits are billing only).
+    #[test]
+    fn copilot_ok() {
+        let out = run_scenario("copilot_ok", &["--json"]);
+        assert_eq!(out.status.code(), Some(0));
+        assert!(out.stderr.is_empty());
+        let v = parse_json_value(&out.stdout).unwrap();
+        assert_eq!(v["installed_provider_ids"], serde_json_array(&["copilot"]));
+        let p = &v["providers"][0];
+        assert_eq!(p["status"], "ok");
+        assert_eq!(p["plan"], "Individual Pro");
+        let w: Vec<(String, f64, String)> = p["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| {
+                (
+                    w["kind"].as_str().unwrap().to_owned(),
+                    w["used_percent"].as_f64().unwrap(),
+                    w["resets_at"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        let reset = "2027-02-01T00:00:00+00:00".to_owned();
+        assert_eq!(
+            w,
+            [
+                ("credits".to_owned(), 25.0, reset.clone()),
+                ("completions".to_owned(), 25.0, reset)
+            ]
+        );
+        let ran = run_scenario_in("copilot_ok", &["--json", "--schema=3"]);
+        let v = parse_json_value(&ran.out.stdout).unwrap();
+        let p = &v["providers"][0];
+        assert_eq!(p["status"], "ok");
+        assert_eq!(p["windows"][0]["id"], "credits");
+        assert_eq!(p["windows"][0]["kind"], "monthly");
+        assert_eq!(p["windows"][0]["resets_at"], "2027-02-01T00:00:00Z");
+        let dir = fs::canonicalize(default_home(&ran.scratch.home(), "copilot")).unwrap();
+        let key =
+            hw_contract::model::AccountKey::from_canonical_home(dir.as_os_str().as_encoded_bytes())
+                .unwrap();
+        assert_eq!(p["account"]["key"].as_str(), Some(key.as_str()));
+    }
+
+    /// 030 item 4 through the CLI: a 403 with `X-RateLimit-Remaining: 0` is rate limited
+    /// until the reset; the server's text never reaches the output.
+    #[test]
+    fn copilot_rate_limited() {
+        let out = run_scenario("copilot_rate_limited", &["--json"]);
+        let v = parse_json_value(&out.stdout).unwrap();
+        let p = &v["providers"][0];
+        assert_eq!(p["status"], "rate_limited");
+        assert_eq!(p["failure_kind"], "rate_limited");
+        assert_eq!(
+            p["error_message"],
+            "GitHub Copilot is rate limited. Try again later."
+        );
+        assert_eq!(p["retry_at"], "2027-01-15T00:10:00+00:00");
+    }
+
+    /// A refused GitHub token is the 1.x sign-in error (not `paused`: GitHub tokens have
+    /// no refresh), and the sign-in file is untouched.
+    #[test]
+    fn copilot_unauthenticated() {
+        let ran = run_scenario_in("copilot_unauthenticated", &["--json"]);
+        let v = parse_json_value(&ran.out.stdout).unwrap();
+        let p = &v["providers"][0];
+        assert_eq!(p["status"], "unauthenticated");
+        assert_eq!(p["failure_kind"], "authentication");
+        assert_eq!(
+            p["error_message"],
+            "GitHub token expired. Run `gh auth login` again."
+        );
+        let orig = scenarios_dir()
+            .join("copilot_unauthenticated")
+            .join("home")
+            .join("dot-config/github-copilot/apps.json");
+        assert_eq!(
+            fs::read(&ran.credentials[0]).unwrap(),
+            fs::read(orig).unwrap()
+        );
+    }
+
     /// A refused token, read only: v2 unauthenticated and v3 paused, both with the one
     /// `PAUSED` sentence (037 decision 6; v3 has no numbers: nothing was cached), no
     /// refresh POST.
@@ -559,23 +751,23 @@ mod with_test_transport {
     }
 
     /// An installed provider 2.0 does not have yet: a plain error with no message, and
-    /// one fixed stderr line (037a).
+    /// one fixed stderr line (037a; Devin until 037c).
     #[test]
     fn a_provider_not_ported_yet() {
-        let ran = run_scenario_in("not_ported_grok", &["--json"]);
+        let ran = run_scenario_in("not_ported_devin", &["--json"]);
         assert_eq!(ran.out.status.code(), Some(0));
         assert_eq!(
             ran.out.stderr,
             b"hearthwire: some providers are not implemented in 2.0 yet\n"
         );
         let v = parse_json_value(&ran.out.stdout).unwrap();
-        assert_eq!(v["installed_provider_ids"], serde_json_array(&["grok"]));
+        assert_eq!(v["installed_provider_ids"], serde_json_array(&["devin"]));
         let p = &v["providers"][0];
-        assert_eq!(p["provider_id"], "grok");
+        assert_eq!(p["provider_id"], "devin");
         assert_eq!(p["status"], "error");
         assert_eq!(p["failure_kind"], JsonValue::Null);
         assert_eq!(p["error_message"], JsonValue::Null);
-        let out = run_scenario("not_ported_grok", &["--json", "--schema=3"]);
+        let out = run_scenario("not_ported_devin", &["--json", "--schema=3"]);
         let v = parse_json_value(&out.stdout).unwrap();
         assert_eq!(v["providers"][0]["status"], "error");
         assert_eq!(v["providers"][0]["account"]["label"], "Default");
@@ -649,8 +841,9 @@ mod with_test_transport {
     }
 }
 
-/// The goldens 037a runs (`with_test_transport`), and the one 2.0 changed on purpose
-/// (`codex_refresh_ok`: fail closed, see `codex_refresh_ok_fails_closed`).
+/// The goldens 037a/b run (`with_test_transport`), and the ones 2.0 changed on purpose
+/// (`codex_refresh_ok`, `grok_refresh_ok`: fail closed; `cursor_refresh_ok`: no
+/// write-back in any mode; see their `*_fails_closed` / `*_in_every_mode` tests).
 const RUN: &[&str] = &[
     "claude_ok",
     "claude_rate_limited",
@@ -662,9 +855,20 @@ const RUN: &[&str] = &[
     "codex_refresh_ok",
     "codex_schema_changed",
     "codex_server_error",
+    "cursor_ok",
+    "cursor_rate_limited",
+    "cursor_refresh_ok",
+    "cursor_schema_changed",
+    "cursor_server_error",
+    "grok_missing_percent",
+    "grok_ok",
+    "grok_rate_limited",
+    "grok_refresh_ok",
+    "grok_schema_changed",
+    "grok_server_error",
 ];
 
-/// Every v2 golden is run or listed as pending (037b/c).
+/// Every v2 golden is run or listed as pending (037c).
 #[test]
 fn every_golden_is_listed() {
     let mut names: Vec<String> = fs::read_dir(repo().join("tests/fixtures/golden"))
@@ -683,12 +887,12 @@ macro_rules! pending {
     ($($name:ident),* $(,)?) => {
         const PENDING: &[&str] = &[$(stringify!($name)),*];
         /// The scenarios of the providers 2.0 does not have yet: their fixture
-        /// directories and the provider code come in 037b/c, which remove the `ignore`.
+        /// directories and the provider code come in 037c, which removes the `ignore`.
         #[cfg(feature = "test-transport")]
         mod pending_until_037 {
             $(
                 #[test]
-                #[ignore = "pending: these providers come in 037b/c"]
+                #[ignore = "pending: these providers come in 037c"]
                 fn $name() {
                     super::check(stringify!($name), stringify!($name));
                 }
@@ -703,21 +907,10 @@ pending!(
     antigravity_refresh_ok,
     antigravity_schema_changed,
     antigravity_server_error,
-    cursor_ok,
-    cursor_rate_limited,
-    cursor_refresh_ok,
-    cursor_schema_changed,
-    cursor_server_error,
     devin_ok,
     devin_rate_limited,
     devin_schema_changed,
     devin_server_error,
     devin_unauthenticated,
     devin_unreachable,
-    grok_missing_percent,
-    grok_ok,
-    grok_rate_limited,
-    grok_refresh_ok,
-    grok_schema_changed,
-    grok_server_error,
 );

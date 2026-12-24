@@ -2,8 +2,9 @@
 //! 035 on (plan §4.3); 037 edits it with the user's go (037 decision 2).
 //!
 //! 037a: the shared base, the last-good cache, other tools' files, the refresh rule
-//! (fail closed), Claude and Codex. Cursor, Antigravity, Copilot, Devin and Grok follow
-//! in 037b/c; until then `run` gives them a fixed "not implemented" reading.
+//! (fail closed), Claude and Codex. 037b: Grok, Cursor (with the CLI `auth.json`, never
+//! written in any mode) and Copilot. Antigravity and Devin follow in 037c; until then
+//! `run` gives them a fixed "not implemented" reading.
 //!
 //! Nothing here prints: every outcome is a `Reading` with a vocabulary sentence.
 #![forbid(unsafe_code)]
@@ -12,7 +13,10 @@ pub mod base;
 pub mod cache;
 pub mod claude;
 pub mod codex;
+pub mod copilot;
 pub mod ctx;
+pub mod cursor;
+pub mod grok;
 pub mod ojson;
 pub mod pacing;
 pub mod parse;
@@ -22,9 +26,6 @@ pub mod sha256;
 
 #[cfg(test)]
 pub(crate) mod testkit;
-
-// The approved graph (task 034); rusqlite is used from 037b (Cursor) on.
-use rusqlite as _;
 
 /// 036 review I1 / 037 slice 2, pinned on the sources: `PrivateDir` (which resets folder
 /// modes to 0700 and refuses links) is only used on Hearthwire's own folders (the cache
@@ -38,7 +39,10 @@ mod policy_tests {
         ("cache.rs", include_str!("cache.rs")),
         ("claude.rs", include_str!("claude.rs")),
         ("codex.rs", include_str!("codex.rs")),
+        ("copilot.rs", include_str!("copilot.rs")),
         ("ctx.rs", include_str!("ctx.rs")),
+        ("cursor.rs", include_str!("cursor.rs")),
+        ("grok.rs", include_str!("grok.rs")),
         ("ojson.rs", include_str!("ojson.rs")),
         ("pacing.rs", include_str!("pacing.rs")),
         ("parse.rs", include_str!("parse.rs")),
@@ -111,17 +115,84 @@ mod policy_tests {
             }
         }
         assert_eq!(opens, 2, "the cache and the pacing folder");
-        // Other tools' files: only through hw_core::foreign.
-        for name in ["claude.rs", "codex.rs"] {
-            let c = code(SOURCES.iter().find(|(n, _)| *n == name).unwrap().1);
+        // Other tools' files: only through hw_core::foreign. Only the providers that
+        // may refresh (with the tool's lock) ever replace a file.
+        let src = |name: &str| code(SOURCES.iter().find(|(n, _)| *n == name).unwrap().1);
+        for name in [
+            "claude.rs",
+            "codex.rs",
+            "grok.rs",
+            "cursor.rs",
+            "copilot.rs",
+        ] {
+            let c = src(name);
+            assert!(c.contains("foreign::read("), "{name}");
             assert!(
-                c.contains("foreign::read(") && c.contains("foreign::replace("),
-                "{name}"
-            );
-            assert!(
-                !c.contains("std::fs::read"),
+                !c.contains("std::fs::read") && !c.contains("fs::File::open"),
                 "{name}: a read outside foreign"
             );
+            let writes = ["claude.rs", "codex.rs", "grok.rs"].contains(&name);
+            assert_eq!(c.contains("foreign::replace("), writes, "{name}: replace");
         }
+        // rusqlite only in cursor.rs.
+        for (name, src) in SOURCES {
+            if *name != "cursor.rs" {
+                assert!(
+                    !code(src).contains("rusqlite"),
+                    "{name}: SQLite outside Cursor"
+                );
+            }
+        }
+    }
+
+    /// 037b, plan §2.5 (Cursor write-back removed in every mode): `state.vscdb` is opened
+    /// read-only, immutable and `query_only`, through `foreign::open`, and no statement
+    /// can write. The runtime proof is in `cursor::tests` (bytes, times, no `-wal`/`-shm`).
+    #[test]
+    fn cursor_reads_sqlite_only_read_only() {
+        let c = code(include_str!("cursor.rs"));
+        for must in [
+            "foreign::open(",
+            "OpenFlags::SQLITE_OPEN_READ_ONLY",
+            "\"?mode=ro&immutable=1\"",
+            "pragma_update(None, \"query_only\", true)",
+            "\"SELECT value FROM ItemTable WHERE key = ?1 LIMIT 1\"",
+        ] {
+            assert!(c.contains(must), "cursor.rs lacks {must}");
+        }
+        assert_eq!(c.matches("open_with_flags(").count(), 1, "one SQLite open");
+        assert_eq!(c.matches("query_row(").count(), 1, "one statement");
+        for bad in [
+            "SQLITE_OPEN_READ_WRITE",
+            "SQLITE_OPEN_CREATE",
+            "Connection::open(",
+            "open_in_memory",
+            "execute",
+            "INSERT",
+            "UPDATE",
+            "DELETE",
+            "REPLACE",
+            "journal_mode",
+            "BEGIN",
+            "transaction",
+            "prepare",
+        ] {
+            assert!(!c.contains(bad), "cursor.rs: {bad}");
+        }
+        // No refresh code for Cursor at all: nothing is ever sent but the two reads.
+        for bad in ["refresh::", "oauth/token", "refresh_post", "Memo"] {
+            assert!(!c.contains(bad), "cursor.rs: {bad}");
+        }
+    }
+
+    /// 037b: Copilot reads its files and the keyring only: no program is run (a CLI that
+    /// could prompt), no refresh.
+    #[test]
+    fn copilot_runs_no_program_and_never_refreshes() {
+        let c = code(include_str!("copilot.rs"));
+        for bad in ["Command", "process::", "spawn", "refresh::", "SecretTool"] {
+            assert!(!c.contains(bad), "copilot.rs: {bad}");
+        }
+        assert!(c.contains("ctx.keyring.lookup("));
     }
 }

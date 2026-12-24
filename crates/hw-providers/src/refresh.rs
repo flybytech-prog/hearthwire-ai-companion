@@ -140,8 +140,22 @@ pub fn post(
     body: Secret<Vec<u8>>,
     headers: Vec<(&'static str, Secret<String>)>,
 ) -> Posted {
+    post_keeping(ctx, hosts, url, body, headers, &[])
+}
+
+/// `post`, keeping the reply headers `keep` (037b: Grok's refresh 429 carries a
+/// `Retry-After`, as 1.x read it).
+pub fn post_keeping(
+    ctx: &Context<'_>,
+    hosts: &HostSet,
+    url: &str,
+    body: Secret<Vec<u8>>,
+    headers: Vec<(&'static str, Secret<String>)>,
+    keep: &'static [&'static str],
+) -> Posted {
     let mut req = Request::refresh_post(Target::Declared(url.to_owned()), body, REFRESH_TIMEOUT);
     req.headers = headers;
+    req.keep_headers = keep;
     match ctx.transport.send(hosts, &req) {
         Ok(r) => Posted::Reply(r),
         Err(NetError::Redirect(status)) => Posted::Reply(Reply {

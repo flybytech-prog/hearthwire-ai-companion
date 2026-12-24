@@ -1,0 +1,14 @@
+{
+  "responses": [
+    {
+      "method": "GET",
+      "url": "https://api.github.com/copilot_internal/user",
+      "status": 403,
+      "body": "{\"error\": {\"message\": \"fixture-tok-leak sk-leak ghp_leak Bearer eyJleak\"}}",
+      "headers": {
+        "X-RateLimit-Remaining": "0",
+        "X-RateLimit-Reset": "1799971800"
+      }
+    }
+  ]
+}

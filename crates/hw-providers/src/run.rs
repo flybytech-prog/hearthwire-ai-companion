@@ -1,11 +1,20 @@
 //! One usage run: the accounts of each requested provider, their readings (in parallel,
 //! as 1.x `collect_snapshot`), the last-good cache, and the reports in catalog order.
 //!
-//! Accounts (037a; Omarchy's registry and several homes per provider come in 037c):
+//! Accounts (037a/b; Omarchy's registry and several homes per provider come in 037c):
 //! - Claude: `$CLAUDE_CONFIG_DIR` (after `~` expansion, absolute only) as an `env`
 //!   account, else `~/.claude` as the `default` account.
 //! - Codex: `$CODEX_HOME` as an `env` account, else `~/.codex` as the `default` account
 //!   (its sign-in may be in `~/.config/codex/auth.json`, as 1.x tried first).
+//! - Grok (037b): `~/.grok`, its sign-in `~/.grok/auth.json` (1.x).
+//! - Cursor (037b): `~/.cursor` as the account folder; its sign-ins, in order, the
+//!   editor's `<config>/Cursor/User/globalStorage/state.vscdb`, the legacy
+//!   `~/.cursor/User/globalStorage/state.vscdb`, then the Cursor CLI's
+//!   `<config>/cursor/auth.json` and `~/.cursor/auth.json` (plan §1 C). `<config>` is
+//!   `$XDG_CONFIG_HOME` (absolute only), else `~/.config`.
+//! - Copilot (037b): `<config>/github-copilot` as the account folder; its sign-ins
+//!   `<config>/github-copilot/apps.json`, `hosts.json`, then the GitHub CLI's
+//!   `<config>/gh/hosts.yml` (and the keyring, in `copilot.rs`).
 //! - `account.key` is over the canonical folder path (the path as given when it does not
 //!   exist); `label` is "Default" for the default home, else the folder name, else the
 //!   neutral "Account N" (N = its place among the provider's accounts; 035 decision).
@@ -21,9 +30,27 @@ use crate::base::Reading;
 use crate::cache;
 use crate::ctx::{AccountHome, Context};
 
-/// The providers 2.0 reads (037a).
+/// The providers 2.0 reads (037a: Claude, Codex; 037b: Grok, Cursor, Copilot).
 pub fn implemented(p: ProviderId) -> bool {
-    matches!(p, ProviderId::Claude | ProviderId::Codex)
+    matches!(
+        p,
+        ProviderId::Claude
+            | ProviderId::Codex
+            | ProviderId::Grok
+            | ProviderId::Cursor
+            | ProviderId::Copilot
+    )
+}
+
+/// The "not logged in" reading of an implemented provider with no home to look in.
+fn not_logged_in(p: ProviderId) -> Reading {
+    Reading::unauthenticated(match p {
+        ProviderId::Claude => "Not logged in. Run `claude` to authenticate.",
+        ProviderId::Codex => "Not logged in. Run `codex` to authenticate.",
+        ProviderId::Grok => "Not logged in. Run `grok login`.",
+        ProviderId::Cursor => "Not logged in. Sign in through Cursor.",
+        _ => "Not logged in. Sign in to GitHub Copilot or run `gh auth login`.",
+    })
 }
 
 fn key_of(dir: &Path) -> AccountKey {
@@ -72,6 +99,11 @@ fn env_dir(env: &dyn EnvValues, name: &str, home: Option<&Path>) -> Option<PathB
     expand_home(&env.value(name)?, home)
 }
 
+/// 1.x `XDG_CONFIG_HOME` (absolute only), else `~/.config`.
+fn config_dir(env: &dyn EnvValues, home: Option<&Path>) -> Option<PathBuf> {
+    env_dir(env, "XDG_CONFIG_HOME", home).or_else(|| home.map(|h| h.join(".config")))
+}
+
 /// The accounts of `provider` (module docs). Empty when no home is known.
 pub fn accounts(
     provider: ProviderId,
@@ -111,6 +143,47 @@ pub fn accounts(
                 None => Vec::new(),
             },
         },
+        ProviderId::Grok => match home {
+            Some(h) => {
+                let dir = h.join(".grok");
+                let file = dir.join(crate::grok::AUTH_FILE);
+                vec![account(provider, dir, AccountSource::Default, vec![file])]
+            }
+            None => Vec::new(),
+        },
+        ProviderId::Cursor => match (home, config_dir(env, home)) {
+            (Some(h), Some(config)) => {
+                let db = |base: &Path| {
+                    base.join("User/globalStorage")
+                        .join(crate::cursor::STATE_DB)
+                };
+                let files = vec![
+                    db(&config.join("Cursor")),
+                    db(&h.join(".cursor")),
+                    config.join("cursor").join(crate::cursor::CLI_AUTH),
+                    h.join(".cursor").join(crate::cursor::CLI_AUTH),
+                ];
+                vec![account(
+                    provider,
+                    h.join(".cursor"),
+                    AccountSource::Default,
+                    files,
+                )]
+            }
+            _ => Vec::new(),
+        },
+        ProviderId::Copilot => match config_dir(env, home) {
+            Some(config) => {
+                let dir = config.join("github-copilot");
+                let files = vec![
+                    dir.join("apps.json"),
+                    dir.join("hosts.json"),
+                    config.join("gh/hosts.yml"),
+                ];
+                vec![account(provider, dir, AccountSource::Default, files)]
+            }
+            None => Vec::new(),
+        },
         _ => Vec::new(),
     }
 }
@@ -144,6 +217,9 @@ pub fn read_account(ctx: &Context<'_>, home: &AccountHome, schema3: bool) -> Rea
             let r = match home.provider {
                 ProviderId::Claude => crate::claude::fetch(ctx, home),
                 ProviderId::Codex => crate::codex::fetch(ctx, home),
+                ProviderId::Grok => crate::grok::fetch(ctx, home),
+                ProviderId::Cursor => crate::cursor::fetch(ctx, home),
+                ProviderId::Copilot => crate::copilot::fetch(ctx, home),
                 _ => Reading::not_implemented(),
             };
             cache::store(ctx.dirs, ctx.owner, home.provider, key, &r);
@@ -219,10 +295,7 @@ fn reports_with(
             .map(|j| {
                 s.spawn(move || match j {
                     Job::Read(h) => read(ctx, h, schema3),
-                    Job::NotYet(p, _) if implemented(*p) => Reading::unauthenticated(match p {
-                        ProviderId::Claude => "Not logged in. Run `claude` to authenticate.",
-                        _ => "Not logged in. Run `codex` to authenticate.",
-                    }),
+                    Job::NotYet(p, _) if implemented(*p) => not_logged_in(*p),
                     Job::NotYet(..) => Reading::not_implemented(),
                 })
             })
@@ -277,7 +350,7 @@ mod tests {
             ProviderId::Claude => panic!("a provider bug"),
             _ => Reading::ok_usage(None, Vec::new(), None, now),
         };
-        let providers = [ProviderId::Claude, ProviderId::Codex, ProviderId::Grok];
+        let providers = [ProviderId::Claude, ProviderId::Codex, ProviderId::Devin];
         let got = reports_with(
             &ctx,
             &Env(BTreeMap::new()),
@@ -307,7 +380,7 @@ mod tests {
                     Some("Claude Code could not be refreshed.".to_owned())
                 ),
                 (ProviderId::Codex, Status::Ok, None, None),
-                (ProviderId::Grok, Status::Error, None, None),
+                (ProviderId::Devin, Status::Error, None, None),
             ]
         );
     }
