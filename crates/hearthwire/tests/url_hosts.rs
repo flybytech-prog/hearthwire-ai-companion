@@ -5,13 +5,16 @@
 //! the non-test code under `crates/*/src` (comments, byte strings and `#[cfg(test)]` items
 //! are skipped) that contains `http://` or `https://`. The text after the scheme up to the
 //! first `/`, `:`, `?` or `#` is the host; a literal with an empty host is a scheme prefix
-//! (the URL parser's own `"https://"`), not a URL. The declared hosts are the `HostSet`
-//! values each crate exports; a crate that adds a URL constant must add its `HostSet` to
-//! `declared()`.
+//! (the URL parser's own `"https://"`), not a URL. The literal arguments of a `concat!`
+//! are joined and checked as one literal too (review I3: `concat!("https://", "evil.test")`
+//! would otherwise split into a host-less scheme and a bare name). A URL built at run time
+//! (`format!`) is not seen; `check_target` before any socket is the real rule. The declared
+//! hosts are the `HostSet` values each crate exports; a crate that adds a URL constant must
+//! add its `HostSet` to `declared()`.
 
 mod common;
 
-use common::{non_test, non_test_files, strings};
+use common::{Tok, non_test, non_test_files, strings};
 use hw_core::transport::HostSet;
 
 /// Every crate's declared hosts. 036: no crate has a URL constant yet (the providers come
@@ -47,10 +50,42 @@ fn violations(literals: &[String], declared: &[HostSet]) -> Vec<(String, &'stati
     out
 }
 
+/// The string literal arguments of every `concat!( ... )` in the tokens, joined in order
+/// (a non-literal argument such as `env!(...)` is left out).
+fn concat_literals(toks: &[Tok]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        let opens = matches!(&toks[i], Tok::Code(c) if c.trim_end().ends_with("concat!("));
+        i += 1;
+        if !opens {
+            continue;
+        }
+        let mut joined = String::new();
+        while i < toks.len() {
+            match &toks[i] {
+                Tok::Str(s) => joined.push_str(s),
+                Tok::Code(c) if c.contains(')') => break,
+                _ => {}
+            }
+            i += 1;
+        }
+        out.push(joined);
+    }
+    out
+}
+
+fn literals_of(src: &str) -> Vec<String> {
+    let toks = non_test(src);
+    let mut out = strings(&toks);
+    out.extend(concat_literals(&toks));
+    out
+}
+
 fn workspace_literals() -> Vec<String> {
     let mut out = Vec::new();
     for f in non_test_files() {
-        out.extend(strings(&non_test(&std::fs::read_to_string(&f).unwrap())));
+        out.extend(literals_of(&std::fs::read_to_string(&f).unwrap()));
     }
     out
 }
@@ -91,6 +126,23 @@ fn the_checker_catches_undeclared_and_plain_http_urls() {
     .to_vec();
     let bad = violations(&lits, &[SET]);
     let flagged: Vec<&str> = bad.iter().map(|(l, _)| l.as_str()).collect();
+    // concat! pieces are joined (review I3); a declared host in pieces passes.
+    let src = r#"const A: &str = concat!("https://", "evil.test", "/x");
+const B: &str = concat!("http", "s://api.vendor.test/v1");
+const C: &str = concat!("http:", "//", "api.vendor.test/");
+"#;
+    let joined = literals_of(src);
+    assert!(
+        joined.contains(&"https://evil.test/x".to_owned()),
+        "{joined:?}"
+    );
+    let bad_c = violations(&joined, &[SET]);
+    let flagged_c: Vec<&str> = bad_c.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(
+        flagged_c,
+        ["https://evil.test/x", "http://api.vendor.test/"],
+        "{bad_c:?}"
+    );
     assert_eq!(
         flagged,
         [

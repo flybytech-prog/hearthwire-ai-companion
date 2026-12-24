@@ -1,0 +1,11 @@
+Test-only TLS fixtures for the hw-net client tests (src/client_tests.rs).
+
+- ca.pem: a throwaway test CA (CN=hw-spike-test-ca, made for the 033 spike). Its private
+  key was never committed, so nobody can issue new certificates under it.
+- server.pem, server.pk8.pem: a leaf certificate and its EC P-256 key for CN=localhost
+  (SAN localhost, 127.0.0.1), signed by that CA. The key is public on purpose.
+
+They are trusted only in test code (HttpsTransport::with_roots, #[cfg(test)]). Release
+builds use the system trust store, which refuses this CA (test
+the_system_store_refuses_the_test_ca). Never import ca.pem into a system or browser trust
+store, and never use these files outside the tests.

@@ -12,15 +12,19 @@
 //!   (`CACHE_FILE`), keyed by the shell path, HOME and the mtimes (and sizes) of the shell
 //!   start files (`rc_files`), with a TTL. A cache that is corrupt, not ours, a symlink,
 //!   writable by others, of another key or older than the TTL is ignored (and replaced
-//!   when that is safe). Without a private runtime folder nothing is cached.
-//! - Spawning goes through the `ShellRunner` trait (rev 3). `StdShellRunner` uses std's
-//!   `Command` (no `unsafe`): hw-sys::spawn does not fit here, see build.md.
+//!   when that is safe). Without a private runtime folder nothing is cached. Only a probe
+//!   that really ran is cached (the runner answered and both markers were found): a
+//!   failed or timed-out probe is never stored, so the next run probes again.
+//! - Spawning goes through the `ShellRunner` trait (rev 3). `StdShellRunner` spawns via
+//!   `hw_sys::spawn::spawn_supervised`: a new session with no controlling terminal (1.x
+//!   `start_new_session=True`). In the caller's session an interactive (`-i`) bash or zsh
+//!   would try to take the terminal from a background group and be stopped (SIGTTIN)
+//!   until the timeout (036 review H1).
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -88,14 +92,15 @@ pub fn capture_command() -> String {
 /// marker is dropped, only `SUPPORTED_NAMES` are kept, a value is stripped and dropped
 /// when empty or when it held invalid UTF-8.
 pub fn parse_capture(output: &str) -> BTreeMap<String, String> {
+    parse_framed(output).unwrap_or_default()
+}
+
+/// `parse_capture`, but `None` when the output is not framed by both markers (the probe
+/// did not really run: such a result is never cached).
+pub fn parse_framed(output: &str) -> Option<BTreeMap<String, String>> {
     let mut values = BTreeMap::new();
-    let Some(begin) = output.find(BEGIN_MARKER) else {
-        return values;
-    };
-    let begin = begin + BEGIN_MARKER.len();
-    let Some(end) = output[begin..].find(END_MARKER) else {
-        return values;
-    };
+    let begin = output.find(BEGIN_MARKER)? + BEGIN_MARKER.len();
+    let end = output[begin..].find(END_MARKER)?;
     let framed = &output[begin..begin + end];
     let framed = &framed[..framed.rfind('\n').map_or(0, |i| i + 1)];
     let mut collected: Vec<(String, Vec<&str>)> = Vec::new();
@@ -123,7 +128,7 @@ pub fn parse_capture(output: &str) -> BTreeMap<String, String> {
             values.insert(name, value.to_owned());
         }
     }
-    values
+    Some(values)
 }
 
 /// Runs the login shell (rev 3: a trait; tests and other OSes plug their own).
@@ -139,8 +144,9 @@ pub trait ShellRunner {
     ) -> Option<Vec<u8>>;
 }
 
-/// The Linux runner: std `Command` in a new process group (no `unsafe`), stdin from
-/// /dev/null, stderr dropped, the whole group killed at the timeout.
+/// The Linux runner: `hw_sys::spawn::spawn_supervised` (a new session, so no controlling
+/// terminal; PDEATHSIG; a cleared signal mask), stdin from /dev/null, stderr dropped, the
+/// whole process group (pgid == pid after setsid) killed at the timeout.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StdShellRunner;
 
@@ -156,10 +162,10 @@ impl ShellRunner for StdShellRunner {
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0);
+            .stderr(Stdio::null());
         apply_child_env(&mut cmd, env.iter().cloned());
-        let mut child = cmd.spawn().ok()?;
+        // Not `process_group(0)`: setsid in hw-sys makes the shell its own group leader.
+        let mut child = hw_sys::spawn::spawn_supervised(cmd, None).ok()?;
         let deadline = Instant::now() + timeout;
         let stdout = child.stdout.take()?;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -181,7 +187,7 @@ impl ShellRunner for StdShellRunner {
             }
         };
         if !exited || out.is_none() {
-            // The group is ours (process_group(0)): the shell and what it started.
+            // The group is ours (setsid: pgid == pid): the shell and what it started.
             let pid = rustix::process::Pid::from_child(&child);
             let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
             let _ = child.kill();
@@ -466,14 +472,18 @@ impl<'r> LoginShellEnv<'r> {
         if let Some(hit) = self.cached(&key) {
             return hit;
         }
-        let values = self.probe(&shell);
+        let Some(values) = self.probe(&shell) else {
+            // Failed or timed out: nothing for this run, and nothing cached.
+            return BTreeMap::new();
+        };
         if self.cache.is_some() {
             self.store(&key, &values);
         }
         values
     }
 
-    fn probe(&self, shell: &Path) -> BTreeMap<String, String> {
+    /// The captured values; `None` when the probe did not really run.
+    fn probe(&self, shell: &Path) -> Option<BTreeMap<String, String>> {
         let mut env: Vec<(OsString, OsString)> = Vec::new();
         for k in ["HOME", "USER", "LOGNAME", "SHELL", "TERM"] {
             if let Some(v) = self.dirs.var(k).filter(|v| !v.is_empty()) {
@@ -495,10 +505,10 @@ impl<'r> LoginShellEnv<'r> {
         env.push(("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()));
         let env = child_env(env);
         let cmd = capture_command();
-        match self.runner.run(shell, &["-ilc", &cmd], &env, self.timeout) {
-            Some(out) => parse_capture(&String::from_utf8_lossy(&out)),
-            None => BTreeMap::new(),
-        }
+        let out = self
+            .runner
+            .run(shell, &["-ilc", &cmd], &env, self.timeout)?;
+        parse_framed(&String::from_utf8_lossy(&out))
     }
 }
 
@@ -651,6 +661,12 @@ mod tests {
     /// 1.x test_real_login_shell_capture: each installed shell, a scratch HOME.
     #[test]
     fn real_login_shell_capture() {
+        check_real_shells(&["sh", "bash", "zsh", "fish"]);
+    }
+
+    /// Runs the real probe for each installed shell of `names` (scratch HOME) and asserts
+    /// the value set in its start file is captured.
+    fn check_real_shells(names: &[&str]) {
         let cases = [
             ("sh", ".profile", "export CODEX_HOME=/t/sh\n"),
             ("bash", ".bash_profile", "export CODEX_HOME=/t/bash\n"),
@@ -662,6 +678,9 @@ mod tests {
             ),
         ];
         for (name, rel, content) in cases {
+            if !names.contains(&name) {
+                continue;
+            }
             let Some(shell) = ["/usr/bin", "/bin"]
                 .iter()
                 .map(|d| Path::new(d).join(name))
@@ -691,6 +710,132 @@ mod tests {
             );
             assert_eq!(e.value("CLAUDE_CONFIG_DIR"), None, "{name}");
         }
+    }
+
+    const TTY_CHILD: &str = "HW_CORE_TEST_TTY_CHILD";
+
+    /// The child side of `the_probe_works_under_a_controlling_terminal` (only with
+    /// `HW_CORE_TEST_TTY_CHILD` set, run by `script` on a new pty).
+    #[test]
+    fn tty_child_role() {
+        if std::env::var_os(TTY_CHILD).is_none() {
+            return;
+        }
+        // Precondition: this process really has a controlling terminal.
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+        let rest: Vec<&str> = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .collect();
+        assert_ne!(rest[4], "0", "precondition: no controlling tty");
+        let t0 = Instant::now();
+        check_real_shells(&["bash", "zsh"]);
+        println!("TTY-CHILD-OK {:?}", t0.elapsed());
+    }
+
+    /// Review H1 (regression): under a controlling terminal, `bash -ilc` / `zsh -ilc` in
+    /// the caller's session stop on SIGTTIN until the timeout. The probe runs in its own
+    /// session, so they finish at once. The test re-runs itself under `script` (a new pty
+    /// as the controlling terminal); it is skipped only when `script` is not installed.
+    #[test]
+    fn the_probe_works_under_a_controlling_terminal() {
+        let Some(script) = ["/usr/bin/script", "/bin/script"]
+            .iter()
+            .map(Path::new)
+            .find(|p| p.is_file())
+        else {
+            eprintln!("skipped: script(1) is not installed");
+            return;
+        };
+        let exe = std::env::current_exe().unwrap();
+        let inner = format!(
+            "'{}' --exact env::tests::tty_child_role --nocapture --test-threads=1",
+            exe.display()
+        );
+        let t0 = Instant::now();
+        let out = Command::new(script)
+            .args(["-qec", &inner, "/dev/null"])
+            .env(TTY_CHILD, "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("TTY-CHILD-OK"),
+            "under a pty: {text} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(t0.elapsed() < Duration::from_secs(8), "{:?}", t0.elapsed());
+    }
+
+    /// The probe's shell leads its own session and has no controlling terminal.
+    #[test]
+    fn the_shell_runs_in_its_own_session() {
+        let out = StdShellRunner
+            .run(
+                Path::new("/bin/sh"),
+                &["-c", "echo $$; exec cat /proc/self/stat"],
+                &[("PATH".into(), "/usr/bin:/bin".into())],
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let (pid, stat) = text.split_once('\n').unwrap();
+        let rest: Vec<&str> = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .collect();
+        // After "comm)": state ppid pgrp session tty_nr.
+        assert_eq!(rest[2], pid, "not its own process group");
+        assert_eq!(rest[3], pid, "not its own session");
+        assert_eq!(rest[4], "0", "has a controlling terminal");
+    }
+
+    /// Review M1: a failed, timed-out or unframed probe is never cached; the next run
+    /// probes again.
+    #[test]
+    fn a_failed_probe_is_never_cached() {
+        struct Fails(Cell<u32>);
+        impl ShellRunner for Fails {
+            fn run(
+                &self,
+                _: &Path,
+                _: &[&str],
+                _: &[(OsString, OsString)],
+                _: Duration,
+            ) -> Option<Vec<u8>> {
+                self.0.set(self.0.get() + 1);
+                None
+            }
+        }
+        let w = world("env-nocache");
+        let fails = Fails(Cell::new(0));
+        assert_eq!(env_for(&w, &fails, Owner::current()).search_path(), "");
+        assert_eq!(fails.0.get(), 1);
+        assert!(!cache_path(&w).exists(), "a failed probe was cached");
+        // Output without both markers (cut off, a shell that printed nothing).
+        for out in [
+            "",
+            "__HEARTHWIRE_ENV_BEGIN__\n__HEARTHWIRE_ENV_VAR__PATH\n/x\n",
+        ] {
+            let f = Fake::new(out);
+            assert_eq!(env_for(&w, &f, Owner::current()).search_path(), "");
+            assert!(!cache_path(&w).exists(), "an unframed probe was cached");
+        }
+        // The next run probes again and caches its real answer.
+        let fake = Fake::new(&shell_output("/a/bin"));
+        assert_eq!(env_for(&w, &fake, Owner::current()).search_path(), "/a/bin");
+        assert_eq!(fake.runs.get(), 1);
+        assert!(cache_path(&w).exists());
+        // A framed probe with no values is a real answer: cached (an empty login env).
+        let w2 = world("env-empty");
+        let f = Fake::new("__HEARTHWIRE_ENV_BEGIN__\n__HEARTHWIRE_ENV_END__\n");
+        env_for(&w2, &f, Owner::current()).search_path();
+        assert!(cache_path(&w2).exists());
     }
 
     /// A failing probe (no shell, timeout) yields no values (1.x test_capture_failures).
@@ -936,11 +1081,18 @@ mod tests {
                 .unwrap()
                 .contains("/a/bin")
         );
-        // Writable by others: ignored.
+        // Writable by others: ignored, then replaced by a fresh 0600 file (decision 2).
         std::fs::set_permissions(cache_path(&w), std::fs::Permissions::from_mode(0o666)).unwrap();
         let f = Fake::new(&shell_output("/c/bin"));
         assert_eq!(env_for(&w, &f, Owner::current()).search_path(), "/c/bin");
         assert_eq!(f.runs.get(), 1);
+        let m = std::fs::metadata(cache_path(&w)).unwrap();
+        assert_eq!(m.permissions().mode() & 0o777, 0o600);
+        assert!(
+            std::fs::read_to_string(cache_path(&w))
+                .unwrap()
+                .contains("/c/bin")
+        );
         // A symlink at the cache: never followed, never written through.
         std::fs::remove_file(cache_path(&w)).unwrap();
         let target = w.root.join("planted.json");
@@ -972,5 +1124,26 @@ mod tests {
             Path::new("/bin/sh")
         );
         assert_eq!(mk("relative-sh", &none).shell(), Path::new("/bin/sh"));
+        // Review L4: the passwd shell (an executable that is not /bin/sh) is chosen when
+        // $SHELL is unusable, and only when it is executable.
+        let pw_shell = w.root.join("pw-shell");
+        std::fs::write(&pw_shell, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&pw_shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let pw2 = w.root.join("passwd2");
+        std::fs::write(
+            &pw2,
+            format!("u:x:{}:1::/h:{}\n", Owner::current().0, pw_shell.display()),
+        )
+        .unwrap();
+        assert_eq!(mk(not_exec.to_str().unwrap(), &pw2).shell(), pw_shell);
+        assert_eq!(mk("relative-sh", &pw2).shell(), pw_shell);
+        // $SHELL still wins when it is executable.
+        assert_eq!(mk("/bin/sh", &pw2).shell(), Path::new("/bin/sh"));
+        std::fs::set_permissions(&pw_shell, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            mk(not_exec.to_str().unwrap(), &pw2).shell(),
+            Path::new("/bin/sh"),
+            "a non-executable passwd shell was chosen"
+        );
     }
 }

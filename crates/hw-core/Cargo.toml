@@ -11,6 +11,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+# The login-shell probe spawns through hw-sys (setsid; review H1, USER go 2026-12-23).
+hw-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rustix.workspace = true

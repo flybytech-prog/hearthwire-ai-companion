@@ -16,6 +16,20 @@
 //! 2.0 differences (build.md): a symlink at a file is refused on read and on write (1.x
 //! `follow_symlinks=False` replaced the link); a file writable by group or others is
 //! refused on read (it may hold someone else's bytes); paths come from the `Dirs` trait.
+//!
+//! Wrong modes, what is fixed and what is refused (036 decision 2):
+//! - a folder of ours below the base with another mode: reset to 0700 on a write, left
+//!   alone on a read;
+//! - a file of ours with another mode than 0600 that is not writable by group or others
+//!   (0644, 0400, 0700, ...): read normally; on a write it is replaced by a fresh 0600 file,
+//!   and when it already holds the new bytes (the "unchanged" path) its mode is set to
+//!   0600 on the opened handle;
+//! - a file of ours writable by group or others (0664, 0666, 0620, ...): refused on a read;
+//!   on a write it counts as "present, contents unknown": `Expect::Any` replaces it by a
+//!   fresh 0600 file (atomic rename, never written through), `Expect::Absent` and
+//!   `Expect::Current` give `Conflict`;
+//! - refused always, never replaced: a symlink at the file or a folder, a file or folder
+//!   of another uid, a non-regular file.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -397,6 +411,21 @@ impl PrivateDir {
     /// Opens `name` read-only: a regular file of ours, not writable by group or others,
     /// at most `max_bytes`. `Ok(None)` when it does not exist.
     fn open_file(&self, name: &str, max_bytes: u64) -> Result<Option<File>, StorageError> {
+        let Some((file, st)) = self.open_ours(name)? else {
+            return Ok(None);
+        };
+        if st.st_mode & 0o022 != 0 {
+            return Err(StorageError::UnsafeMode);
+        }
+        if u64::try_from(st.st_size).unwrap_or(u64::MAX) > max_bytes {
+            return Err(StorageError::TooLarge);
+        }
+        Ok(Some(file))
+    }
+
+    /// Opens `name` read-only (`O_NOFOLLOW`, non-blocking): a regular file of ours, any
+    /// mode. `Ok(None)` when it does not exist.
+    fn open_ours(&self, name: &str) -> Result<Option<(File, rustix::fs::Stat)>, StorageError> {
         plain_name(name)?;
         let fd = match rustix::fs::openat(
             &self.fd,
@@ -415,13 +444,7 @@ impl PrivateDir {
         if st.st_uid != self.owner.0 {
             return Err(StorageError::NotOwned);
         }
-        if st.st_mode & 0o022 != 0 {
-            return Err(StorageError::UnsafeMode);
-        }
-        if u64::try_from(st.st_size).unwrap_or(u64::MAX) > max_bytes {
-            return Err(StorageError::TooLarge);
-        }
-        Ok(Some(File::from(fd)))
+        Ok(Some((File::from(fd), st)))
     }
 
     /// Reads `name` (rules of `open_file`). `Ok(None)` when it does not exist.
@@ -451,7 +474,8 @@ fn read_capped(file: File, max_bytes: u64) -> Result<Vec<u8>, StorageError> {
 impl PrivateDir {
     /// Writes `bytes` to `name` atomically (module rules), after the compare of `expect`.
     /// The current file is read with the cap `max(bytes.len(), current cap)`; an existing
-    /// file that is a symlink, not ours, or writable by others is refused, not replaced.
+    /// file that is a symlink or not ours is refused, not replaced; one of ours with a
+    /// wrong mode is handled as the module docs say.
     pub fn write(
         &self,
         name: &str,
@@ -473,15 +497,38 @@ impl PrivateDir {
             Expect::Current(c) => c.len().max(bytes.len()),
             _ => bytes.len(),
         } as u64;
-        // None = missing; Some(None) = present but larger than anything compared with
-        // (different, still ours to replace); Some(Some(b)) = its bytes.
-        let current: Option<Option<Vec<u8>>> = match self.read(name, cap) {
-            Ok(c) => c.map(Some),
-            Err(StorageError::TooLarge) => Some(None),
-            Err(e) => return Err(e),
+        // None = missing; Some(None) = present, ours, but its bytes are unknown (larger
+        // than anything compared with, or writable by others): still ours to replace;
+        // Some(Some(b)) = its bytes.
+        let mut handle = None;
+        let current: Option<Option<Vec<u8>>> = match self.open_ours(name)? {
+            None => None,
+            Some((_, st)) if st.st_mode & 0o022 != 0 => Some(None),
+            Some((_, st)) if u64::try_from(st.st_size).unwrap_or(u64::MAX) > cap => Some(None),
+            Some((file, st)) => {
+                let fix = st.st_mode & 0o7777 != FILE_MODE;
+                let dup = if fix {
+                    Some(file.try_clone().map_err(from_io)?)
+                } else {
+                    None
+                };
+                match read_capped(file, cap) {
+                    Ok(b) => {
+                        handle = dup;
+                        Some(Some(b))
+                    }
+                    Err(StorageError::TooLarge) => Some(None),
+                    Err(e) => return Err(e),
+                }
+            }
         };
         let same = |want: &[u8]| matches!(&current, Some(Some(b)) if b.as_slice() == want);
         if same(bytes) {
+            // Unchanged bytes, but a mode of ours that is not 0600 (0644 ...): fix it on
+            // the handle that was owner-checked and read (decision 2, audit L1).
+            if let Some(f) = handle {
+                rustix::fs::fchmod(&f, Mode::from_raw_mode(FILE_MODE)).map_err(from_errno)?;
+            }
             return Ok(Written::Unchanged);
         }
         match expect {
@@ -729,9 +776,10 @@ pub(crate) mod tests {
         assert_eq!(sub.remove("f.json"), Err(StorageError::NotOwned));
     }
 
-    /// Wrong modes: a folder of ours is reset to 0700 on a write (1.x open_child_dir
-    /// create=True) and left alone on a read; a 0644 file is replaced by a 0600 one on the
-    /// next write; a file writable by group or others is refused.
+    /// Wrong modes (module docs, decision 2): a folder of ours is reset to 0700 on a write
+    /// (1.x open_child_dir create=True) and left alone on a read; a 0644 file is replaced
+    /// by a 0600 one on the next write; a file writable by group or others is refused on a
+    /// read and replaced by a fresh 0600 file on an `Any` write (never written through).
     #[test]
     fn wrong_modes_are_fixed_or_refused() {
         let base = scratch("mode-fix");
@@ -753,20 +801,78 @@ pub(crate) mod tests {
         d.write("f.json", b"new", Expect::Any).unwrap();
         assert_eq!(mode(&sub.join("f.json")), 0o600);
 
-        for bad in [0o620, 0o602, 0o666] {
-            std::fs::set_permissions(sub.join("f.json"), std::fs::Permissions::from_mode(bad))
-                .unwrap();
+        let f = sub.join("f.json");
+        for bad in [0o620, 0o602, 0o666, 0o664] {
+            std::fs::write(&f, b"z").unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(bad)).unwrap();
             assert_eq!(
                 d.read("f.json", 10),
                 Err(StorageError::UnsafeMode),
                 "{bad:o}"
             );
+            // Contents unknown: Absent / Current are a conflict, even for the same bytes.
             assert_eq!(
-                d.write("f.json", b"z", Expect::Any),
-                Err(StorageError::UnsafeMode),
+                d.write("f.json", b"z", Expect::Absent),
+                Err(StorageError::Conflict),
                 "{bad:o}"
             );
+            assert_eq!(
+                d.write("f.json", b"y", Expect::Current(b"z")),
+                Err(StorageError::Conflict),
+                "{bad:o}"
+            );
+            assert_eq!(mode(&f), bad, "a refused write changed the file");
+            // Any: a fresh 0600 file by rename (a new inode, not written through), even
+            // when it held the same bytes.
+            let hard = sub.join("hardlink");
+            let _ = std::fs::remove_file(&hard);
+            std::fs::hard_link(&f, &hard).unwrap();
+            assert_eq!(d.write("f.json", b"z", Expect::Any), Ok(Written::Replaced));
+            assert_eq!(mode(&f), 0o600, "{bad:o}");
+            assert_eq!(d.read("f.json", 10).unwrap().unwrap(), b"z");
+            assert_ne!(
+                std::fs::metadata(&f).unwrap().ino(),
+                std::fs::metadata(&hard).unwrap().ino(),
+                "written through the old inode"
+            );
+            assert_eq!(mode(&hard), bad);
         }
+    }
+
+    /// Audit L1: the compare-before-write "unchanged" path fixes a mode of ours that is
+    /// not 0600 (0644 ...) on the opened handle, without rewriting the file.
+    #[test]
+    fn unchanged_bytes_still_fix_the_mode() {
+        let base = scratch("mode-unchanged");
+        let d = app(&base);
+        let f = base.join(APP_DIR).join("sub").join("f.json");
+        d.write("f.json", b"same", Expect::Any).unwrap();
+        let ino = std::fs::metadata(&f).unwrap().ino();
+        for loose in [0o644, 0o640, 0o604, 0o400, 0o700] {
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(loose)).unwrap();
+            assert_eq!(
+                d.write("f.json", b"same", Expect::Any),
+                Ok(Written::Unchanged),
+                "{loose:o}"
+            );
+            assert_eq!(mode(&f), 0o600, "{loose:o}");
+            assert_eq!(std::fs::metadata(&f).unwrap().ino(), ino, "rewritten");
+        }
+        // Current(same) is unchanged too, and fixes the mode.
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            d.write("f.json", b"same", Expect::Current(b"same")),
+            Ok(Written::Unchanged)
+        );
+        assert_eq!(mode(&f), 0o600);
+        // A foreign file is still refused on this path, its mode untouched.
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let foreign = with_owner(d, Owner(me().0.wrapping_add(1)));
+        assert_eq!(
+            foreign.write("f.json", b"same", Expect::Any),
+            Err(StorageError::NotOwned)
+        );
+        assert_eq!(mode(&f), 0o644);
     }
 
     #[test]

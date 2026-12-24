@@ -7,11 +7,22 @@
 //!    ends when the guard drops (closing the descriptor releases the flock).
 //! 2. `MkdirLock`: other tools' directory locks, taken before Hearthwire refreshes a
 //!    credential (plan §2.5): Claude Code's `<home>/.oauth_refresh.lock` and Omarchy's
-//!    `<home>.lock`. `mkdir` is the atomic take; a lock folder whose mtime is older than
-//!    `rules.stale` is stale and is removed and retaken; the holder refreshes the mtime
-//!    every `stale / 2` (the `proper-lockfile` convention Claude Code uses). A symlink, a
-//!    non-folder or a folder of another uid at the lock path is refused, never removed.
-//!    1.x had no mkdir lock (build.md: the stale rules are new and an open question).
+//!    `<home>.lock`. `mkdir` is the atomic take. A symlink, a non-folder or a folder of
+//!    another uid at the lock path is refused, never removed. 1.x had no mkdir lock.
+//!    - Hearthwire's own takers are serialised: a `FileLock` (flock) in the runtime folder
+//!      (`guard`) is held from before the first `mkdir` until the `MkdirLock` drops. A
+//!      flock cannot go stale, so two Hearthwire processes never both hold the lock.
+//!    - Stale takeover (036 review M2, audit M1): a lock folder whose mtime is older than
+//!      `rules.stale` looks stale. It is removed only after it was seen stale twice, with
+//!      the same device, inode and mtime, at least `stale / 2` apart (monotonic clock),
+//!      and looked at once more just before the `rmdir`. Only an empty folder is removed.
+//!    - The holder refreshes the mtime every `stale / 4` (a woken-up holder touches its
+//!      lock before any taker's second look, see the suspend note in build.md).
+//!    - What stays open: a foreign taker (Claude Code's `proper-lockfile`) has its own
+//!      remove-then-mkdir step. Between our last look and our `rmdir` it can replace the
+//!      folder, and then our `rmdir` removes its fresh, empty lock. The window is a few
+//!      system calls wide. `MkdirLock::still_held` (call it right before writing the
+//!      credential) and compare-before-write stay the last line of defence.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -35,20 +46,32 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 pub enum LockError {
     /// Another process held the lock until the timeout.
     Timeout,
+    /// The mkdir lock folder is no longer the one we made (`MkdirLock::still_held`).
+    Lost,
     /// No private place for the lock (no runtime folder, a symlink, a foreign file...).
     Unavailable(StorageError),
 }
 
 pub const MSG_LOCK_TIMEOUT: &str = "another process held the lock for too long";
 pub const MSG_LOCK_UNAVAILABLE: &str = "the lock could not be taken safely";
+pub const MSG_LOCK_LOST: &str = "another process took over the lock";
 
 impl LockError {
     pub fn message(self) -> &'static str {
         match self {
             Self::Timeout => MSG_LOCK_TIMEOUT,
+            Self::Lost => MSG_LOCK_LOST,
             Self::Unavailable(_) => MSG_LOCK_UNAVAILABLE,
         }
     }
+}
+
+/// `$XDG_RUNTIME_DIR/hearthwire`, created 0700 when missing.
+fn runtime_app_dir(dirs: &dyn Dirs) -> Result<PrivateDir, LockError> {
+    let runtime = dirs.runtime_dir().map_err(LockError::Unavailable)?;
+    PrivateDir::open(&runtime, &[APP_DIR], Access::Write, Owner::current())
+        .map_err(LockError::Unavailable)?
+        .ok_or(LockError::Unavailable(StorageError::Io))
 }
 
 fn unavailable(e: Errno) -> LockError {
@@ -68,11 +91,7 @@ pub struct FileLock {
 impl FileLock {
     /// Takes `$XDG_RUNTIME_DIR/hearthwire/<name>` exclusively, waiting up to `timeout`.
     pub fn acquire(dirs: &dyn Dirs, name: &str, timeout: Duration) -> Result<Self, LockError> {
-        let runtime = dirs.runtime_dir().map_err(LockError::Unavailable)?;
-        let dir = PrivateDir::open(&runtime, &[APP_DIR], Access::Write, Owner::current())
-            .map_err(LockError::Unavailable)?
-            .ok_or(LockError::Unavailable(StorageError::Io))?;
-        Self::acquire_in(&dir, name, timeout)
+        Self::acquire_in(&runtime_app_dir(dirs)?, name, timeout)
     }
 
     /// Takes `<dir>/<name>` exclusively (the lock file is created 0600 when missing).
@@ -118,9 +137,10 @@ impl FileLock {
 /// The stale and wait rules of a mkdir lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MkdirRules {
-    /// A lock folder older than this (mtime) is stale.
+    /// A lock folder older than this (mtime) looks stale; it is taken over only after it
+    /// was seen stale twice, `stale / 2` apart (module docs).
     pub stale: Duration,
-    /// How long `acquire` waits for a held lock.
+    /// How long `acquire` waits in all (the guard flock and the lock folder).
     pub timeout: Duration,
     pub poll: Duration,
 }
@@ -134,6 +154,11 @@ impl MkdirRules {
         poll: POLL,
     };
 }
+
+/// The guard flock (in `$XDG_RUNTIME_DIR/hearthwire/`) of Claude Code's refresh lock.
+pub const CLAUDE_REFRESH_GUARD: &str = "claude-refresh.lock";
+/// The guard flock of Omarchy's account lock.
+pub const OMARCHY_HOME_GUARD: &str = "omarchy-home.lock";
 
 /// Claude Code's refresh lock for the config folder `home` (`~/.claude`).
 pub fn claude_refresh_lock(home: &Path) -> PathBuf {
@@ -156,15 +181,20 @@ pub enum MkdirState {
     Stale,
 }
 
-/// Looks at `path` (lstat, never followed): free, held (fresh) or stale.
-pub fn mkdir_lock_state(
-    path: &Path,
-    rules: MkdirRules,
-    owner: Owner,
-) -> Result<MkdirState, LockError> {
+/// The identity of one lock folder as seen once: device, inode and mtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Seen {
+    dev: u64,
+    ino: u64,
+    mtime: (i64, i64),
+}
+
+/// lstat of `path` (never followed): `None` when missing; refused when not a folder of
+/// `owner`.
+fn look(path: &Path, owner: Owner) -> Result<Option<(Seen, SystemTime)>, LockError> {
     let st = match rustix::fs::lstat(path) {
         Ok(st) => st,
-        Err(Errno::NOENT) => return Ok(MkdirState::Free),
+        Err(Errno::NOENT) => return Ok(None),
         Err(e) => return Err(unavailable(e)),
     };
     match FileType::from_raw_mode(st.st_mode) {
@@ -180,22 +210,49 @@ pub fn mkdir_lock_state(
             u64::try_from(st.st_mtime).unwrap_or(0),
             u32::try_from(st.st_mtime_nsec).unwrap_or(0),
         );
-    let age = SystemTime::now().duration_since(mtime).unwrap_or_default();
-    Ok(if age > rules.stale {
-        MkdirState::Stale
-    } else {
-        MkdirState::Held
+    let seen = Seen {
+        dev: st.st_dev,
+        ino: st.st_ino,
+        mtime: (st.st_mtime, i64::try_from(st.st_mtime_nsec).unwrap_or(0)),
+    };
+    Ok(Some((seen, mtime)))
+}
+
+/// `Some(seen)` when the folder at `path` looks stale now.
+fn look_stale(path: &Path, rules: MkdirRules, owner: Owner) -> Result<Option<Seen>, LockError> {
+    Ok(look(path, owner)?.and_then(|(seen, mtime)| {
+        let age = SystemTime::now().duration_since(mtime).unwrap_or_default();
+        (age > rules.stale).then_some(seen)
+    }))
+}
+
+/// Looks at `path` (lstat, never followed): free, held (fresh) or stale-looking.
+pub fn mkdir_lock_state(
+    path: &Path,
+    rules: MkdirRules,
+    owner: Owner,
+) -> Result<MkdirState, LockError> {
+    if look(path, owner)?.is_none() {
+        return Ok(MkdirState::Free);
+    }
+    Ok(match look_stale(path, rules, owner)? {
+        Some(_) => MkdirState::Stale,
+        None => MkdirState::Held,
     })
 }
 
-/// A held mkdir lock: its mtime is refreshed every `stale / 2` until it drops; dropping
-/// removes the folder (only if it is still the one we made).
+/// A held mkdir lock: its mtime is refreshed every `stale / 4` until it drops; dropping
+/// removes the folder (only if it is still the one we made), then releases the guard.
 #[derive(Debug)]
 pub struct MkdirLock {
     path: PathBuf,
+    owner: Owner,
+    dev: u64,
     ino: u64,
     stop: Option<mpsc::Sender<()>>,
     toucher: Option<JoinHandle<()>>,
+    /// Hearthwire's own takers wait here (module docs). Dropped after the folder.
+    _guard: FileLock,
 }
 
 fn touch(path: &Path) {
@@ -214,10 +271,41 @@ fn touch(path: &Path) {
     );
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Runs between the second stale look and the last look before the `rmdir`
+    /// (`a_lock_replaced_before_the_rmdir_survives`).
+    static BEFORE_RMDIR: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
 impl MkdirLock {
     /// Takes the lock at `path` (its parent must exist), waiting up to `rules.timeout`.
-    pub fn acquire(path: &Path, rules: MkdirRules, owner: Owner) -> Result<Self, LockError> {
+    /// `guard` names the flock in `$XDG_RUNTIME_DIR/hearthwire/` that serialises
+    /// Hearthwire's own takers (`CLAUDE_REFRESH_GUARD`, `OMARCHY_HOME_GUARD`). Without a
+    /// private runtime folder the lock is `Unavailable` (fail closed).
+    pub fn acquire(
+        dirs: &dyn Dirs,
+        guard: &str,
+        path: &Path,
+        rules: MkdirRules,
+        owner: Owner,
+    ) -> Result<Self, LockError> {
+        Self::acquire_in(&runtime_app_dir(dirs)?, guard, path, rules, owner)
+    }
+
+    /// `acquire` with the guard flock in `guard_dir`.
+    pub fn acquire_in(
+        guard_dir: &PrivateDir,
+        guard: &str,
+        path: &Path,
+        rules: MkdirRules,
+        owner: Owner,
+    ) -> Result<Self, LockError> {
         let deadline = Instant::now() + rules.timeout;
+        let guard = FileLock::acquire_in(guard_dir, guard, rules.timeout)?;
+        // The first stale look: what was seen, and when (monotonic, so a wall-clock jump
+        // or a suspend of this process does not shorten the wait).
+        let mut first: Option<(Seen, Instant)> = None;
         loop {
             match rustix::fs::mkdir(path, Mode::from_raw_mode(0o700)) {
                 Ok(()) => {
@@ -227,18 +315,33 @@ impl MkdirLock {
                     {
                         return Err(LockError::Unavailable(StorageError::WrongType));
                     }
-                    return Ok(Self::held(path, st.st_ino, rules));
+                    return Ok(Self::held(path, owner, st.st_dev, st.st_ino, rules, guard));
                 }
                 Err(Errno::EXIST) => {}
                 Err(e) => return Err(unavailable(e)),
             }
-            if mkdir_lock_state(path, rules, owner)? == MkdirState::Stale {
-                // Only an empty folder is removed (rmdir); a race with another taker ends
-                // with one of us holding the new folder and the other waiting.
-                match rustix::fs::unlinkat(rustix::fs::CWD, path, AtFlags::REMOVEDIR) {
-                    Ok(()) | Err(Errno::NOENT) => continue,
-                    Err(_) => {}
-                }
+            match look_stale(path, rules, owner)? {
+                None => first = None,
+                Some(seen) => match first {
+                    Some((before, at)) if before == seen && at.elapsed() >= rules.stale / 2 => {
+                        #[cfg(test)]
+                        if let Some(hook) = BEFORE_RMDIR.with(std::cell::Cell::get) {
+                            hook(path);
+                        }
+                        // The last look, right before the removal: still the very folder
+                        // seen stale twice (a fresh lock has a new inode or a new mtime).
+                        first = None;
+                        if look_stale(path, rules, owner)? == Some(seen) {
+                            // Only an empty folder goes (rmdir).
+                            match rustix::fs::unlinkat(rustix::fs::CWD, path, AtFlags::REMOVEDIR) {
+                                Ok(()) | Err(Errno::NOENT) => continue,
+                                Err(_) => {}
+                            }
+                        }
+                    }
+                    Some((before, _)) if before == seen => {}
+                    _ => first = Some((seen, Instant::now())),
+                },
             }
             let now = Instant::now();
             if now >= deadline {
@@ -248,20 +351,46 @@ impl MkdirLock {
         }
     }
 
-    fn held(path: &Path, ino: u64, rules: MkdirRules) -> Self {
+    fn held(
+        path: &Path,
+        owner: Owner,
+        dev: u64,
+        ino: u64,
+        rules: MkdirRules,
+        guard: FileLock,
+    ) -> Self {
         let (tx, rx) = mpsc::channel::<()>();
         let p = path.to_path_buf();
-        let every = rules.stale / 2;
+        let every = rules.stale / 4;
         let toucher = std::thread::spawn(move || {
             while let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(every) {
-                touch(&p);
+                // Only our own folder is kept fresh.
+                if let Ok(st) = rustix::fs::lstat(&p)
+                    && st.st_dev == dev
+                    && st.st_ino == ino
+                {
+                    touch(&p);
+                }
             }
         });
         Self {
             path: path.to_path_buf(),
+            owner,
+            dev,
             ino,
             stop: Some(tx),
             toucher: Some(toucher),
+            _guard: guard,
+        }
+    }
+
+    /// 037: call right before writing the credential. `Ok` while the lock folder is still
+    /// the one this lock made (same device and inode, a folder of ours); else `Lost` and
+    /// nothing may be written.
+    pub fn still_held(&self) -> Result<(), LockError> {
+        match look(&self.path, self.owner) {
+            Ok(Some((seen, _))) if seen.dev == self.dev && seen.ino == self.ino => Ok(()),
+            _ => Err(LockError::Lost),
         }
     }
 }
@@ -273,11 +402,13 @@ impl Drop for MkdirLock {
             let _ = t.join();
         }
         if let Ok(st) = rustix::fs::lstat(&self.path)
+            && st.st_dev == self.dev
             && st.st_ino == self.ino
             && FileType::from_raw_mode(st.st_mode) == FileType::Directory
         {
             let _ = rustix::fs::unlinkat(rustix::fs::CWD, &self.path, AtFlags::REMOVEDIR);
         }
+        // `_guard` drops after this body: the folder is gone before the next taker runs.
     }
 }
 
@@ -287,7 +418,7 @@ mod tests {
     use crate::storage::XdgDirs;
     use crate::storage::tests::scratch;
     use std::ffi::OsString;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     fn runtime(tag: &str) -> (PathBuf, XdgDirs) {
         let s = scratch(tag);
@@ -406,6 +537,24 @@ mod tests {
         timeout: Duration::from_millis(300),
         poll: Duration::from_millis(20),
     };
+    /// FAST with room for a takeover (two stale looks `stale / 2` apart).
+    const TAKE: MkdirRules = MkdirRules {
+        timeout: Duration::from_secs(2),
+        ..FAST
+    };
+
+    /// A guard folder of its own: a taker that is not serialised with any other (as
+    /// another tool, or another Hearthwire user of a different guard, would be).
+    fn guard_dir(tag: &str) -> PrivateDir {
+        let s = scratch(tag);
+        PrivateDir::open(&s, &[], Access::Write, Owner::current())
+            .unwrap()
+            .unwrap()
+    }
+
+    fn take(path: &Path, rules: MkdirRules, owner: Owner) -> Result<MkdirLock, LockError> {
+        MkdirLock::acquire_in(&guard_dir("guard"), "t.lock", path, rules, owner)
+    }
 
     fn age(path: &Path, secs: i64) {
         let t = Timespec {
@@ -438,23 +587,24 @@ mod tests {
         assert_eq!(omarchy_home_lock(&home).unwrap(), s.join(".claude.lock"));
         let me = Owner::current();
         assert_eq!(mkdir_lock_state(&p, FAST, me), Ok(MkdirState::Free));
-        let held = MkdirLock::acquire(&p, FAST, me).unwrap();
+        let held = take(&p, FAST, me).unwrap();
         assert!(p.is_dir());
         assert_eq!(mkdir_lock_state(&p, FAST, me), Ok(MkdirState::Held));
         // A fresh lock held by someone else blocks, then times out with the fixed error.
         let t0 = Instant::now();
-        assert_eq!(
-            MkdirLock::acquire(&p, FAST, me).map(|_| ()),
-            Err(LockError::Timeout)
-        );
+        assert_eq!(take(&p, FAST, me).map(|_| ()), Err(LockError::Timeout));
         assert!(t0.elapsed() >= FAST.timeout);
-        // The holder keeps it fresh past `stale` (mtime refreshed every stale/2).
-        std::thread::sleep(Duration::from_millis(600));
-        assert_eq!(
-            mkdir_lock_state(&p, FAST, me),
-            Ok(MkdirState::Held),
-            "not refreshed"
-        );
+        // The holder keeps it fresh past `stale` (mtime refreshed every stale/4): it never
+        // looks stale while held.
+        let t1 = Instant::now();
+        while t1.elapsed() < FAST.stale * 3 {
+            assert_eq!(
+                mkdir_lock_state(&p, FAST, me),
+                Ok(MkdirState::Held),
+                "not refreshed"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
         drop(held);
         assert!(!p.exists(), "not removed on drop");
     }
@@ -464,7 +614,7 @@ mod tests {
     fn drop_leaves_a_replaced_mkdir_lock_alone() {
         let s = scratch("mkdir-replaced");
         let p = s.join(".oauth_refresh.lock");
-        let held = MkdirLock::acquire(&p, FAST, Owner::current()).unwrap();
+        let held = take(&p, FAST, Owner::current()).unwrap();
         std::fs::remove_dir(&p).unwrap();
         // Hold a second inode so the new folder cannot reuse the old inode number.
         std::fs::create_dir(s.join("spacer")).unwrap();
@@ -481,18 +631,180 @@ mod tests {
         age(&p, 60);
         let me = Owner::current();
         assert_eq!(mkdir_lock_state(&p, FAST, me), Ok(MkdirState::Stale));
-        let l = MkdirLock::acquire(&p, FAST, me).unwrap();
+        let t0 = Instant::now();
+        let l = take(&p, TAKE, me).unwrap();
+        assert!(
+            t0.elapsed() >= FAST.stale / 2,
+            "taken over on the first stale look"
+        );
         assert_eq!(mkdir_lock_state(&p, FAST, me), Ok(MkdirState::Held));
+        assert_eq!(l.still_held(), Ok(()));
         drop(l);
         // A stale folder with something inside is never deleted: we wait and time out.
         std::fs::create_dir(&p).unwrap();
         std::fs::write(p.join("x"), b"").unwrap();
         age(&p, 60);
+        assert_eq!(take(&p, TAKE, me).map(|_| ()), Err(LockError::Timeout));
+        assert!(p.join("x").exists());
+    }
+
+    /// Review M2: a fresh lock that replaces the stale one between our second look and
+    /// the `rmdir` survives (the last look sees a new inode or mtime).
+    #[test]
+    fn a_lock_replaced_before_the_rmdir_survives() {
+        fn replace(p: &Path) {
+            std::fs::remove_dir(p).unwrap();
+            // Hold a second inode so the new folder cannot reuse the old inode number.
+            let _ = std::fs::create_dir(p.with_extension("spacer"));
+            std::fs::create_dir(p).unwrap();
+        }
+        let s = scratch("mkdir-swap");
+        let p = s.join("home.lock");
+        std::fs::create_dir(&p).unwrap();
+        age(&p, 60);
+        let me = Owner::current();
+        BEFORE_RMDIR.with(|c| c.set(Some(replace)));
+        let r = take(&p, TAKE, me);
+        BEFORE_RMDIR.with(|c| c.set(None));
+        assert_eq!(r.map(|_| ()), Err(LockError::Timeout));
+        assert!(p.is_dir(), "the other taker's fresh lock was removed");
+    }
+
+    /// The suspend case (audit M1): a holder whose touch comes late (it just woke up) but
+    /// within `stale / 2` of our first stale look keeps its lock.
+    #[test]
+    fn a_holder_that_touches_in_time_keeps_its_lock() {
+        let s = scratch("mkdir-wake");
+        let p = s.join("home.lock");
+        std::fs::create_dir(&p).unwrap();
+        age(&p, 60);
+        let ino = std::fs::metadata(&p).unwrap().ino();
+        let p2 = p.clone();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(FAST.stale / 8);
+            touch(&p2);
+        });
+        let r = take(
+            &p,
+            MkdirRules {
+                timeout: FAST.stale,
+                ..FAST
+            },
+            Owner::current(),
+        );
+        holder.join().unwrap();
+        assert_eq!(r.map(|_| ()), Err(LockError::Timeout));
         assert_eq!(
-            MkdirLock::acquire(&p, FAST, me).map(|_| ()),
+            std::fs::metadata(&p).unwrap().ino(),
+            ino,
+            "a live lock was taken"
+        );
+    }
+
+    /// Review M2 / audit M1: many Hearthwire takers of one stale lock, many rounds: never
+    /// two holders at once.
+    #[test]
+    fn concurrent_takers_of_a_stale_lock_never_both_hold() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::{Arc, Barrier};
+        const THREADS: usize = 6;
+        const ROUNDS: usize = 12;
+        let s = scratch("mkdir-race");
+        let p = Arc::new(s.join("home.lock"));
+        let rules = MkdirRules {
+            stale: Duration::from_millis(100),
+            timeout: Duration::from_secs(10),
+            poll: Duration::from_millis(5),
+        };
+        let inside = Arc::new(AtomicU32::new(0));
+        let overlaps = Arc::new(AtomicU32::new(0));
+        let guard = scratch("mkdir-race-guard");
+        for _ in 0..ROUNDS {
+            std::fs::create_dir(&*p).unwrap();
+            age(&p, 60);
+            let start = Arc::new(Barrier::new(THREADS));
+            let hs: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    let (p, inside, overlaps, start) = (
+                        Arc::clone(&p),
+                        Arc::clone(&inside),
+                        Arc::clone(&overlaps),
+                        Arc::clone(&start),
+                    );
+                    let guard = guard.clone();
+                    std::thread::spawn(move || {
+                        let g = PrivateDir::open(&guard, &[], Access::Write, Owner::current())
+                            .unwrap()
+                            .unwrap();
+                        start.wait();
+                        let l = MkdirLock::acquire_in(&g, "race.lock", &p, rules, Owner::current())
+                            .unwrap();
+                        if inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                            overlaps.fetch_add(1, Ordering::SeqCst);
+                        }
+                        std::thread::sleep(Duration::from_millis(2));
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                        assert_eq!(l.still_held(), Ok(()));
+                        drop(l);
+                    })
+                })
+                .collect();
+            for h in hs {
+                h.join().unwrap();
+            }
+            assert!(!p.exists());
+        }
+        assert_eq!(overlaps.load(Ordering::SeqCst), 0, "two holders at once");
+    }
+
+    /// `still_held` (for 037, right before the credential write): `Lost` once the folder
+    /// is not ours any more.
+    #[test]
+    fn still_held_sees_a_lost_lock() {
+        let s = scratch("mkdir-lost");
+        let p = s.join("home.lock");
+        let l = take(&p, FAST, Owner::current()).unwrap();
+        assert_eq!(l.still_held(), Ok(()));
+        std::fs::remove_dir(&p).unwrap();
+        assert_eq!(l.still_held(), Err(LockError::Lost));
+        std::fs::create_dir(s.join("spacer")).unwrap();
+        std::fs::create_dir(&p).unwrap();
+        assert_eq!(l.still_held(), Err(LockError::Lost));
+        assert_eq!(LockError::Lost.message(), MSG_LOCK_LOST);
+        drop(l);
+        assert!(p.is_dir());
+        // Without a private runtime folder there is no guard: unavailable, fail closed.
+        let none = XdgDirs::from_vars([], Owner::current());
+        assert_eq!(
+            MkdirLock::acquire(
+                &none,
+                CLAUDE_REFRESH_GUARD,
+                &s.join("x.lock"),
+                FAST,
+                Owner::current()
+            )
+            .map(|_| ()),
+            Err(LockError::Unavailable(StorageError::RuntimeDirRefused))
+        );
+        assert!(!s.join("x.lock").exists());
+    }
+
+    /// The guard: a second Hearthwire taker waits on the flock while the lock is held.
+    #[test]
+    fn the_guard_flock_is_held_with_the_lock() {
+        let (rt, d) = runtime("mkdir-guard");
+        let s = scratch("mkdir-guard-home");
+        let p = s.join("home.lock");
+        let me = Owner::current();
+        let l = MkdirLock::acquire(&d, CLAUDE_REFRESH_GUARD, &p, FAST, me).unwrap();
+        assert!(rt.join(APP_DIR).join(CLAUDE_REFRESH_GUARD).is_file());
+        assert_eq!(
+            FileLock::acquire(&d, CLAUDE_REFRESH_GUARD, Duration::ZERO).map(|_| ()),
             Err(LockError::Timeout)
         );
-        assert!(p.join("x").exists());
+        drop(l);
+        assert!(!p.exists());
+        assert!(FileLock::acquire(&d, CLAUDE_REFRESH_GUARD, Duration::from_secs(2)).is_ok());
     }
 
     #[test]
@@ -505,7 +817,7 @@ mod tests {
         age(&target, 60);
         let me = Owner::current();
         assert_eq!(
-            MkdirLock::acquire(&p, FAST, me).map(|_| ()),
+            take(&p, FAST, me).map(|_| ()),
             Err(LockError::Unavailable(StorageError::Symlink))
         );
         assert_eq!(
@@ -517,20 +829,20 @@ mod tests {
         let q = s.join("dangling.lock");
         std::os::unix::fs::symlink(s.join("nowhere"), &q).unwrap();
         assert_eq!(
-            MkdirLock::acquire(&q, FAST, me).map(|_| ()),
+            take(&q, FAST, me).map(|_| ()),
             Err(LockError::Unavailable(StorageError::Symlink))
         );
         let f = s.join("file.lock");
         std::fs::write(&f, b"").unwrap();
         assert_eq!(
-            MkdirLock::acquire(&f, FAST, me).map(|_| ()),
+            take(&f, FAST, me).map(|_| ()),
             Err(LockError::Unavailable(StorageError::WrongType))
         );
         let d = s.join("theirs.lock");
         std::fs::create_dir(&d).unwrap();
         age(&d, 60);
         assert_eq!(
-            MkdirLock::acquire(&d, FAST, Owner(me.0.wrapping_add(1))).map(|_| ()),
+            take(&d, FAST, Owner(me.0.wrapping_add(1))).map(|_| ()),
             Err(LockError::Unavailable(StorageError::NotOwned))
         );
         assert!(d.is_dir());
