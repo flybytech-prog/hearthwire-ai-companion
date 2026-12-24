@@ -23,6 +23,17 @@
 //!      folder, and then our `rmdir` removes its fresh, empty lock. The window is a few
 //!      system calls wide. `MkdirLock::still_held` (call it right before writing the
 //!      credential) and compare-before-write stay the last line of defence.
+//!    - The held folder is known by device, inode **and birth time** (`statx`, 036 audit
+//!      N2): a file system that hands a freed inode number to the next `mkdir` (ext4) can
+//!      give a foreign taker's new folder our inode number, but not our birth time. Where
+//!      the birth time is not reported, the lock is not taken (`Unavailable`, the fresh
+//!      folder is removed again) and `still_held` says `Lost`: fail closed. `still_held`,
+//!      `Drop` and the toucher all compare the full identity.
+//!    - The second stale look waits `stale / 2` plus a margin of `stale / 10` (audit I-b).
+//!    - Each tool's lock has one fixed guard name and the locks of one refresh are taken
+//!      in one fixed order (audit I-a): use `ToolLock::claude_refresh` and
+//!      `ToolLock::omarchy_home` (each pairs the lock path with its guard), Omarchy's
+//!      account lock outside, the tool's own lock inside (`hw_providers::refresh`).
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -173,6 +184,43 @@ pub fn omarchy_home_lock(home: &Path) -> Option<PathBuf> {
     Some(home.with_file_name(n))
 }
 
+/// One tool's mkdir lock with the guard flock that always goes with it (audit I-a: the
+/// guard name is fixed per tool, never chosen by the caller).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolLock {
+    pub path: PathBuf,
+    pub guard: &'static str,
+}
+
+impl ToolLock {
+    /// Claude Code's `<home>/.oauth_refresh.lock` with `CLAUDE_REFRESH_GUARD`.
+    pub fn claude_refresh(home: &Path) -> Self {
+        Self {
+            path: claude_refresh_lock(home),
+            guard: CLAUDE_REFRESH_GUARD,
+        }
+    }
+
+    /// Omarchy's `<home>.lock` with `OMARCHY_HOME_GUARD` (`None` for a path without a
+    /// file name, such as `/`).
+    pub fn omarchy_home(home: &Path) -> Option<Self> {
+        Some(Self {
+            path: omarchy_home_lock(home)?,
+            guard: OMARCHY_HOME_GUARD,
+        })
+    }
+
+    /// Takes this lock (`MkdirLock::acquire` with the lock's own guard).
+    pub fn acquire(
+        &self,
+        dirs: &dyn Dirs,
+        rules: MkdirRules,
+        owner: Owner,
+    ) -> Result<MkdirLock, LockError> {
+        MkdirLock::acquire(dirs, self.guard, &self.path, rules, owner)
+    }
+}
+
 /// What is at a mkdir-lock path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MkdirState {
@@ -187,6 +235,86 @@ struct Seen {
     dev: u64,
     ino: u64,
     mtime: (i64, i64),
+}
+
+/// The identity of the folder this lock made (036 audit N2): device, inode and birth
+/// time from `statx` (never followed). `btime` is `None` where the file system does not
+/// report it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ident {
+    dev: (u32, u32),
+    ino: u64,
+    btime: Option<(i64, u32)>,
+    dir: bool,
+}
+
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    /// A path whose looks report another device and inode.
+    type Alias = (PathBuf, (u32, u32), u64);
+
+    /// Paths whose `statx` result is changed (keyed by path, so parallel tests do not see
+    /// each other's): an inode number reported for the path (the reuse case), or no birth
+    /// time.
+    pub static INO_ALIAS: Mutex<Vec<Alias>> = Mutex::new(Vec::new());
+    pub static NO_BTIME: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    pub fn alias(path: &Path) -> Option<((u32, u32), u64)> {
+        INO_ALIAS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(p, _, _)| p == path)
+            .map(|(_, d, i)| (*d, *i))
+    }
+
+    pub fn no_btime(path: &Path) -> bool {
+        NO_BTIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|p| p == path)
+    }
+}
+
+/// statx of `path` (never followed); `None` when it cannot be looked at.
+fn ident(path: &Path) -> Option<Ident> {
+    use rustix::fs::{StatxFlags, statx};
+    let st = statx(
+        rustix::fs::CWD,
+        path,
+        AtFlags::SYMLINK_NOFOLLOW,
+        StatxFlags::BASIC_STATS | StatxFlags::BTIME,
+    )
+    .ok()?;
+    let has_btime = StatxFlags::from_bits_retain(st.stx_mask).contains(StatxFlags::BTIME);
+    #[allow(unused_mut)]
+    let mut id = Ident {
+        dev: (st.stx_dev_major, st.stx_dev_minor),
+        ino: st.stx_ino,
+        btime: has_btime.then_some((st.stx_btime.tv_sec, st.stx_btime.tv_nsec)),
+        dir: FileType::from_raw_mode(u32::from(st.stx_mode)) == FileType::Directory,
+    };
+    #[cfg(test)]
+    {
+        if let Some((dev, ino)) = hooks::alias(path) {
+            id.dev = dev;
+            id.ino = ino;
+        }
+        if hooks::no_btime(path) {
+            id.btime = None;
+        }
+    }
+    Some(id)
+}
+
+/// True when `path` is still exactly the folder `mine` (device, inode, birth time; a
+/// missing birth time never matches).
+fn same_folder(path: &Path, mine: &Ident) -> bool {
+    mine.btime.is_some() && ident(path).is_some_and(|now| now.dir && now == *mine)
 }
 
 /// lstat of `path` (never followed): `None` when missing; refused when not a folder of
@@ -247,8 +375,7 @@ pub fn mkdir_lock_state(
 pub struct MkdirLock {
     path: PathBuf,
     owner: Owner,
-    dev: u64,
-    ino: u64,
+    ident: Ident,
     stop: Option<mpsc::Sender<()>>,
     toucher: Option<JoinHandle<()>>,
     /// Hearthwire's own takers wait here (module docs). Dropped after the folder.
@@ -315,7 +442,14 @@ impl MkdirLock {
                     {
                         return Err(LockError::Unavailable(StorageError::WrongType));
                     }
-                    return Ok(Self::held(path, owner, st.st_dev, st.st_ino, rules, guard));
+                    let Some(id) = ident(path).filter(|i| i.dir && i.btime.is_some()) else {
+                        // No birth time: the folder could not be told from a successor
+                        // later (N2), so the lock is not taken. Our fresh, empty folder
+                        // goes again.
+                        let _ = rustix::fs::unlinkat(rustix::fs::CWD, path, AtFlags::REMOVEDIR);
+                        return Err(LockError::Unavailable(StorageError::Io));
+                    };
+                    return Ok(Self::held(path, owner, id, rules, guard));
                 }
                 Err(Errno::EXIST) => {}
                 Err(e) => return Err(unavailable(e)),
@@ -323,7 +457,9 @@ impl MkdirLock {
             match look_stale(path, rules, owner)? {
                 None => first = None,
                 Some(seen) => match first {
-                    Some((before, at)) if before == seen && at.elapsed() >= rules.stale / 2 => {
+                    Some((before, at))
+                        if before == seen && at.elapsed() >= rules.stale / 2 + rules.stale / 10 =>
+                    {
                         #[cfg(test)]
                         if let Some(hook) = BEFORE_RMDIR.with(std::cell::Cell::get) {
                             hook(path);
@@ -351,24 +487,14 @@ impl MkdirLock {
         }
     }
 
-    fn held(
-        path: &Path,
-        owner: Owner,
-        dev: u64,
-        ino: u64,
-        rules: MkdirRules,
-        guard: FileLock,
-    ) -> Self {
+    fn held(path: &Path, owner: Owner, id: Ident, rules: MkdirRules, guard: FileLock) -> Self {
         let (tx, rx) = mpsc::channel::<()>();
         let p = path.to_path_buf();
         let every = rules.stale / 4;
         let toucher = std::thread::spawn(move || {
             while let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(every) {
-                // Only our own folder is kept fresh.
-                if let Ok(st) = rustix::fs::lstat(&p)
-                    && st.st_dev == dev
-                    && st.st_ino == ino
-                {
+                // Only our own folder is kept fresh (device, inode and birth time).
+                if same_folder(&p, &id) {
                     touch(&p);
                 }
             }
@@ -376,8 +502,7 @@ impl MkdirLock {
         Self {
             path: path.to_path_buf(),
             owner,
-            dev,
-            ino,
+            ident: id,
             stop: Some(tx),
             toucher: Some(toucher),
             _guard: guard,
@@ -385,11 +510,11 @@ impl MkdirLock {
     }
 
     /// 037: call right before writing the credential. `Ok` while the lock folder is still
-    /// the one this lock made (same device and inode, a folder of ours); else `Lost` and
-    /// nothing may be written.
+    /// the one this lock made (same device, inode and birth time, a folder of ours); else
+    /// `Lost` and nothing may be written. A birth time that is not reported is `Lost`.
     pub fn still_held(&self) -> Result<(), LockError> {
         match look(&self.path, self.owner) {
-            Ok(Some((seen, _))) if seen.dev == self.dev && seen.ino == self.ino => Ok(()),
+            Ok(Some(_)) if same_folder(&self.path, &self.ident) => Ok(()),
             _ => Err(LockError::Lost),
         }
     }
@@ -401,11 +526,7 @@ impl Drop for MkdirLock {
         if let Some(t) = self.toucher.take() {
             let _ = t.join();
         }
-        if let Ok(st) = rustix::fs::lstat(&self.path)
-            && st.st_dev == self.dev
-            && st.st_ino == self.ino
-            && FileType::from_raw_mode(st.st_mode) == FileType::Directory
-        {
+        if same_folder(&self.path, &self.ident) {
             let _ = rustix::fs::unlinkat(rustix::fs::CWD, &self.path, AtFlags::REMOVEDIR);
         }
         // `_guard` drops after this body: the folder is gone before the next taker runs.
@@ -787,6 +908,117 @@ mod tests {
             Err(LockError::Unavailable(StorageError::RuntimeDirRefused))
         );
         assert!(!s.join("x.lock").exists());
+    }
+
+    /// 036 audit N2: a successor folder that got our inode number (ext4 hands a freed
+    /// inode number to the next mkdir; simulated by a hook) is not ours: `still_held` is
+    /// `Lost`, the toucher leaves it alone and `Drop` keeps it.
+    #[test]
+    fn a_successor_with_our_inode_number_is_not_ours() {
+        let s = scratch("mkdir-reuse");
+        let p = s.join("home.lock");
+        let me = Owner::current();
+        let l = take(&p, FAST, me).unwrap();
+        let mine = ident(&p).unwrap();
+        assert!(
+            mine.btime.is_some(),
+            "the scratch file system reports no birth time"
+        );
+        std::fs::remove_dir(&p).unwrap();
+        // A coarse clock gives two folders made within one tick the same birth time.
+        std::thread::sleep(Duration::from_millis(30));
+        std::fs::create_dir(&p).unwrap();
+        hooks::INO_ALIAS
+            .lock()
+            .unwrap()
+            .push((p.clone(), mine.dev, mine.ino));
+        let now = ident(&p).unwrap();
+        assert_eq!((now.dev, now.ino), (mine.dev, mine.ino), "the hook is off");
+        assert_eq!(l.still_held(), Err(LockError::Lost));
+        age(&p, 60);
+        std::thread::sleep(FAST.stale);
+        assert_eq!(
+            mkdir_lock_state(&p, FAST, me),
+            Ok(MkdirState::Stale),
+            "the toucher kept another taker's folder fresh"
+        );
+        drop(l);
+        hooks::INO_ALIAS.lock().unwrap().retain(|(q, _, _)| q != &p);
+        assert!(p.is_dir(), "another taker's lock was removed");
+    }
+
+    /// N2: where no birth time is reported the lock is not taken (and the fresh folder is
+    /// gone again); a held lock whose birth time stops being reported is `Lost`.
+    #[test]
+    fn without_a_birth_time_the_lock_fails_closed() {
+        let s = scratch("mkdir-nobtime");
+        let p = s.join("home.lock");
+        let me = Owner::current();
+        hooks::NO_BTIME.lock().unwrap().push(p.clone());
+        assert_eq!(
+            take(&p, FAST, me).map(|_| ()),
+            Err(LockError::Unavailable(StorageError::Io))
+        );
+        assert!(!p.exists(), "the fresh folder was left behind");
+        hooks::NO_BTIME.lock().unwrap().retain(|q| q != &p);
+        let l = take(&p, FAST, me).unwrap();
+        assert_eq!(l.still_held(), Ok(()));
+        hooks::NO_BTIME.lock().unwrap().push(p.clone());
+        assert_eq!(l.still_held(), Err(LockError::Lost));
+        drop(l);
+        hooks::NO_BTIME.lock().unwrap().retain(|q| q != &p);
+        // Not provably ours at drop time: left for the stale rule.
+        assert!(p.is_dir());
+    }
+
+    /// N2, defence in depth: an identity without a birth time never matches, not even
+    /// the very same folder looked at with no birth time either (`acquire` already
+    /// refuses such a lock; this pins `same_folder` on its own).
+    #[test]
+    fn an_identity_without_a_birth_time_never_matches() {
+        let s = scratch("mkdir-ident");
+        let p = s.join("home.lock");
+        std::fs::create_dir(&p).unwrap();
+        let mine = ident(&p).unwrap();
+        assert!(same_folder(&p, &mine));
+        hooks::NO_BTIME.lock().unwrap().push(p.clone());
+        let blind = ident(&p).unwrap();
+        assert_eq!(blind.btime, None);
+        let matched = same_folder(&p, &blind);
+        hooks::NO_BTIME.lock().unwrap().retain(|q| q != &p);
+        assert!(
+            !matched,
+            "two identities without a birth time compared equal"
+        );
+    }
+
+    /// Audit I-b: the second stale look waits `stale / 2` plus a margin.
+    #[test]
+    fn the_second_stale_look_has_a_margin() {
+        let s = scratch("mkdir-margin");
+        let p = s.join("home.lock");
+        std::fs::create_dir(&p).unwrap();
+        age(&p, 60);
+        let t0 = Instant::now();
+        let l = take(&p, TAKE, Owner::current()).unwrap();
+        assert!(
+            t0.elapsed() >= FAST.stale / 2 + FAST.stale / 10,
+            "taken over without the margin"
+        );
+        drop(l);
+    }
+
+    /// Audit I-a: each tool lock carries its own fixed guard.
+    #[test]
+    fn tool_locks_pair_the_path_with_its_guard() {
+        let home = Path::new("/hw/.claude");
+        let c = ToolLock::claude_refresh(home);
+        assert_eq!(c.path, Path::new("/hw/.claude/.oauth_refresh.lock"));
+        assert_eq!(c.guard, CLAUDE_REFRESH_GUARD);
+        let o = ToolLock::omarchy_home(home).unwrap();
+        assert_eq!(o.path, Path::new("/hw/.claude.lock"));
+        assert_eq!(o.guard, OMARCHY_HOME_GUARD);
+        assert_eq!(ToolLock::omarchy_home(Path::new("/")), None);
     }
 
     /// The guard: a second Hearthwire taker waits on the flock while the lock is held.

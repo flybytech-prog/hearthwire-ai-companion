@@ -17,10 +17,38 @@ mod common;
 use common::{Tok, non_test, non_test_files, strings};
 use hw_core::transport::HostSet;
 
-/// Every crate's declared hosts. 036: no crate has a URL constant yet (the providers come
-/// in 037, the updater in 042); each adds its `HostSet` here.
+/// Every crate's declared hosts: 037a adds Claude's and Codex's (the other providers
+/// come in 037b/c, the updater in 042); each adds its `HostSet` here.
 fn declared() -> Vec<HostSet> {
-    Vec::new()
+    vec![hw_providers::claude::HOSTS, hw_providers::codex::HOSTS]
+}
+
+/// 037a: the providers' URL constants are found by the scan and each is in its own
+/// provider's set (not only in some set).
+#[test]
+fn provider_urls_are_in_their_own_host_set() {
+    let lits = workspace_literals();
+    for (set, urls) in [
+        (
+            hw_providers::claude::HOSTS,
+            [
+                hw_providers::claude::USAGE_URL,
+                hw_providers::claude::REFRESH_URL,
+            ],
+        ),
+        (
+            hw_providers::codex::HOSTS,
+            [
+                hw_providers::codex::USAGE_URL,
+                hw_providers::codex::REFRESH_URL,
+            ],
+        ),
+    ] {
+        for url in urls {
+            assert!(lits.iter().any(|l| l == url), "{url} not found by the scan");
+            assert!(violations(&[url.to_owned()], &[set]).is_empty(), "{url}");
+        }
+    }
 }
 
 /// (url literal, why it is refused) for every URL constant outside `declared`.

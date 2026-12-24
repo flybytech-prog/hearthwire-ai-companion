@@ -1,0 +1,10 @@
+{
+  "responses": [
+    {
+      "method": "GET",
+      "url": "https://chatgpt.com/backend-api/wham/usage",
+      "status": 200,
+      "body": "not json"
+    }
+  ]
+}

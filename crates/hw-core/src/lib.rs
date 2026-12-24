@@ -13,7 +13,9 @@ use time as _;
 
 pub mod discovery;
 pub mod env;
+pub mod foreign;
 pub mod json;
+pub mod keyring;
 pub mod lock;
 pub mod secret;
 pub mod storage;
@@ -89,9 +91,12 @@ pub mod test_transport {
     /// (`{"responses": [{"method", "url", "status", "headers", "body"} | {"method", "url",
     /// "fail": "transport" | "cut_short"}]}`), matched by method and the URL rebuilt from
     /// its parsed parts. It applies the same target rules as hw-net before looking.
+    /// Several answers for one method and URL are given in file order, one per request;
+    /// the last of them repeats (037: a 401, then a 200 after the refresh).
     #[derive(Debug)]
     pub struct FixtureTransport {
         responses: Vec<serde_json::Value>,
+        used: std::sync::Mutex<Vec<bool>>,
     }
 
     impl FixtureTransport {
@@ -111,7 +116,8 @@ pub mod test_transport {
                 .and_then(|r| r.as_array())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?
                 .clone();
-            Ok(Self { responses })
+            let used = std::sync::Mutex::new(vec![false; responses.len()]);
+            Ok(Self { responses, used })
         }
     }
 
@@ -119,14 +125,31 @@ pub mod test_transport {
         fn send(&self, hosts: &HostSet, request: &Request) -> Result<Reply, NetError> {
             let url = check_request(hosts, request)?;
             let want = url.request_string();
-            let r = self
+            let matching: Vec<usize> = self
                 .responses
                 .iter()
-                .find(|r| {
+                .enumerate()
+                .filter(|(_, r)| {
                     r.get("method").and_then(|m| m.as_str()) == Some(request.method.as_str())
                         && r.get("url").and_then(|u| u.as_str()) == Some(want.as_str())
                 })
-                .ok_or(NetError::NoFixture)?;
+                .map(|(i, _)| i)
+                .collect();
+            let pick = {
+                let mut used = self
+                    .used
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let i = matching
+                    .iter()
+                    .copied()
+                    .find(|i| !used[*i])
+                    .or_else(|| matching.last().copied())
+                    .ok_or(NetError::NoFixture)?;
+                used[i] = true;
+                i
+            };
+            let r = &self.responses[pick];
             match r.get("fail").and_then(|f| f.as_str()) {
                 Some("transport") => return Err(NetError::Transport),
                 Some("cut_short") => return Err(NetError::CutShort),
@@ -276,6 +299,37 @@ pub mod test_transport {
                 send("http://api.vendor.test/u").map(|_| ()),
                 Err(NetError::HttpsRequired)
             );
+            fs::remove_dir_all(&d).unwrap();
+        }
+
+        /// 037: answers for one method and URL come in order; the last repeats.
+        #[test]
+        fn fixture_transport_answers_in_order() {
+            use super::FixtureTransport;
+            use crate::transport::{HostSet, Request, Target, Transport};
+            let d = scratch("ft-order");
+            fs::write(
+                d.join("transport.json"),
+                br#"{"responses":[
+                {"method":"GET","url":"https://api.vendor.test/u","status":401,"body":""},
+                {"method":"POST","url":"https://api.vendor.test/u","status":201,"body":""},
+                {"method":"GET","url":"https://api.vendor.test/u","status":200,"body":""}]}"#,
+            )
+            .unwrap();
+            let t = FixtureTransport::load(&d).unwrap();
+            let hosts = HostSet {
+                owner: "test",
+                hosts: &["api.vendor.test"],
+            };
+            let get = || {
+                t.send(
+                    &hosts,
+                    &Request::get(Target::Declared("https://api.vendor.test/u".into())),
+                )
+                .unwrap()
+                .status
+            };
+            assert_eq!([get(), get(), get()], [401, 200, 200]);
             fs::remove_dir_all(&d).unwrap();
         }
 
