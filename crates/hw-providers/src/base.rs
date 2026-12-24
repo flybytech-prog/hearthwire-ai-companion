@@ -79,13 +79,15 @@ impl Reading {
         )
     }
 
-    /// Read-only default (plan Q4): the sign-in lapsed and Hearthwire does not refresh it,
-    /// or no safe lock was there for a refresh (037 decision 3: fail closed).
-    pub fn paused(sentence: &'static str) -> Self {
+    /// Read-only (plan Q4, 037 decision 5): the sign-in lapsed (its expiry passed, or the
+    /// server refused the token) and Hearthwire does not refresh it: refresh is off, or a
+    /// refresh was skipped (no safe lock). Always the one `PAUSED` sentence (037
+    /// decision 6).
+    pub fn paused() -> Self {
         Self::failure(
             Status::Paused,
             Some(FailureKind::Authentication),
-            msg(sentence),
+            Some(Message::paused()),
         )
     }
 

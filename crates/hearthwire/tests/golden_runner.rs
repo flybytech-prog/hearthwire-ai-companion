@@ -11,7 +11,8 @@
 //! one). The v3 `account.key` is checked against the scratch home's own key (sha256 of the
 //! canonical config folder), then compared as the golden's. Every run's stdout, stderr and
 //! every file the helper wrote (cache, runtime) is scanned for token-like text and emails
-//! (`scan`); the fixture tokens all start with `fixture-tok-`.
+//! (`scan`, inside `run_scenario_in` and after each run of the stale test, so no run can
+//! skip it); the fixture tokens all start with `fixture-tok-`.
 //!
 //! It refuses to run against a helper built without `test-transport`: the probe must
 //! answer with the marker, or the run fails with a message that says so. The scenarios
@@ -209,6 +210,8 @@ fn run_scenario_in(name: &str, extra: &[&str]) -> Ran {
     let mut args = vec!["--test-fixtures", d.as_str()];
     args.extend_from_slice(extra);
     let out = spawn_in(&helper(), &args, &s);
+    // Every scenario run is scanned (037a review L3).
+    scan(&format!("{name} {extra:?}"), &out, &s, &credentials);
     Ran {
         out,
         scratch: s,
@@ -283,7 +286,6 @@ fn check_with(scenario: &str, golden: &str, extra: &[&str]) {
     let mut v2 = vec!["--json"];
     v2.extend_from_slice(extra);
     let ran = run_scenario_in(scenario, &v2);
-    scan(scenario, &ran.out, &ran.scratch, &ran.credentials);
     let out = ran.out;
     assert_eq!(
         out.status.code(),
@@ -302,7 +304,6 @@ fn check_with(scenario: &str, golden: &str, extra: &[&str]) {
     let mut v3 = vec!["--json", "--schema=3"];
     v3.extend_from_slice(extra);
     let ran = run_scenario_in(scenario, &v3);
-    scan(scenario, &ran.out, &ran.scratch, &ran.credentials);
     let out = &ran.out;
     assert_eq!(
         out.status.code(),
@@ -482,7 +483,7 @@ mod with_test_transport {
     }
 
     /// Read-only default (plan Q4): the same scenario without `--refresh` never sends the
-    /// refresh token; v2 shows 1.x's sign-in error, v3 `paused`; the file is untouched.
+    /// refresh token; v2 shows a sign-in error, v3 `paused`; the file is untouched.
     #[test]
     fn claude_refused_token_is_paused_without_refresh() {
         paused_check("claude_refresh_ok", "claude", &[]);
@@ -517,21 +518,22 @@ mod with_test_transport {
         paused_check("codex_refresh_ok", "codex", &["--refresh=codex"]);
     }
 
-    /// A refused token, read only: v2 unauthenticated with "Token expired. Run `<cli>`
-    /// to log in again.", v3 paused (no numbers: nothing was cached), no refresh POST.
+    /// A refused token, read only: v2 unauthenticated and v3 paused, both with the one
+    /// `PAUSED` sentence (037 decision 6; v3 has no numbers: nothing was cached), no
+    /// refresh POST.
     fn paused_check(scenario: &str, provider: &str, extra: &[&str]) {
-        let sentence = format!("Token expired. Run `{provider}` to log in again.");
+        let sentence = hw_contract::vocab::PAUSED;
         let mut args = vec!["--json"];
         args.extend_from_slice(extra);
         let ran = run_scenario_in(scenario, &args);
-        scan(scenario, &ran.out, &ran.scratch, &ran.credentials);
-        assert_eq!(ran.out.status.code(), Some(0));
+        assert_eq!(ran.out.status.code(), Some(0), "{provider}");
+        assert!(ran.out.stderr.is_empty());
         assert!(ran.out.stderr.is_empty());
         let v = parse_json_value(&ran.out.stdout).unwrap();
         let p = &v["providers"][0];
         assert_eq!(p["status"], "unauthenticated");
         assert_eq!(p["failure_kind"], "authentication");
-        assert_eq!(p["error_message"], sentence.as_str());
+        assert_eq!(p["error_message"], sentence);
         for f in &ran.credentials {
             let name = f.strip_prefix(ran.scratch.home()).unwrap();
             let orig = scenarios_dir().join(scenario).join("home").join(
@@ -551,7 +553,7 @@ mod with_test_transport {
         let p = &v["providers"][0];
         assert_eq!(p["status"], "paused");
         assert_eq!(p["failure_kind"], "authentication");
-        assert_eq!(p["message"], sentence.as_str());
+        assert_eq!(p["message"], sentence);
         assert_eq!(p["stale"], false);
         assert_eq!(p["windows"], JsonValue::Array(vec![]));
     }
@@ -561,7 +563,6 @@ mod with_test_transport {
     #[test]
     fn a_provider_not_ported_yet() {
         let ran = run_scenario_in("not_ported_grok", &["--json"]);
-        scan("not_ported_grok", &ran.out, &ran.scratch, &ran.credentials);
         assert_eq!(ran.out.status.code(), Some(0));
         assert_eq!(
             ran.out.stderr,
@@ -603,13 +604,17 @@ mod with_test_transport {
     fn v3_keeps_the_last_good_numbers_as_stale() {
         let s = Scratch::new("stale");
         copy_home(&scenarios_dir().join("codex_ok/home"), &s.home());
+        let mut credentials = Vec::new();
+        written_files(&s.home(), &[], &mut credentials);
+        // Every run here is scanned too (037a review L3).
+        let run = |args: &[&str]| {
+            let out = spawn_in(&helper(), args, &s);
+            scan(&format!("stale {args:?}"), &out, &s, &credentials);
+            out
+        };
         let fixtures = |n: &str| scenarios_dir().join(n).to_str().unwrap().to_owned();
         let ok = fixtures("codex_ok");
-        let out = spawn_in(
-            &helper(),
-            &["--test-fixtures", &ok, "--json", "--schema=3"],
-            &s,
-        );
+        let out = run(&["--test-fixtures", &ok, "--json", "--schema=3"]);
         assert_eq!(out.status.code(), Some(0));
         let cache = s.home().join(".cache/hearthwire/limits");
         let files: Vec<_> = fs::read_dir(&cache).unwrap().collect();
@@ -617,11 +622,7 @@ mod with_test_transport {
         // Within 15 s the probe is reused; the clock is fixed, so the server error
         // scenario gets the stored reading back: ok, fetched_at kept.
         let err = fixtures("codex_server_error");
-        let out = spawn_in(
-            &helper(),
-            &["--test-fixtures", &err, "--json", "--schema=3"],
-            &s,
-        );
+        let out = run(&["--test-fixtures", &err, "--json", "--schema=3"]);
         let v = parse_json_value(&out.stdout).unwrap();
         assert_eq!(v["providers"][0]["status"], "ok");
         // Age the stored reading past the reuse window: now the failure shows the
@@ -633,18 +634,14 @@ mod with_test_transport {
             text.replace("2027-01-15T00:00:00Z", "2027-01-14T23:50:00Z"),
         )
         .unwrap();
-        let out = spawn_in(
-            &helper(),
-            &["--test-fixtures", &err, "--json", "--schema=3"],
-            &s,
-        );
+        let out = run(&["--test-fixtures", &err, "--json", "--schema=3"]);
         let v = parse_json_value(&out.stdout).unwrap();
         let p = &v["providers"][0];
         assert_eq!(p["status"], "error");
         assert_eq!(p["stale"], true);
         assert_eq!(p["fetched_at"], "2027-01-14T23:50:00Z");
         assert_eq!(p["windows"].as_array().unwrap().len(), 4);
-        let out = spawn_in(&helper(), &["--test-fixtures", &err, "--json"], &s);
+        let out = run(&["--test-fixtures", &err, "--json"]);
         let v = parse_json_value(&out.stdout).unwrap();
         assert_eq!(v["providers"][0]["windows"], JsonValue::Array(vec![]));
         assert_eq!(v["providers"][0]["last_updated"], JsonValue::Null);

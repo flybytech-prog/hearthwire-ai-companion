@@ -11,7 +11,8 @@
 //!   request; a refused token is `paused`. With `--refresh=codex`: Codex has no lock of
 //!   its own, so a refresh runs only under Omarchy's account lock (037c lists the homes);
 //!   otherwise it fails closed (`refresh.rs` rule 1). A keyring sign-in is never
-//!   refreshed (its new tokens could not be stored).
+//!   refreshed (its new tokens could not be stored). A skipped refresh falls back to the
+//!   read-only rule (037 decision 5): a token whose expiry has not passed is still used.
 
 use std::path::{Path, PathBuf};
 
@@ -34,7 +35,7 @@ use crate::parse::{
     add_micros, json_or_hex, jwt_expiration, micros, non_empty, number, number_text,
     provider_datetime, retry_datetime, seconds_to_micros, title_case,
 };
-use crate::refresh::{self, LockFail, Posted};
+use crate::refresh::{self, LockFail, Posted, Stop};
 use crate::sha256;
 
 pub const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
@@ -258,13 +259,21 @@ fn probe(ctx: &Context<'_>, home: &AccountHome, c: Creds) -> Reading {
     let refresh_on = ctx.refresh_on(ProviderId::Codex);
     let mut state = c;
     if state.needs_refresh(ctx.now) {
-        if refresh_on {
+        // Refresh off, or a skipped refresh: the read-only rule (037 decision 5).
+        let read_only = if refresh_on {
             match refresh(ctx, home, &state, false) {
-                Ok(s) => state = s,
-                Err(r) => return r,
+                Ok(s) => {
+                    state = s;
+                    false
+                }
+                Err(Stop::Skipped) => true,
+                Err(Stop::Shown(r)) => return *r,
             }
-        } else if state.has_expired(ctx.now) {
-            return Reading::paused(TOKEN_EXPIRED);
+        } else {
+            true
+        };
+        if read_only && state.has_expired(ctx.now) {
+            return Reading::paused();
         }
     }
     let mut reply = match send_usage(ctx, &state) {
@@ -276,11 +285,13 @@ fn probe(ctx: &Context<'_>, home: &AccountHome, c: Creds) -> Reading {
             return Reading::unauthenticated(TOKEN_EXPIRED);
         }
         if !refresh_on {
-            return Reading::paused(TOKEN_EXPIRED);
+            return Reading::paused();
         }
         match refresh(ctx, home, &state, true) {
             Ok(s) => state = s,
-            Err(r) => return r,
+            // The token was refused and cannot be refreshed: paused, as refresh off.
+            Err(Stop::Skipped) => return Reading::paused(),
+            Err(Stop::Shown(r)) => return *r,
         }
         reply = match send_usage(ctx, &state) {
             Ok(r) => r,
@@ -336,29 +347,45 @@ fn saved_bytes(old_raw: &[u8], new: &Creds) -> Option<Secret<Vec<u8>>> {
     Some(Secret::new(bytes))
 }
 
-/// 1.x `_refresh` + `_refresh_locked` (rules in `refresh.rs`). The error is the reading
-/// shown for the account.
-#[allow(clippy::result_large_err)]
+/// 1.x `_refresh` + `_refresh_locked` (rules in `refresh.rs`): `Stop::Skipped` for a
+/// keyring sign-in and when no safe lock can be had (nothing sent or written), else the
+/// reading shown for the account.
 fn refresh(
     ctx: &Context<'_>,
     home: &AccountHome,
     creds: &Creds,
     rejected: bool,
-) -> Result<Creds, Reading> {
+) -> Result<Creds, Stop> {
     // A keyring sign-in is never refreshed: 2.0 does not write the keyring, and a spent
     // token that cannot be stored would sign the user out.
     let Source::File(path) = creds.source.clone() else {
-        return Err(Reading::paused(TOKEN_EXPIRED));
+        return Err(Stop::Skipped);
     };
     let held = match refresh::take(ctx, home) {
         Ok(h) => h,
         Err(LockFail::Busy) => {
-            return Err(Reading::errored(BEING_REFRESHED, FailureKind::Transient));
+            return Err(Stop::shown(Reading::errored(
+                BEING_REFRESHED,
+                FailureKind::Transient,
+            )));
         }
-        Err(LockFail::Unsafe) => return Err(Reading::paused(TOKEN_EXPIRED)),
+        Err(LockFail::Unsafe) => return Err(Stop::Skipped),
     };
+    refresh_locked(ctx, &path, creds, rejected, &held).map_err(Stop::shown)
+}
+
+/// The refresh under `held` (1.x `_refresh_locked`). The error is the reading shown for
+/// the account.
+#[allow(clippy::result_large_err)]
+fn refresh_locked(
+    ctx: &Context<'_>,
+    path: &Path,
+    creds: &Creds,
+    rejected: bool,
+    held: &refresh::Held,
+) -> Result<Creds, Reading> {
     let Some(live) = reload(creds, ctx) else {
-        let gone = match foreign::read(&path, ctx.owner) {
+        let gone = match foreign::read(path, ctx.owner) {
             Ok(None) => true,
             Err(_) => false,
             Ok(Some(raw)) => {
@@ -452,11 +479,10 @@ fn refresh(
         return Err(Reading::errored(NOT_UPDATED, FailureKind::Storage));
     };
     if !held.still_held()
-        || foreign::replace(&path, bytes.expose(), creds.raw.expose(), ctx.owner).is_err()
+        || foreign::replace(path, bytes.expose(), creds.raw.expose(), ctx.owner).is_err()
     {
         return Err(Reading::errored(NOT_UPDATED, FailureKind::Storage));
     }
-    drop(held);
     Ok(Creds {
         raw: bytes,
         ..updated

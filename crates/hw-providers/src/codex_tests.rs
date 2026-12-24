@@ -2,6 +2,7 @@
 //! rules (read-only default, fail closed without a lock, keyring read only).
 use super::*;
 use crate::testkit::{Answer, RULES, Script, context, dirs_in, json_reply, jwt, scratch, ts};
+use hw_contract::vocab::PAUSED;
 use hw_core::discovery::EnvValues;
 use hw_core::keyring::KeyringLookup;
 use hw_core::storage::XdgDirs;
@@ -73,6 +74,14 @@ fn saved(path: &Path) -> (String, String) {
         v["tokens"]["access_token"].as_str().unwrap().to_owned(),
         v["tokens"]["refresh_token"].as_str().unwrap().to_owned(),
     )
+}
+
+/// The reading of a refresh that was not skipped.
+fn shown(s: Stop) -> Reading {
+    match s {
+        Stop::Shown(r) => *r,
+        Stop::Skipped => panic!("the refresh was skipped"),
+    }
 }
 
 fn msg_of(r: &Reading) -> &str {
@@ -310,7 +319,7 @@ fn without_a_lock_codex_never_refreshes() {
         let before = std::fs::read(&f.path).unwrap();
         let t = Script::default();
         let r = fetch(&context(&t, &f.dirs, ts(NOW), refresh), &f.home);
-        assert_eq!((r.status, msg_of(&r)), (Status::Paused, TOKEN_EXPIRED));
+        assert_eq!((r.status, msg_of(&r)), (Status::Paused, PAUSED));
         assert_eq!(r.failure_kind, Some(FailureKind::Authentication));
         assert!(t.calls().is_empty());
         assert_eq!(std::fs::read(&f.path).unwrap(), before);
@@ -327,6 +336,99 @@ fn without_a_lock_codex_never_refreshes() {
     }
 }
 
+/// How a skipped refresh comes about (037 decision 5): each is one skip branch.
+#[derive(Debug, Clone, Copy)]
+enum Skip {
+    /// A home outside Omarchy's registry: Codex has no lock of its own.
+    NotInRegistry,
+    /// A home Omarchy lists, but a link is planted at its `<home>.lock`.
+    UnsafeLock,
+    /// A keyring sign-in (never refreshed: 2.0 does not write the keyring).
+    Keyring,
+}
+
+/// One `fetch` with `--refresh=codex`, an access token expiring at `exp` and the usage
+/// answer `usage`, where the refresh is skipped as `skip` says. Nothing is ever posted,
+/// written or locked.
+fn skipped_refresh(skip: Skip, exp: i64, usage: Answer) -> (Reading, Script) {
+    let text = doc(&jwt(exp), "old-refresh", None);
+    let f = match skip {
+        Skip::Keyring => fx("cx-skip-kr", "", true),
+        Skip::NotInRegistry => fx("cx-skip-reg", &text, false),
+        Skip::UnsafeLock => fx("cx-skip-lock", &text, true),
+    };
+    let lock = hw_core::lock::omarchy_home_lock(&f.home.home).unwrap();
+    let elsewhere = f.home.home.with_file_name("elsewhere");
+    if matches!(skip, Skip::UnsafeLock) {
+        std::os::unix::fs::symlink(&elsewhere, &lock).unwrap();
+    }
+    let keys = Keys(Mutex::new(vec![]), Mutex::new(vec![]));
+    if matches!(skip, Skip::Keyring) {
+        std::fs::remove_file(&f.path).unwrap();
+        keys.0.lock().unwrap().push(Some(text.into_bytes()));
+    }
+    let before = std::fs::read(&f.path).ok();
+    let t = Script::default().on(Method::Get, USAGE_URL, vec![usage]);
+    let mut ctx = context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]);
+    ctx.keyring = &keys;
+    let r = fetch(&ctx, &f.home);
+    assert_eq!(
+        t.count(Method::Post, REFRESH_URL),
+        0,
+        "{skip:?}: no refresh POST"
+    );
+    assert_eq!(
+        std::fs::read(&f.path).ok(),
+        before,
+        "{skip:?}: file untouched"
+    );
+    let at_lock = std::fs::symlink_metadata(&lock);
+    match skip {
+        Skip::UnsafeLock => assert!(at_lock.unwrap().file_type().is_symlink()),
+        _ => assert!(at_lock.is_err(), "{skip:?}: no lock folder"),
+    }
+    assert!(
+        !elsewhere.exists(),
+        "{skip:?}: nothing made through the link"
+    );
+    if matches!(skip, Skip::Keyring) {
+        assert_eq!(keys.1.lock().unwrap().len(), 1, "no second keyring lookup");
+    }
+    (r, t)
+}
+
+const SKIPS: [Skip; 3] = [Skip::NotInRegistry, Skip::UnsafeLock, Skip::Keyring];
+
+/// 037 decision 5 (review M1): a skipped refresh falls back to the read-only rule. With
+/// `--refresh=codex` and a JWT still valid for 60 s (inside the refresh window), each
+/// skip branch sends one usage GET with that token and reads `ok`. Refresh on is never
+/// worse than refresh off.
+#[test]
+fn a_skipped_refresh_still_uses_a_valid_token() {
+    for skip in SKIPS {
+        let (r, t) = skipped_refresh(skip, NOW_S + 60, ok_usage());
+        assert_eq!(r.status, Status::Ok, "{skip:?}");
+        assert_eq!(t.count(Method::Get, USAGE_URL), 1, "{skip:?}");
+        let sent = t.calls()[0].header("Authorization").unwrap().to_owned();
+        assert_eq!(sent, format!("Bearer {}", jwt(NOW_S + 60)), "{skip:?}");
+    }
+}
+
+/// The other half: an expired JWT is paused with no request at all; a valid token the
+/// server refuses is paused, its refresh token never sent.
+#[test]
+fn a_skipped_refresh_pauses_only_a_lapsed_token() {
+    for skip in SKIPS {
+        let (r, t) = skipped_refresh(skip, NOW_S - 1, ok_usage());
+        assert_eq!((r.status, msg_of(&r)), (Status::Paused, PAUSED), "{skip:?}");
+        assert_eq!(r.failure_kind, Some(FailureKind::Authentication));
+        assert!(t.calls().is_empty(), "{skip:?}");
+        let (r, t) = skipped_refresh(skip, NOW_S + 3600, json_reply(401, &json!({})));
+        assert_eq!((r.status, msg_of(&r)), (Status::Paused, PAUSED), "{skip:?}");
+        assert_eq!(t.count(Method::Get, USAGE_URL), 1, "{skip:?}");
+    }
+}
+
 /// Read-only default (plan Q4) where a lock exists: a home in Omarchy's registry with
 /// refresh off is never refreshed: an expired token pauses, a refused one too, and the
 /// refresh token is never sent.
@@ -340,7 +442,7 @@ fn with_a_lock_but_refresh_off_codex_never_refreshes() {
     let before = std::fs::read(&f.path).unwrap();
     let t = Script::default();
     let r = fetch(&context(&t, &f.dirs, ts(NOW), &[]), &f.home);
-    assert_eq!((r.status, msg_of(&r)), (Status::Paused, TOKEN_EXPIRED));
+    assert_eq!((r.status, msg_of(&r)), (Status::Paused, PAUSED));
     assert!(t.calls().is_empty());
     assert_eq!(std::fs::read(&f.path).unwrap(), before);
     let f = fx(
@@ -568,6 +670,33 @@ fn compare_before_write_keeps_the_other_writer() {
 }
 
 /// 1.x test_codex_lock_timeout_is_transient_without_posting (Omarchy holds its lock).
+/// 037a review L1 (1.x kept): a refresh POST answered with a 3xx is 1.x's "Codex token
+/// refresh failed (302).", the file untouched, the refresh token not sent again.
+#[test]
+fn a_redirected_refresh_is_a_failed_refresh() {
+    let f = fx("cx-302", &doc(&jwt(NOW_S - 60), "old-refresh", None), true);
+    let before = std::fs::read(&f.path).unwrap();
+    let t = Script::default().on(
+        Method::Post,
+        REFRESH_URL,
+        vec![Answer::Reply(302, vec![], vec![])],
+    );
+    let ctx = context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]);
+    let r = fetch(&ctx, &f.home);
+    assert_eq!(
+        (r.status, r.failure_kind, msg_of(&r)),
+        (
+            Status::Error,
+            Some(FailureKind::Transient),
+            "Codex token refresh failed (302)."
+        )
+    );
+    assert_eq!(std::fs::read(&f.path).unwrap(), before);
+    assert_eq!(fetch(&ctx, &f.home).status, Status::Unauthenticated);
+    assert_eq!(t.count(Method::Post, REFRESH_URL), 1);
+    assert_eq!(t.count(Method::Get, USAGE_URL), 0);
+}
+
 #[test]
 fn a_held_lock_is_transient_without_posting() {
     let f = fx("cx-busy", &doc(&jwt(NOW_S + 60), "old-refresh", None), true);
@@ -656,7 +785,7 @@ fn the_reread_under_the_lock() {
             None => std::fs::remove_file(&f.path).unwrap(),
             Some(b) => std::fs::write(&f.path, b).unwrap(),
         }
-        let r = refresh(&ctx, &f.home, &old, false).unwrap_err();
+        let r = shown(refresh(&ctx, &f.home, &old, false).unwrap_err());
         assert_eq!(
             (r.status, r.failure_kind, msg_of(&r)),
             (status, kind, sentence),
@@ -710,10 +839,11 @@ fn the_keyring_is_read_only() {
     assert_eq!(looked[0][1].0, "username");
     assert!(looked[0][1].1.starts_with("cli|") && looked[0][1].1.len() == 4 + 16);
     assert_eq!(looked[0][1].1, keyring_username(&home.home));
-    // An expiring keyring sign-in with refresh on (and a lock): never refreshed.
+    // An expired keyring sign-in with refresh on (and a lock): never refreshed, paused
+    // (an expiring one is still read: `a_skipped_refresh_still_uses_a_valid_token`).
     let keys = Keys(
         Mutex::new(vec![Some(
-            doc(&jwt(NOW_S + 60), "cx-ref-1", None).into_bytes(),
+            doc(&jwt(NOW_S - 60), "cx-ref-1", None).into_bytes(),
         )]),
         Mutex::new(vec![]),
     );

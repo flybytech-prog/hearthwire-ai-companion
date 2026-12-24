@@ -67,5 +67,5 @@ implicit_clone = "warn"
 strip = true
 lto = true
 codegen-units = 1
-panic = "abort"
+panic = "unwind"
 opt-level = "s"

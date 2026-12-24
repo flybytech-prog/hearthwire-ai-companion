@@ -5,9 +5,10 @@
 //!   chmodded, never written unless a refresh is on).
 //! - Usage: `GET https://api.anthropic.com/api/oauth/usage`, the 1.x headers.
 //! - Read-only by default (plan Q4): an expired sign-in, or a token the server refuses, is
-//!   `paused` ("Token expired. Run `claude` to log in again."), with no request where the
-//!   expiry already passed. With `--refresh=claude`: the 1.x refresh under Claude Code's
-//!   own lock (`refresh.rs`), fail closed.
+//!   `paused` (the vocabulary's `PAUSED` sentence), with no request where the expiry
+//!   already passed. With `--refresh=claude`: the 1.x refresh under Claude Code's own
+//!   lock (`refresh.rs`), fail closed; a skipped refresh (no safe lock) falls back to the
+//!   read-only rule (037 decision 5).
 //! - Read pacing (task 030): at most one read per 15 minutes per account for all runs,
 //!   consecutive 429s back off 5 minutes doubling up to an hour.
 //! - The 1.3.1 fixes kept: the organisation block (a 403 naming
@@ -34,7 +35,7 @@ use crate::parse::{
     cents_to_dollars, json_or_hex, micros, non_empty, number, provider_datetime, retry_datetime,
     title_case,
 };
-use crate::refresh::{self, LockFail, Posted};
+use crate::refresh::{self, LockFail, Posted, Stop};
 
 pub const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 pub const REFRESH_URL: &str = "https://platform.claude.com/v1/oauth/token";
@@ -356,16 +357,22 @@ fn read(
     let refresh_on = ctx.refresh_on(ProviderId::Claude);
     let mut rotated = false;
     if creds.is_expired(ctx.now) {
-        if refresh_on {
+        // Refresh off, or a skipped refresh: the read-only rule (037 decision 5).
+        let read_only = if refresh_on {
             match refresh(ctx, home, path, &creds, false) {
                 Ok(c) => {
                     creds = c;
                     rotated = true;
+                    false
                 }
-                Err(r) => return (r, false),
+                Err(Stop::Skipped) => true,
+                Err(Stop::Shown(r)) => return (*r, false),
             }
-        } else if creds.has_expired(ctx.now) {
-            return (Reading::paused(TOKEN_EXPIRED), false);
+        } else {
+            true
+        };
+        if read_only && creds.has_expired(ctx.now) {
+            return (Reading::paused(), false);
         }
     }
     let mut reply = match send_usage(ctx, creds.access.expose()) {
@@ -380,14 +387,16 @@ fn read(
             return (Reading::unauthenticated(TOKEN_EXPIRED), rotated);
         }
         if !refresh_on {
-            return (Reading::paused(TOKEN_EXPIRED), rotated);
+            return (Reading::paused(), rotated);
         }
         match refresh(ctx, home, path, &creds, true) {
             Ok(c) => {
                 creds = c;
                 rotated = true;
             }
-            Err(r) => return (r, rotated),
+            // The token was refused and cannot be refreshed: paused, as refresh off.
+            Err(Stop::Skipped) => return (Reading::paused(), rotated),
+            Err(Stop::Shown(r)) => return (*r, rotated),
         }
         reply = match send_usage(ctx, creds.access.expose()) {
             Ok(r) => r,
@@ -417,23 +426,39 @@ fn read(
     (map(&data, &creds, ctx.now), rotated)
 }
 
-/// 1.x `_refresh` + `_refresh_locked` (module docs of `refresh.rs`). The error is the
-/// reading shown for the account.
-#[allow(clippy::result_large_err)]
+/// 1.x `_refresh` + `_refresh_locked` (module docs of `refresh.rs`): `Stop::Skipped`
+/// when no safe lock can be had (nothing sent or written), else the reading shown for the
+/// account.
 fn refresh(
     ctx: &Context<'_>,
     home: &AccountHome,
     path: &std::path::Path,
     creds: &Creds,
     rejected: bool,
-) -> Result<Creds, Reading> {
+) -> Result<Creds, Stop> {
     let held = match refresh::take(ctx, home) {
         Ok(h) => h,
         Err(LockFail::Busy) => {
-            return Err(Reading::errored(BEING_REFRESHED, FailureKind::Transient));
+            return Err(Stop::shown(Reading::errored(
+                BEING_REFRESHED,
+                FailureKind::Transient,
+            )));
         }
-        Err(LockFail::Unsafe) => return Err(Reading::paused(TOKEN_EXPIRED)),
+        Err(LockFail::Unsafe) => return Err(Stop::Skipped),
     };
+    refresh_locked(ctx, path, creds, rejected, &held).map_err(Stop::shown)
+}
+
+/// The refresh under `held` (1.x `_refresh_locked`). The error is the reading shown for
+/// the account.
+#[allow(clippy::result_large_err)]
+fn refresh_locked(
+    ctx: &Context<'_>,
+    path: &std::path::Path,
+    creds: &Creds,
+    rejected: bool,
+    held: &refresh::Held,
+) -> Result<Creds, Reading> {
     // Another process may have rotated the tokens while we waited.
     let Some(live) = load(path, ctx) else {
         return Err(if signed_out(path, ctx) {
@@ -517,7 +542,6 @@ fn refresh(
     {
         return Err(Reading::errored(NOT_UPDATED, FailureKind::Storage));
     }
-    drop(held);
     Ok(Creds {
         access: Secret::new(access.to_owned()),
         refresh: Secret::new(new_refresh),

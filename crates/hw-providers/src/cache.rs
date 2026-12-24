@@ -453,7 +453,7 @@ mod tests {
         let m = merge(limited, Some(last.clone()), ts("2027-01-15T00:15:01Z"));
         assert!(m.stale);
         // Paused keeps them too; a sign-in that is gone shows none.
-        let paused = Reading::paused("Token expired. Run `claude` to log in again.");
+        let paused = Reading::paused();
         assert!(merge(paused, Some(last.clone()), now).stale);
         let gone = Reading::unauthenticated("Not logged in. Run `claude` to authenticate.");
         assert_eq!(merge(gone.clone(), Some(last.clone()), now), gone);

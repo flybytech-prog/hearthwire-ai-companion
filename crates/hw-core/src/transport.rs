@@ -17,7 +17,7 @@
 //! | Class | `failure_kind` |
 //! |---|---|
 //! | `Refused` | null (`status: "error"`, a configuration refusal) |
-//! | `Status` | by code, in 037: 401/403 `authentication`, 429 `rate_limited`, a 3xx (`Redirect`) null with `error`, any other `transient` |
+//! | `Status` | by code, in 037: 401/403 `authentication`, 429 `rate_limited`, a 3xx (`Redirect`) null with `error` (a refresh POST: 1.x's "token refresh failed", `transient`), 5xx `transient`, other codes `invalid_response` (1.x) |
 //! | `Transport` | `transient` |
 //! | `CutShort` | `transient` (a refresh POST: "maybe used", re-read the credential under the lock before any retry) |
 //! | `Invalid` | `invalid_response` (this includes `TooLarge`) |

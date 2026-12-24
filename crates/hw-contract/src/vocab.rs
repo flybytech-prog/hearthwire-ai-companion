@@ -3,7 +3,8 @@
 //! Every message a snapshot can carry is a fixed sentence from this file: no server text,
 //! path, token or account name can reach `message` / `error_message`. The 1.x sentences
 //! (src/hearthwire/providers/*.py, core/snapshot.py) are kept word for word so the v2
-//! output stays byte-exact; the two templates carry only an HTTP status number.
+//! output stays byte-exact; the two templates carry only an HTTP status number. One
+//! sentence is new in 2.0: `PAUSED`, the one message of a `paused` provider (037 decision 6).
 
 use std::fmt;
 
@@ -58,9 +59,16 @@ pub enum FailureKindV2 {
     Storage,
 }
 
+/// The message of every `paused` provider (2.0 only: 1.x had no `paused`). One sentence
+/// for all providers; the frontends show the provider next to it.
+pub const PAUSED: &str = "Limits paused. Run the CLI once to renew the sign-in.";
+
 /// The 1.x fixed sentences, word for word (and the per-provider forms of
-/// core/snapshot.py's two f-strings, expanded for the seven display names).
+/// core/snapshot.py's two f-strings, expanded for the seven display names), plus
+/// `PAUSED`.
 pub const SENTENCES: &[&str] = &[
+    // 2.0: the read-only default and a skipped refresh (037 decisions 5 and 6).
+    PAUSED,
     // claude.py
     "Claude could not be reached.",
     "Claude is rate limited. Try again later.",
@@ -160,6 +168,11 @@ const TOKEN_REFRESH_FAILED: &str = " token refresh failed (";
 pub struct Message(String);
 
 impl Message {
+    /// The `paused` sentence (`PAUSED`).
+    pub fn paused() -> Self {
+        Self(PAUSED.to_owned())
+    }
+
     /// A sentence from `SENTENCES`; `None` for any other text.
     pub fn fixed(text: &str) -> Option<Self> {
         SENTENCES.contains(&text).then(|| Self(text.to_owned()))
@@ -238,7 +251,25 @@ impl<'de> Deserialize<'de> for Message {
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, SENTENCES};
+    use super::{Message, PAUSED, SENTENCES};
+
+    /// 037 decision 6: one fixed `paused` sentence, in the vocabulary, provider-neutral.
+    #[test]
+    fn the_paused_sentence_is_a_vocabulary_sentence() {
+        assert_eq!(Message::paused().as_str(), PAUSED);
+        assert_eq!(Message::fixed(PAUSED), Some(Message::paused()));
+        assert_eq!(Message::parse(PAUSED), Some(Message::paused()));
+        assert_eq!(
+            SENTENCES
+                .iter()
+                .filter(|s| s.starts_with("Limits paused"))
+                .count(),
+            1
+        );
+        for cli in ["`claude`", "`codex`", "Token expired"] {
+            assert!(!PAUSED.contains(cli), "{cli}");
+        }
+    }
 
     #[test]
     fn only_vocabulary_text_is_a_message() {
