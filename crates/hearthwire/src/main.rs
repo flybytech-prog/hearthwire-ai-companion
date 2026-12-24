@@ -8,15 +8,14 @@
 #![forbid(unsafe_code)]
 
 mod cli;
+mod discovery;
 
 use std::io::Write;
 use std::process::ExitCode;
 
 // Declared now so Cargo.lock and vendor/ hold the approved graph (task 034); used from
 // each crate's own phase on.
-use hw_core as _;
 use hw_desktop as _;
-use hw_net as _;
 use hw_providers as _;
 use hw_update as _;
 use hw_vault as _;
@@ -31,6 +30,8 @@ const SCHEMA_WITH_CATALOG: &str = "hearthwire: --schema applies to usage runs on
 const NO_CLOCK: &str = "hearthwire: the system clock is out of range";
 const NOT_PRINTED: &str = "hearthwire: the snapshot could not be printed";
 const PANIC: &str = "hearthwire: internal error";
+/// design-http-allowlist.md §7: the run goes on with an empty list.
+const HTTP_ALLOW_INVALID: &str = "hearthwire: http allowlist is invalid; plain http stays off";
 #[cfg(feature = "test-transport")]
 const BAD_FIXTURES: &str = "hearthwire: the test fixtures could not be read";
 
@@ -78,6 +79,15 @@ fn run(args: &[std::ffi::OsString]) -> Outcome {
         Ok(a) => a,
         Err(cli::ArgError::Invalid) => return Outcome::Fail(BAD_ARGS, 2),
         Err(cli::ArgError::SchemaWithCatalog) => return Outcome::Fail(SCHEMA_WITH_CATALOG, 2),
+    };
+    // Parsed once at start (design §3); every plain-http call of 037 gets `&http_allow`.
+    let _http_allow = match args.http_allow.as_deref().map(hw_net::HttpAllow::parse) {
+        None => hw_net::HttpAllow::empty(),
+        Some(Ok(list)) => list,
+        Some(Err(_)) => {
+            let _ = writeln!(std::io::stderr(), "{HTTP_ALLOW_INVALID}");
+            hw_net::HttpAllow::empty()
+        }
     };
     #[cfg(feature = "test-transport")]
     let scenario = match args.fixtures.as_deref().map(scenario).transpose() {

@@ -27,6 +27,9 @@ pub struct Args {
     pub command: Command,
     /// `--test-fixtures DIR` (test-transport builds only).
     pub fixtures: Option<std::path::PathBuf>,
+    /// `--http-allow=LIST` as given (design-http-allowlist.md §3: argv only, never env;
+    /// given once, never empty). main.rs parses it into `hw_net::HttpAllow`.
+    pub http_allow: Option<String>,
 }
 
 /// The arguments are unknown, repeated, malformed or combined in a way 2.0 refuses.
@@ -97,6 +100,7 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
     let mut catalog = false;
     let mut schema: Option<String> = None;
     let mut providers: Option<String> = None;
+    let mut http_allow: Option<String> = None;
     #[cfg(feature = "test-transport")]
     let mut fixtures: Option<std::path::PathBuf> = None;
     #[cfg(not(feature = "test-transport"))]
@@ -115,6 +119,7 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
             return Ok(Args {
                 command: Command::NotYet,
                 fixtures: None,
+                http_allow: None,
             });
         }
         // A value option: `--name=VALUE` or `--name VALUE` (VALUE not an option).
@@ -143,6 +148,13 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
             "--catalog" => flag(&mut catalog)?,
             "--schema" if schema.is_none() => schema = Some(value(inline)?),
             "--providers" if providers.is_none() => providers = Some(value(inline)?),
+            "--http-allow" if http_allow.is_none() => {
+                let v = value(inline)?;
+                if v.is_empty() {
+                    return Err(ArgError::Invalid);
+                }
+                http_allow = Some(v);
+            }
             #[cfg(feature = "test-transport")]
             n if n == hw_core::test_transport::FIXTURE_FLAG && fixtures.is_none() => {
                 fixtures = Some(value(inline)?.into());
@@ -159,12 +171,19 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
     };
     #[cfg(feature = "test-transport")]
     if probe {
-        if json || catalog || schema3 || providers.is_some() || fixtures.is_some() {
+        if json
+            || catalog
+            || schema3
+            || providers.is_some()
+            || fixtures.is_some()
+            || http_allow.is_some()
+        {
             return Err(ArgError::Invalid);
         }
         return Ok(Args {
             command: Command::Probe,
             fixtures: None,
+            http_allow: None,
         });
     }
     let command = if catalog {
@@ -178,7 +197,11 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
         let providers = providers.as_deref().map(provider_ids).transpose()?;
         Command::Usage { schema3, providers }
     };
-    Ok(Args { command, fixtures })
+    Ok(Args {
+        command,
+        fixtures,
+        http_allow,
+    })
 }
 
 #[cfg(test)]
@@ -245,6 +268,26 @@ mod tests {
         assert_eq!(p(&["--web-data=list"]), Ok(Command::NotYet));
     }
 
+    /// Design §3: the list rides on argv only, given once, as the user stored it.
+    #[test]
+    fn http_allow_option() {
+        let a = |args: &[&str]| {
+            let v: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            parse(&v).map(|a| a.http_allow)
+        };
+        assert_eq!(a(&["--json"]), Ok(None));
+        assert_eq!(
+            a(&["--http-allow=nas.lan:8080,10.0.0.2", "--json"]),
+            Ok(Some("nas.lan:8080,10.0.0.2".into()))
+        );
+        assert_eq!(
+            a(&["--http-allow", "nas.lan", "--catalog"]),
+            Ok(Some("nas.lan".into()))
+        );
+        // An invalid list is the run's business (main.rs), not a usage error.
+        assert_eq!(a(&["--http-allow=NOT VALID"]), Ok(Some("NOT VALID".into())));
+    }
+
     #[test]
     fn refused() {
         for bad in [
@@ -262,6 +305,10 @@ mod tests {
             &["--cat"],
             &["json"],
             &["-j"],
+            &["--http-allow="],
+            &["--http-allow=a.lan", "--http-allow=b.lan"],
+            &["--http-allow"],
+            &["--http-allow", "--json"],
             &["--test-fixtures", "/tmp"],
             &["--test-transport-probe"],
         ] {
