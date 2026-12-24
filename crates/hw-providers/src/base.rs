@@ -112,8 +112,8 @@ impl Reading {
         r
     }
 
-    /// A provider 2.0 does not have yet (037a: Cursor, Antigravity, Copilot, Devin,
-    /// Grok). There is no vocabulary sentence for it (hw-contract is read-only in 037), so
+    /// A provider 2.0 does not have yet (after 037b: Antigravity and Devin, until 037c).
+    /// There is no vocabulary sentence for it (hw-contract is read-only in 037), so
     /// it is an `error` with no failure kind and no message; the CLI adds one fixed stderr
     /// line.
     pub fn not_implemented() -> Self {

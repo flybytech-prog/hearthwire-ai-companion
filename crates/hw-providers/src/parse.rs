@@ -185,7 +185,9 @@ fn ends_with_offset(s: &str) -> bool {
 
 /// 1.x `provider_datetime`: epoch seconds or milliseconds (a number or numeric string;
 /// above 10^10 it is milliseconds), or an ISO text (` UTC` and `Z` mean UTC, a space may
-/// stand for `T`, no offset means UTC).
+/// stand for `T`, no offset means UTC). A bare date (`2027-02-01`, Copilot's
+/// `quota_reset_date`) is midnight UTC, as 1.x read it (Python's `fromisoformat` takes
+/// the `+00:00` it appends as the time).
 pub fn provider_datetime(v: &Value) -> Option<Timestamp> {
     if let Some(n) = number(v) {
         let secs = if n > 10_000_000_000.0 { n / 1000.0 } else { n };
@@ -212,6 +214,9 @@ pub fn provider_datetime(v: &Value) -> Option<Timestamp> {
     }
     if let Some(head) = t.strip_suffix('Z') {
         t = format!("{head}+00:00");
+    }
+    if t.len() == 10 && !t.contains(['T', ' ']) {
+        t.push_str("T00:00:00");
     }
     if !ends_with_offset(&t) {
         t.push_str("+00:00");
@@ -296,6 +301,61 @@ pub fn retry_datetime(header: Option<&str>, now: Timestamp) -> Timestamp {
     };
     let latest = add_micros(now, MAX_RETRY_DELAY_US).unwrap_or(now);
     at.clamp(now, latest)
+}
+
+/// 1.x `reset_epoch_datetime`: a rate-limit reset in epoch seconds (GitHub's
+/// `x-ratelimit-reset`) as a cooldown end within [now, now + 1 h]; five minutes when
+/// unusable.
+pub fn reset_epoch_datetime(header: Option<&str>, now: Timestamp) -> Timestamp {
+    let fallback = add_micros(now, DEFAULT_RETRY_DELAY_US).unwrap_or(now);
+    let Some(secs) = header.and_then(number_text) else {
+        return fallback;
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let now_s = micros(now) as f64 / 1e6;
+    let delay = (secs - now_s).clamp(0.0, 3600.0);
+    seconds_to_micros(delay)
+        .and_then(|us| add_micros(now, us))
+        .unwrap_or(fallback)
+}
+
+/// 1.x `unwrap_go_keyring`: a keyring value, stripped; a `go-keyring-base64:` value
+/// (the GitHub CLI's keyring format) decoded as UTF-8 and stripped. `None` when empty or
+/// undecodable.
+pub fn unwrap_go_keyring(raw: &[u8]) -> Option<hw_core::secret::Secret<String>> {
+    let text = std::str::from_utf8(raw).ok()?.trim();
+    let value = match text.strip_prefix("go-keyring-base64:") {
+        Some(b64) => {
+            let bytes = hw_core::secret::Secret::new(std_b64(b64)?);
+            std::str::from_utf8(bytes.expose()).ok()?.trim().to_owned()
+        }
+        None => text.to_owned(),
+    };
+    (!value.is_empty()).then(|| hw_core::secret::Secret::new(value))
+}
+
+/// Standard base64 (`+/`, `=` padding to a multiple of 4), as Python `b64decode` takes a
+/// well-formed value. 2.0 is strict: any other character refuses the value (Python drops
+/// non-alphabet characters first).
+fn std_b64(text: &str) -> Option<Vec<u8>> {
+    let body = text.trim_end_matches('=');
+    if !text.len().is_multiple_of(4)
+        || text.contains(['-', '_'])
+        || body.contains('=')
+        || text.len() - body.len() > 2
+    {
+        return None;
+    }
+    b64url(text)
+}
+
+/// The top-level keys of a JSON object in file order (1.x iterated `json.loads` dicts in
+/// file order; serde_json's map is sorted). `None` when the text is not an object.
+pub fn object_keys_in_order(bytes: &[u8]) -> Option<Vec<String>> {
+    match hw_core::secret::Secret::new(crate::ojson::parse(bytes)?).expose() {
+        crate::ojson::Node::Obj(entries) => Some(entries.iter().map(|(k, _)| k.clone()).collect()),
+        _ => None,
+    }
 }
 
 /// Base64url (padding optional) to bytes; `None` on anything else.
@@ -416,12 +476,22 @@ mod tests {
             json!(""),
             json!("soon"),
             json!("2027-13-01T00:00:00Z"),
-            json!("2027-01-15"),
+            json!("2027-01-1"),
+            json!("2027-02-30"),
             json!(true),
             json!(null),
             json!(1e300),
         ] {
             assert_eq!(provider_datetime(&bad), None, "{bad}");
+        }
+        // 037b: a bare date is midnight UTC (1.x appends `+00:00`, which `fromisoformat`
+        // reads as the time; Copilot's `quota_reset_date`). 037a listed it as refused.
+        for v in [json!("2027-01-15"), json!(" 2027-01-15 ")] {
+            assert_eq!(
+                provider_datetime(&v),
+                Some(ts("2027-01-15T00:00:00Z")),
+                "{v}"
+            );
         }
         // CPython rounds fractional epoch seconds to microseconds, half to even.
         assert_eq!(
@@ -483,6 +553,59 @@ mod tests {
         assert!(
             hw_core::json::parse_object(b"{\"a\":1e400}", hw_core::json::Limits::DEFAULT).is_err()
         );
+    }
+
+    /// 1.x reset_epoch_datetime (Copilot's `x-ratelimit-reset`): clamped to
+    /// [now, now + 1 h], five minutes when unusable.
+    #[test]
+    fn reset_epoch_rules() {
+        let now = ts("2027-01-15T00:00:00Z");
+        let at = |s: Option<&str>| reset_epoch_datetime(s, now).to_iso_z();
+        assert_eq!(at(Some("1799971320")), "2027-01-15T00:02:00Z");
+        assert_eq!(at(Some(" 1799971200.5 ")), "2027-01-15T00:00:00.500000Z");
+        assert_eq!(at(Some("1800000000")), "2027-01-15T01:00:00Z");
+        assert_eq!(at(Some("1")), "2027-01-15T00:00:00Z");
+        for bad in [None, Some(""), Some("soon"), Some("nan"), Some("inf")] {
+            assert_eq!(at(bad), "2027-01-15T00:05:00Z", "{bad:?}");
+        }
+    }
+
+    /// 1.x unwrap_go_keyring (Copilot's keyring item).
+    #[test]
+    fn go_keyring_values() {
+        let u = |b: &[u8]| unwrap_go_keyring(b).map(|s| s.expose().clone());
+        assert_eq!(u(b"  gho_plain \n").as_deref(), Some("gho_plain"));
+        // base64 of "gho_abc\n" and of "gho_abc".
+        assert_eq!(
+            u(b"go-keyring-base64:Z2hvX2FiYwo=").as_deref(),
+            Some("gho_abc")
+        );
+        assert_eq!(
+            u(b"go-keyring-base64:Z2hvX2FiYw==").as_deref(),
+            Some("gho_abc")
+        );
+        for bad in [
+            &b""[..],
+            b"   ",
+            b"go-keyring-base64:",
+            b"go-keyring-base64:!!!!",
+            b"go-keyring-base64:Z2hvX2FiYw",
+            b"go-keyring-base64:Z2h-X2FiYw==",
+            b"go-keyring-base64:/w==",
+            b"\xff",
+        ] {
+            assert_eq!(u(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn object_key_order_is_the_file_order() {
+        assert_eq!(
+            object_keys_in_order(br#"{"z":1,"a":{"k":2},"m":null}"#),
+            Some(vec!["z".into(), "a".into(), "m".into()])
+        );
+        assert_eq!(object_keys_in_order(b"[1]"), None);
+        assert_eq!(object_keys_in_order(b"{"), None);
     }
 
     #[test]

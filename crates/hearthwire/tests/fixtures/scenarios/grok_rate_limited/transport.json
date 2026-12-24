@@ -1,0 +1,19 @@
+{
+  "responses": [
+    {
+      "method": "GET",
+      "url": "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+      "status": 429,
+      "body": "{}",
+      "headers": {
+        "Retry-After": "120"
+      }
+    },
+    {
+      "method": "GET",
+      "url": "https://cli-chat-proxy.grok.com/v1/settings",
+      "status": 200,
+      "body": "{\"subscription_tier_display\": \"SuperGrok\"}"
+    }
+  ]
+}

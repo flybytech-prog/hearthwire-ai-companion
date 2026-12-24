@@ -568,6 +568,17 @@ may help." It helps when the CLI keeps its login in the Secret Service; the
 CLI's file login (`~/.config/cursor/auth.json`) is not read yet (planned
 for 2.0).
 
+The 2.0 helper reads Cursor without writing anything, in every mode
+(`--refresh=cursor` included). It opens `state.vscdb` read-only and
+immutable: no lock, no journal, no `-wal` or `-shm` file. It never sends a
+refresh. An access token whose JWT expiry has passed, or that the usage
+request refuses, is reported `paused` and the next sign-in is tried. After
+the editor and Secret Service logins it also reads the Cursor CLI's file
+login: `$XDG_CONFIG_HOME/cursor/auth.json` (else `~/.config/cursor/auth.json`),
+then `~/.cursor/auth.json`, field `accessToken`. A sealed value there is never
+sent either. While Cursor is writing its database, a read may see the value
+before its last change. The next run reads it again.
+
 ## Antigravity
 
 - Auth: Secret Service service `gemini`, username `antigravity`

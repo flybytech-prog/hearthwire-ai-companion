@@ -1,0 +1,16 @@
+{
+  "responses": [
+    {
+      "method": "GET",
+      "url": "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+      "status": 503,
+      "body": "{\"error\": {\"message\": \"fixture-tok-leak sk-leak ghp_leak Bearer eyJleak\"}}"
+    },
+    {
+      "method": "GET",
+      "url": "https://cli-chat-proxy.grok.com/v1/settings",
+      "status": 200,
+      "body": "{\"subscription_tier_display\": \"SuperGrok\"}"
+    }
+  ]
+}
