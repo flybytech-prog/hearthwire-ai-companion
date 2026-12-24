@@ -27,6 +27,7 @@ fn declared() -> Vec<HostSet> {
         hw_providers::grok::HOSTS,
         hw_providers::cursor::HOSTS,
         hw_providers::copilot::HOSTS,
+        hw_providers::devin::HOSTS,
     ]
 }
 
@@ -68,6 +69,13 @@ fn provider_urls_are_in_their_own_host_set() {
         (
             hw_providers::copilot::HOSTS,
             &[hw_providers::copilot::USAGE_URL],
+        ),
+        (
+            hw_providers::devin::HOSTS,
+            &[
+                hw_providers::devin::USAGE_URL,
+                hw_providers::devin::DEFAULT_SERVER,
+            ][..],
         ),
     ] {
         for &url in urls {

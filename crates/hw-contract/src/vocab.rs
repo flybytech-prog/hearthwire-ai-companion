@@ -3,8 +3,9 @@
 //! Every message a snapshot can carry is a fixed sentence from this file: no server text,
 //! path, token or account name can reach `message` / `error_message`. The 1.x sentences
 //! (src/hearthwire/providers/*.py, core/snapshot.py) are kept word for word so the v2
-//! output stays byte-exact; the two templates carry only an HTTP status number. One
-//! sentence is new in 2.0: `PAUSED`, the one message of a `paused` provider (037 decision 6).
+//! output stays byte-exact; the two templates carry only an HTTP status number. New in
+//! 2.0: `PAUSED`, the one message of a `paused` provider (037 decision 6); `INSTALL_AGY`
+//! and five "<Name> returned unreadable usage data." sentences (037 decision 11).
 
 use std::fmt;
 
@@ -63,9 +64,14 @@ pub enum FailureKindV2 {
 /// for all providers; the frontends show the provider next to it.
 pub const PAUSED: &str = "Limits paused. Run the CLI once to renew the sign-in.";
 
+/// Antigravity without its official CLI (`agy`, plan Q5): 2.0 reads Antigravity only
+/// through `agy`, so without it there is nothing to read (037 decision 11).
+pub const INSTALL_AGY: &str = "Install Antigravity's CLI.";
+
 /// The 1.x fixed sentences, word for word (and the per-provider forms of
 /// core/snapshot.py's two f-strings, expanded for the seven display names), plus
-/// `PAUSED`.
+/// `PAUSED`, and the 037c sentences (037 decision 11): `INSTALL_AGY` and the "returned
+/// unreadable usage data" sentence of Copilot, Cursor, Devin, Grok and Antigravity.
 pub const SENTENCES: &[&str] = &[
     // 2.0: the read-only default and a skipped refresh (037 decisions 5 and 6).
     PAUSED,
@@ -97,6 +103,7 @@ pub const SENTENCES: &[&str] = &[
     // copilot.py
     "Copilot usage data is unavailable for this account.",
     "Copilot usage response changed.",
+    "Copilot returned unreadable usage data.",
     "GitHub Copilot could not be reached.",
     "GitHub Copilot is rate limited. Try again later.",
     "GitHub token expired. Run `gh auth login` again.",
@@ -106,6 +113,7 @@ pub const SENTENCES: &[&str] = &[
     "Cursor could not refresh its session.",
     "Cursor is rate limited. Try again later.",
     "Cursor quota response changed.",
+    "Cursor returned unreadable usage data.",
     "Cursor session could not be saved.",
     "Cursor session expired. Sign in again.",
     "No active Cursor subscription.",
@@ -116,6 +124,7 @@ pub const SENTENCES: &[&str] = &[
     "Devin is rate limited. Try again later.",
     "Devin quota data is unavailable.",
     "Devin quota response changed.",
+    "Devin returned unreadable usage data.",
     "Devin session expired. Run `devin auth login`.",
     "Not logged in. Run `devin auth login`.",
     // grok.py
@@ -124,6 +133,7 @@ pub const SENTENCES: &[&str] = &[
     "Grok credentials could not be updated.",
     "Grok is rate limited. Try again later.",
     "Grok quota response changed.",
+    "Grok returned unreadable usage data.",
     "Grok session expired. Run `grok login`.",
     "Grok sign-in data could not be read.",
     "Grok weekly quota is unavailable for this account.",
@@ -134,6 +144,9 @@ pub const SENTENCES: &[&str] = &[
     "Antigravity could not refresh its session.",
     "Antigravity is rate limited. Try again later.",
     "Antigravity quota response changed.",
+    "Antigravity returned unreadable usage data.",
+    // 2.0: Antigravity is read only through its official CLI (plan Q5).
+    INSTALL_AGY,
     "Antigravity session expired. Sign in again.",
     "Not logged in. Sign in through Antigravity.",
     // core/snapshot.py: "{display_name} could not be refreshed." per catalog name
@@ -251,7 +264,7 @@ impl<'de> Deserialize<'de> for Message {
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, PAUSED, SENTENCES};
+    use super::{INSTALL_AGY, Message, PAUSED, SENTENCES};
 
     /// 037 decision 6: one fixed `paused` sentence, in the vocabulary, provider-neutral.
     #[test]
@@ -269,6 +282,39 @@ mod tests {
         for cli in ["`claude`", "`codex`", "Token expired"] {
             assert!(!PAUSED.contains(cli), "{cli}");
         }
+    }
+
+    /// 037 decision 11: the 037c sentences. "Install Antigravity's CLI." (plan Q5: no
+    /// `agy` program, so Antigravity cannot be read) and the "returned unreadable usage
+    /// data" sentence of the five providers that had none (an answer over the size cap
+    /// or refused by the strict reader; 037b used "... response changed." meanwhile).
+    #[test]
+    fn the_037c_sentences_are_vocabulary_sentences() {
+        assert_eq!(INSTALL_AGY, "Install Antigravity's CLI.");
+        for s in [
+            INSTALL_AGY,
+            "Grok returned unreadable usage data.",
+            "Cursor returned unreadable usage data.",
+            "Copilot returned unreadable usage data.",
+            "Devin returned unreadable usage data.",
+            "Antigravity returned unreadable usage data.",
+        ] {
+            assert!(Message::fixed(s).is_some(), "{s}");
+            assert_eq!(
+                Message::parse(s).map(|m| m.as_str().to_owned()),
+                Some(s.to_owned())
+            );
+        }
+        // Every provider now has exactly one "unreadable" sentence.
+        assert_eq!(
+            SENTENCES
+                .iter()
+                .filter(|s| s.ends_with(" returned unreadable usage data."))
+                .count(),
+            7
+        );
+        assert!(Message::fixed("Install Antigravity's CLI").is_none());
+        assert!(Message::fixed("Gemini returned unreadable usage data.").is_none());
     }
 
     #[test]

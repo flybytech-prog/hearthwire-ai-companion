@@ -907,3 +907,24 @@ fn sign_in_order() {
     let d = format!("{l:?}");
     assert!(!d.contains("eyJ") && !d.contains(&sub("editor")), "{d}");
 }
+
+/// 037c (decision 11): a usage answer the transport refused (over the 1 MiB cap, or not a
+/// readable reply) is "Cursor returned unreadable usage data." + `invalid_response`.
+#[test]
+fn an_unreadable_answer_has_its_own_sentence() {
+    for e in [NetError::TooLarge, NetError::Invalid] {
+        let f = fx("cu-big");
+        make_editor(&f.db, &editor(&jwt(NOW_S + 86_400), "r", "pro"));
+        let t = Script::default().on(Method::Post, USAGE_URL, vec![Answer::Fail(e)]);
+        let r = fetch(&context(&t, &f.dirs, ts(NOW), &[]), &f.home);
+        assert_eq!(
+            (r.status, r.failure_kind, msg_of(&r)),
+            (
+                Status::Error,
+                Some(FailureKind::InvalidResponse),
+                "Cursor returned unreadable usage data."
+            )
+        );
+        assert_eq!(t.count(Method::Post, PLAN_URL), 0);
+    }
+}

@@ -30,10 +30,12 @@
 //!      folder is removed again) and `still_held` says `Lost`: fail closed. `still_held`,
 //!      `Drop` and the toucher all compare the full identity.
 //!    - The second stale look waits `stale / 2` plus a margin of `stale / 10` (audit I-b).
-//!    - Each tool's lock has one fixed guard name and the locks of one refresh are taken
-//!      in one fixed order (audit I-a): use `ToolLock::claude_refresh` and
-//!      `ToolLock::omarchy_home` (each pairs the lock path with its guard), Omarchy's
-//!      account lock outside, the tool's own lock inside (`hw_providers::refresh`).
+//!    - Each lock path has one fixed guard name (the tool's prefix and a hash of the lock
+//!      path, `guard_name`; 037 review-a I2: one guard per home, so two accounts refresh
+//!      side by side) and the locks of one refresh are taken in one fixed order (audit
+//!      I-a): use `ToolLock::claude_refresh` and `ToolLock::omarchy_home` (each pairs the
+//!      lock path with its guard), Omarchy's account lock outside, the tool's own lock
+//!      inside (`hw_providers::refresh`).
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -166,10 +168,42 @@ impl MkdirRules {
     };
 }
 
-/// The guard flock (in `$XDG_RUNTIME_DIR/hearthwire/`) of Claude Code's refresh lock.
+/// The guard flock (in `$XDG_RUNTIME_DIR/hearthwire/`) of Claude Code's refresh lock:
+/// the name's prefix; `ToolLock` adds the lock path's fixed hash (037 review-a I2).
 pub const CLAUDE_REFRESH_GUARD: &str = "claude-refresh.lock";
-/// The guard flock of Omarchy's account lock.
+/// The guard flock of Omarchy's account lock (the prefix, as above).
 pub const OMARCHY_HOME_GUARD: &str = "omarchy-home.lock";
+
+/// FNV-1a, 64 bits: a fixed, short name for a path (no crate). A collision only makes
+/// two homes share one guard, which serialises them as one global guard did: never
+/// unsafe, only slower.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// The guard flock of the lock at `path` for the tool whose guard is `tool_guard`
+/// (`CLAUDE_REFRESH_GUARD`, `OMARCHY_HOME_GUARD`): `<prefix>-<16 hex>.lock`, the hex over
+/// the lock path with its folder resolved (a linked folder names the same lock). Fixed
+/// per tool and path, never chosen by a caller (audit I-a), so the takers of one lock in
+/// any Hearthwire process share one guard, and two homes never wait on each other.
+pub fn guard_name(tool_guard: &str, path: &Path) -> String {
+    let prefix = tool_guard.strip_suffix(".lock").unwrap_or(tool_guard);
+    let canon = match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) => {
+            std::fs::canonicalize(dir).map_or_else(|_| path.to_path_buf(), |d| d.join(name))
+        }
+        _ => path.to_path_buf(),
+    };
+    format!(
+        "{prefix}-{:016x}.lock",
+        fnv1a64(canon.as_os_str().as_encoded_bytes())
+    )
+}
 
 /// Claude Code's refresh lock for the config folder `home` (`~/.claude`).
 pub fn claude_refresh_lock(home: &Path) -> PathBuf {
@@ -185,28 +219,32 @@ pub fn omarchy_home_lock(home: &Path) -> Option<PathBuf> {
 }
 
 /// One tool's mkdir lock with the guard flock that always goes with it (audit I-a: the
-/// guard name is fixed per tool, never chosen by the caller).
+/// guard name is fixed per tool and lock path, never chosen by the caller; 037 review-a
+/// I2: one guard per lock path, so two accounts' refreshes never wait on each other).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolLock {
     pub path: PathBuf,
-    pub guard: &'static str,
+    /// `guard_name(<the tool's guard>, path)`.
+    pub guard: String,
 }
 
 impl ToolLock {
-    /// Claude Code's `<home>/.oauth_refresh.lock` with `CLAUDE_REFRESH_GUARD`.
+    /// Claude Code's `<home>/.oauth_refresh.lock` with its `CLAUDE_REFRESH_GUARD` guard.
     pub fn claude_refresh(home: &Path) -> Self {
+        let path = claude_refresh_lock(home);
         Self {
-            path: claude_refresh_lock(home),
-            guard: CLAUDE_REFRESH_GUARD,
+            guard: guard_name(CLAUDE_REFRESH_GUARD, &path),
+            path,
         }
     }
 
-    /// Omarchy's `<home>.lock` with `OMARCHY_HOME_GUARD` (`None` for a path without a
-    /// file name, such as `/`).
+    /// Omarchy's `<home>.lock` with its `OMARCHY_HOME_GUARD` guard (`None` for a path
+    /// without a file name, such as `/`).
     pub fn omarchy_home(home: &Path) -> Option<Self> {
+        let path = omarchy_home_lock(home)?;
         Some(Self {
-            path: omarchy_home_lock(home)?,
-            guard: OMARCHY_HOME_GUARD,
+            guard: guard_name(OMARCHY_HOME_GUARD, &path),
+            path,
         })
     }
 
@@ -217,7 +255,7 @@ impl ToolLock {
         rules: MkdirRules,
         owner: Owner,
     ) -> Result<MkdirLock, LockError> {
-        MkdirLock::acquire(dirs, self.guard, &self.path, rules, owner)
+        MkdirLock::acquire(dirs, &self.guard, &self.path, rules, owner)
     }
 }
 
@@ -1014,11 +1052,77 @@ mod tests {
         let home = Path::new("/hw/.claude");
         let c = ToolLock::claude_refresh(home);
         assert_eq!(c.path, Path::new("/hw/.claude/.oauth_refresh.lock"));
-        assert_eq!(c.guard, CLAUDE_REFRESH_GUARD);
+        assert_eq!(c.guard, guard_name(CLAUDE_REFRESH_GUARD, &c.path));
         let o = ToolLock::omarchy_home(home).unwrap();
         assert_eq!(o.path, Path::new("/hw/.claude.lock"));
-        assert_eq!(o.guard, OMARCHY_HOME_GUARD);
+        assert_eq!(o.guard, guard_name(OMARCHY_HOME_GUARD, &o.path));
+        assert_ne!(c.guard, o.guard);
         assert_eq!(ToolLock::omarchy_home(Path::new("/")), None);
+    }
+
+    /// 037 review-a I2: the guard flock is per lock path. Two homes of one tool (two
+    /// accounts in one run) take their locks side by side; a second taker of the same
+    /// home still waits on the first one's guard.
+    #[test]
+    fn each_home_has_its_own_guard() {
+        let (_rt, d) = runtime("guard-per-home");
+        let s = scratch("guard-per-home-homes");
+        let (a, b) = (s.join("a/.claude"), s.join("b/.claude"));
+        for h in [&a, &b] {
+            std::fs::create_dir_all(h).unwrap();
+        }
+        let me = Owner::current();
+        for (la, lb) in [
+            (ToolLock::claude_refresh(&a), ToolLock::claude_refresh(&b)),
+            (
+                ToolLock::omarchy_home(&a).unwrap(),
+                ToolLock::omarchy_home(&b).unwrap(),
+            ),
+        ] {
+            assert_ne!(la.guard, lb.guard);
+            let held = la.acquire(&d, FAST, me).unwrap();
+            let t0 = Instant::now();
+            let other = lb.acquire(&d, FAST, me);
+            assert!(other.is_ok(), "the other home's lock waited on this one");
+            assert!(t0.elapsed() < FAST.timeout, "the other home waited");
+            drop(other);
+            // The same home: the guard (and the lock folder) are held.
+            assert_eq!(
+                la.acquire(&d, FAST, me).map(|_| ()),
+                Err(LockError::Timeout)
+            );
+            drop(held);
+            assert!(la.acquire(&d, FAST, me).is_ok());
+        }
+    }
+
+    /// The guard name is a fixed derivation from the tool and the lock path (audit I-a):
+    /// the same lock gives the same name, through a linked folder too; the name is one
+    /// plain file name.
+    #[test]
+    fn guard_names_are_fixed_per_tool_and_path() {
+        let s = scratch("guard-names");
+        let h = s.join("home/.codex");
+        std::fs::create_dir_all(&h).unwrap();
+        std::os::unix::fs::symlink(s.join("home"), s.join("linked")).unwrap();
+        let o = ToolLock::omarchy_home(&h).unwrap();
+        assert_eq!(o.guard, ToolLock::omarchy_home(&h).unwrap().guard);
+        assert_eq!(
+            o.guard,
+            ToolLock::omarchy_home(&s.join("linked/.codex"))
+                .unwrap()
+                .guard
+        );
+        assert!(o.guard.starts_with("omarchy-home-") && o.guard.ends_with(".lock"));
+        let c = ToolLock::claude_refresh(&h);
+        assert!(c.guard.starts_with("claude-refresh-") && c.guard.ends_with(".lock"));
+        assert_ne!(
+            ToolLock::claude_refresh(&s.join("home/other")).guard,
+            c.guard
+        );
+        for g in [&o.guard, &c.guard] {
+            assert!(plain_name(g).is_ok() && g.len() < 64, "{g}");
+        }
     }
 
     /// The guard: a second Hearthwire taker waits on the flock while the lock is held.

@@ -919,3 +919,24 @@ fn a_huge_expires_in_falls_back_to_the_jwt() {
         assert_eq!(v["user::client-id"]["refresh_token"], "old-refresh");
     }
 }
+
+/// 037c (decision 11): a usage answer the transport refused (over the 1 MiB cap, or not a
+/// readable reply) is "Grok returned unreadable usage data." + `invalid_response`, with
+/// no plan request (037b showed the changed-response sentence meanwhile).
+#[test]
+fn an_unreadable_answer_has_its_own_sentence() {
+    for e in [NetError::TooLarge, NetError::Invalid] {
+        let f = fx("gk-big", &doc("old-access", "old-refresh", FRESH), false);
+        let t = Script::default().on(Method::Get, USAGE_URL, vec![Answer::Fail(e)]);
+        let r = fetch(&context(&t, &f.dirs, ts(NOW), &[]), &f.home);
+        assert_eq!(
+            (r.status, r.failure_kind, msg_of(&r)),
+            (
+                Status::Error,
+                Some(FailureKind::InvalidResponse),
+                "Grok returned unreadable usage data."
+            )
+        );
+        assert_eq!(t.count(Method::Get, SETTINGS_URL), 0);
+    }
+}

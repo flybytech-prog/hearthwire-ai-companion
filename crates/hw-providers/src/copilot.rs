@@ -46,12 +46,12 @@ pub const HOSTS: HostSet = HostSet {
 };
 
 const CHANGED: &str = "Copilot usage response changed.";
-/// No "unreadable" sentence for Copilot in the vocabulary (hw-contract is read-only in
-/// 037b): an answer refused by the strict reader or the size cap is a changed response.
+/// 037c (decision 11): an answer refused by the transport (over the size cap, or not a
+/// readable reply) has its own sentence; 037b used the changed-response one meanwhile.
 const WORDS: NetWords = NetWords {
     who: "Copilot",
     unreachable: "GitHub Copilot could not be reached.",
-    unreadable: CHANGED,
+    unreadable: "Copilot returned unreadable usage data.",
 };
 const NOT_LOGGED_IN: &str = "Not logged in. Sign in to GitHub Copilot or run `gh auth login`.";
 const RATE_LIMITED: &str = "GitHub Copilot is rate limited. Try again later.";

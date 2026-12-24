@@ -186,6 +186,41 @@ fn dir(dirs: &dyn Dirs, access: Access, owner: Owner) -> Option<PrivateDir> {
         .flatten()
 }
 
+/// 1.x Antigravity's own token cache (`legacy.py` `CACHE_FILE`), in `<cache>/hearthwire/`.
+pub const LEGACY_AGY_CACHE: &str = "antigravity-auth.json";
+
+/// 1.x's temporary name of that cache (`legacy.py` `CACHE_TEMPORARY`:
+/// `.antigravity-auth.json.<32 lowercase hex>.tmp`).
+pub fn is_legacy_agy_temp(name: &str) -> bool {
+    name.strip_prefix(".antigravity-auth.json.")
+        .and_then(|r| r.strip_suffix(".tmp"))
+        .is_some_and(|hex| {
+            hex.len() == 32
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+/// Plan §2.5 / Q5: 1.x Antigravity's token cache and its temporary files are removed on
+/// a run that reads Antigravity through `agy`, by 036's own-file rules: only in our own
+/// `<cache>/hearthwire/` (opened `PrivateDir`, never through a link, of the session user,
+/// never created), only those exact names, each removed as itself (a link as a link,
+/// never followed; a file of another user or a folder is left). Nothing else is
+/// touched. The names removed (tests).
+pub fn remove_legacy_antigravity(dirs: &dyn Dirs, owner: Owner) -> Vec<String> {
+    let Ok(base) = dirs.cache_home() else {
+        return Vec::new();
+    };
+    let Ok(Some(app)) = PrivateDir::open(&base, &[APP_DIR], Access::Read, owner) else {
+        return Vec::new();
+    };
+    let mut names = app.names().unwrap_or_default();
+    names.retain(|n| n == LEGACY_AGY_CACHE || is_legacy_agy_temp(n));
+    names.retain(|n| app.remove(n).is_ok());
+    names
+}
+
 /// The stored last good reading of an account (`None` when there is none or it breaks a
 /// rule).
 pub fn load(
@@ -468,5 +503,66 @@ mod tests {
             ts("2027-01-15T06:00:00Z"),
         );
         assert_eq!(m.windows[0].used_percent, Number::Int(0));
+    }
+
+    /// Plan §2.5: the 1.x token cache and its exact temporary names are removed, each as
+    /// itself: a link as a link (its target stays), never a folder, never another name;
+    /// nothing through a linked `hearthwire/` and nothing created when it is missing.
+    #[test]
+    fn the_1x_antigravity_cache_is_removed_by_its_own_names_only() {
+        use std::os::unix::fs::symlink;
+        let s = scratch("agy-legacy");
+        let d = dirs_in(&s);
+        let me = Owner::current();
+        // Nothing there: nothing created.
+        assert!(remove_legacy_antigravity(&d, me).is_empty());
+        assert!(!s.join("cache").join(APP_DIR).exists());
+        let app = s.join("cache").join(APP_DIR);
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let tmp = ".antigravity-auth.json.0123456789abcdef0123456789abcdef.tmp";
+        let target = s.join("target.json");
+        std::fs::write(&target, b"keep").unwrap();
+        std::fs::write(app.join(LEGACY_AGY_CACHE), b"{}").unwrap();
+        symlink(&target, app.join(tmp)).unwrap();
+        let keep = [
+            ".antigravity-auth.json.0123456789ABCDEF0123456789abcdef.tmp",
+            ".antigravity-auth.json.0123.tmp",
+            "antigravity-auth.json.bak",
+            "pacing.json",
+        ];
+        for k in keep {
+            std::fs::write(app.join(k), b"x").unwrap();
+        }
+        std::fs::create_dir(
+            app.join(".antigravity-auth.json.ffffffffffffffffffffffffffffffff.tmp"),
+        )
+        .unwrap();
+        let mut gone = remove_legacy_antigravity(&d, me);
+        gone.sort();
+        assert_eq!(gone, [tmp, LEGACY_AGY_CACHE]);
+        assert!(!app.join(LEGACY_AGY_CACHE).exists());
+        assert!(std::fs::symlink_metadata(app.join(tmp)).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        for k in keep {
+            assert!(app.join(k).exists(), "{k}");
+        }
+        assert!(
+            app.join(".antigravity-auth.json.ffffffffffffffffffffffffffffffff.tmp")
+                .is_dir()
+        );
+        // Another user's folder (by the owner check): nothing removed.
+        std::fs::write(app.join(LEGACY_AGY_CACHE), b"{}").unwrap();
+        assert!(remove_legacy_antigravity(&d, Owner(me.0.wrapping_add(1))).is_empty());
+        assert!(app.join(LEGACY_AGY_CACHE).exists());
+        // A linked hearthwire/ folder is never entered.
+        let elsewhere = s.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(elsewhere.join(LEGACY_AGY_CACHE), b"{}").unwrap();
+        std::fs::remove_dir_all(&app).unwrap();
+        symlink(&elsewhere, &app).unwrap();
+        assert!(remove_legacy_antigravity(&d, me).is_empty());
+        assert!(elsewhere.join(LEGACY_AGY_CACHE).exists());
     }
 }

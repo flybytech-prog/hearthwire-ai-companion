@@ -97,7 +97,12 @@ pub fn tool_locks(home: &AccountHome) -> Vec<ToolLock> {
         v.push(l);
     }
     if home.provider == ProviderId::Claude {
-        v.push(ToolLock::claude_refresh(&home.home));
+        // Claude Code's lock is in the folder that holds the sign-in: `home` for the
+        // default and env accounts, a registry account's `login` (037c).
+        match home.files.first().and_then(|f| f.parent()) {
+            Some(dir) => v.push(ToolLock::claude_refresh(dir)),
+            None => return Vec::new(),
+        }
     }
     v
 }
@@ -205,7 +210,7 @@ mod tests {
         AccountHome {
             provider,
             home: dir.to_path_buf(),
-            files: vec![],
+            files: vec![dir.join(crate::claude::CREDENTIALS_FILE)],
             account: Account {
                 key: AccountKey::from_canonical_home(b"/x").unwrap(),
                 label: Label::new("Default").unwrap(),
@@ -222,6 +227,27 @@ mod tests {
             form(&[("a b", "x/y+z"), ("k", "~_.-é")]),
             b"a+b=x%2Fy%2Bz&k=~_.-%C3%A9"
         );
+    }
+
+    /// 037c: a registry Claude account whose sign-in is at its `login` takes Claude
+    /// Code's lock there (where Claude Code run on that login takes it) and Omarchy's
+    /// lock at its `home`; an account with no sign-in file takes none (fail closed).
+    #[test]
+    fn a_claude_login_elsewhere_is_locked_where_it_is() {
+        let s = scratch("rf-login");
+        let h = s.join("accounts/work");
+        let login = s.join("home/.claude");
+        let mut a = home(ProviderId::Claude, &h, true);
+        a.files = vec![login.join(crate::claude::CREDENTIALS_FILE)];
+        assert_eq!(
+            tool_locks(&a),
+            vec![
+                ToolLock::omarchy_home(&h).unwrap(),
+                ToolLock::claude_refresh(&login)
+            ]
+        );
+        a.files.clear();
+        assert!(tool_locks(&a).is_empty());
     }
 
     /// The fixed lock order, and fail closed: Codex has no tool lock of its own.

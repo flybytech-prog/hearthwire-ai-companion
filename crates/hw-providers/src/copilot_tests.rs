@@ -475,3 +475,27 @@ fn the_readers() {
     // The wrapped keyring form, as in the keyring fixture.
     assert_eq!(b64(b"keyring-token"), "a2V5cmluZy10b2tlbg");
 }
+
+/// 037c (decision 11): a usage answer the transport refused (over the 1 MiB cap, or not a
+/// readable reply) is "Copilot returned unreadable usage data." + `invalid_response`.
+#[test]
+fn an_unreadable_answer_has_its_own_sentence() {
+    for e in [NetError::TooLarge, NetError::Invalid] {
+        let f = fx("cp-big");
+        std::fs::write(
+            &f.apps,
+            json!({"github.com": {"oauth_token": "sanitized-copilot-token"}}).to_string(),
+        )
+        .unwrap();
+        let t = Script::default().on(Method::Get, USAGE_URL, vec![Answer::Fail(e)]);
+        let r = fetch(&context(&t, &f.dirs, ts(NOW), &[]), &f.home);
+        assert_eq!(
+            (r.status, r.failure_kind, msg_of(&r)),
+            (
+                Status::Error,
+                Some(FailureKind::InvalidResponse),
+                "Copilot returned unreadable usage data."
+            )
+        );
+    }
+}

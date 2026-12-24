@@ -613,6 +613,24 @@ impl PrivateDir {
         }
     }
 
+    /// The names in this folder (any type, `.` and `..` left out; a name that is not
+    /// UTF-8 is left out too). Nothing is opened or followed (037c: the 1.x Antigravity
+    /// cache's temporary files are found by name).
+    pub fn names(&self) -> Result<Vec<String>, StorageError> {
+        let dir = rustix::fs::Dir::read_from(&self.fd).map_err(from_errno)?;
+        let mut out = Vec::new();
+        for entry in dir {
+            let entry = entry.map_err(from_errno)?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            if name != "." && name != ".." {
+                out.push(name.to_owned());
+            }
+        }
+        Ok(out)
+    }
+
     /// The handle as `AsFd` (for `flock` and friends).
     pub fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         self.fd.as_fd()
@@ -673,6 +691,27 @@ pub(crate) mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, ["f.json"]);
+    }
+
+    /// `names` lists every entry by name only (a link is listed, never followed), and
+    /// the listing reads the handle's folder, not the path.
+    #[test]
+    fn names_lists_entries_without_following_anything() {
+        let base = scratch("names");
+        let d = app(&base);
+        d.write("a.json", b"{}", Expect::Any).unwrap();
+        let folder = base.join(APP_DIR).join("sub");
+        std::fs::create_dir(folder.join("dir")).unwrap();
+        symlink("/nonexistent", folder.join("link")).unwrap();
+        let mut got = d.names().unwrap();
+        got.sort();
+        assert_eq!(got, ["a.json", "dir", "link"]);
+        // The path is swapped for another folder: the handle still lists its own.
+        std::fs::rename(&folder, base.join(APP_DIR).join("moved")).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let mut again = d.names().unwrap();
+        again.sort();
+        assert_eq!(again, ["a.json", "dir", "link"]);
     }
 
     #[test]

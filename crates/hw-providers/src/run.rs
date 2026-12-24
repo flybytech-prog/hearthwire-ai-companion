@@ -1,24 +1,50 @@
 //! One usage run: the accounts of each requested provider, their readings (in parallel,
 //! as 1.x `collect_snapshot`), the last-good cache, and the reports in catalog order.
 //!
-//! Accounts (037a/b; Omarchy's registry and several homes per provider come in 037c):
-//! - Claude: `$CLAUDE_CONFIG_DIR` (after `~` expansion, absolute only) as an `env`
-//!   account, else `~/.claude` as the `default` account.
-//! - Codex: `$CODEX_HOME` as an `env` account, else `~/.codex` as the `default` account
-//!   (its sign-in may be in `~/.config/codex/auth.json`, as 1.x tried first).
-//! - Grok (037b): `~/.grok`, its sign-in `~/.grok/auth.json` (1.x).
-//! - Cursor (037b): `~/.cursor` as the account folder; its sign-ins, in order, the
-//!   editor's `<config>/Cursor/User/globalStorage/state.vscdb`, the legacy
+//! Accounts (plan M, §7 Omarchy notes; 037c: several per provider), in this order:
+//! 1. The env home, when its variable is set (absolute after `~` expansion):
+//!    `$CLAUDE_CONFIG_DIR`, `$CODEX_HOME`, `$GROK_HOME` (new in 2.0). `source: env`, never
+//!    `primary` (Omarchy: these variables select an added account, so honouring them as
+//!    primary would make whichever account launched the shell look like the primary).
+//!    It comes first because it is the account 1.x read (v2 prints one account per
+//!    provider: the first).
+//! 2. The default home (`~/.claude`, `~/.codex`, ...): `source: default`, `primary`.
+//!    Listed when it (or one of its sign-in files) exists, or when no other account was
+//!    found (so a provider with nothing signed in still shows its one "Not logged in").
+//! 3. Omarchy's registry (`registry.rs`; Claude, Codex, Grok and Antigravity's `agy`):
+//!    `source: omarchy`, read-only, labels and folders only, never a token. A registry
+//!    Claude account's sign-in is read at its `login`, not at `home`.
+//!
+//! The same folder found twice (its `account.key`, over the canonical folder) is one
+//! account: a registry entry for a home already listed marks it `source: omarchy` and
+//! `omarchy` (its `<home>.lock` is then taken before a refresh, so `--refresh=codex|grok`
+//! can refresh it, 037b open question 5), gives it the registry's label, and keeps its
+//! place and `primary`.
+//!
+//! Per provider:
+//! - Claude: `<dir>/.credentials.json`.
+//! - Codex: `<dir>/auth.json`; the default account tries `~/.config/codex/auth.json`
+//!   first (1.x).
+//! - Grok: `<dir>/auth.json` (1.x `~/.grok`).
+//! - Cursor: `~/.cursor` as the account folder; its sign-ins, in order, the editor's
+//!   `<config>/Cursor/User/globalStorage/state.vscdb`, the legacy
 //!   `~/.cursor/User/globalStorage/state.vscdb`, then the Cursor CLI's
-//!   `<config>/cursor/auth.json` and `~/.cursor/auth.json` (plan §1 C). `<config>` is
-//!   `$XDG_CONFIG_HOME` (absolute only), else `~/.config`.
-//! - Copilot (037b): `<config>/github-copilot` as the account folder; its sign-ins
+//!   `<config>/cursor/auth.json` and `~/.cursor/auth.json` (plan §1 C).
+//! - Copilot: `<config>/github-copilot` as the account folder; its sign-ins
 //!   `<config>/github-copilot/apps.json`, `hosts.json`, then the GitHub CLI's
 //!   `<config>/gh/hosts.yml` (and the keyring, in `copilot.rs`).
+//! - Devin (037c): `<data>/devin` as the account folder; its sign-ins
+//!   `<data>/devin/credentials.toml`, then the editor's
+//!   `<config>/Devin/User/globalStorage/state.vscdb` and `<config>/devin/...` (1.x).
+//! - Antigravity (037c): the `agy` CLI's own folder `~/.gemini/antigravity-cli` (a
+//!   registry account: its `home`); no file is read here, `agy` reads it itself
+//!   (`antigravity.rs`).
+//! - `<config>` is `$XDG_CONFIG_HOME` (absolute only), else `~/.config`; `<data>` is
+//!   `$XDG_DATA_HOME` (absolute only), else `~/.local/share`.
 //! - `account.key` is over the canonical folder path (the path as given when it does not
-//!   exist); `label` is "Default" for the default home, else the folder name, else the
-//!   neutral "Account N" (N = its place among the provider's accounts; 035 decision).
-//!   An env account is never `primary` (plan: Omarchy notes).
+//!   exist); `label` is the registry's label, else "Default" for the default home, else
+//!   the folder name, else the neutral "Account N" (N = its place among the provider's
+//!   accounts; 035 decision). A label never holds an `@` (`Label`).
 
 use std::path::{Path, PathBuf};
 
@@ -30,26 +56,16 @@ use crate::base::Reading;
 use crate::cache;
 use crate::ctx::{AccountHome, Context};
 
-/// The providers 2.0 reads (037a: Claude, Codex; 037b: Grok, Cursor, Copilot).
-pub fn implemented(p: ProviderId) -> bool {
-    matches!(
-        p,
-        ProviderId::Claude
-            | ProviderId::Codex
-            | ProviderId::Grok
-            | ProviderId::Cursor
-            | ProviderId::Copilot
-    )
-}
-
-/// The "not logged in" reading of an implemented provider with no home to look in.
+/// The "not logged in" reading of a provider with no home to look in (no HOME at all).
 fn not_logged_in(p: ProviderId) -> Reading {
     Reading::unauthenticated(match p {
         ProviderId::Claude => "Not logged in. Run `claude` to authenticate.",
         ProviderId::Codex => "Not logged in. Run `codex` to authenticate.",
         ProviderId::Grok => "Not logged in. Run `grok login`.",
         ProviderId::Cursor => "Not logged in. Sign in through Cursor.",
-        _ => "Not logged in. Sign in to GitHub Copilot or run `gh auth login`.",
+        ProviderId::Devin => "Not logged in. Run `devin auth login`.",
+        ProviderId::Antigravity => "Not logged in. Sign in through Antigravity.",
+        ProviderId::Copilot => "Not logged in. Sign in to GitHub Copilot or run `gh auth login`.",
     })
 }
 
@@ -74,27 +90,6 @@ pub fn label_for(source: AccountSource, dir: &Path, n: usize) -> Label {
     })
 }
 
-fn account(
-    provider: ProviderId,
-    dir: PathBuf,
-    source: AccountSource,
-    files: Vec<PathBuf>,
-) -> AccountHome {
-    let account = Account {
-        key: key_of(&dir),
-        label: label_for(source, &dir, 1),
-        source,
-        primary: source == AccountSource::Default,
-    };
-    AccountHome {
-        provider,
-        home: dir,
-        files,
-        account,
-        omarchy: false,
-    }
-}
-
 fn env_dir(env: &dyn EnvValues, name: &str, home: Option<&Path>) -> Option<PathBuf> {
     expand_home(&env.value(name)?, home)
 }
@@ -104,93 +99,185 @@ fn config_dir(env: &dyn EnvValues, home: Option<&Path>) -> Option<PathBuf> {
     env_dir(env, "XDG_CONFIG_HOME", home).or_else(|| home.map(|h| h.join(".config")))
 }
 
+/// 1.x `XDG_DATA_HOME` (absolute only), else `~/.local/share`.
+fn data_dir(env: &dyn EnvValues, home: Option<&Path>) -> Option<PathBuf> {
+    env_dir(env, "XDG_DATA_HOME", home).or_else(|| home.map(|h| h.join(".local/share")))
+}
+
+/// The `agy` CLI's own folder below a HOME (`antigravity.rs` links it into the scratch
+/// HOME it runs `agy` in).
+pub const AGY_FOLDER: &str = ".gemini/antigravity-cli";
+
+/// One account found, before keys and labels are set.
+struct Found {
+    dir: PathBuf,
+    source: AccountSource,
+    files: Vec<PathBuf>,
+    label: Option<Label>,
+}
+
+/// The sign-in files of a Claude, Codex or Grok folder (an env or registry home).
+fn files_in(provider: ProviderId, dir: &Path) -> Vec<PathBuf> {
+    match provider {
+        ProviderId::Claude => vec![dir.join(crate::claude::CREDENTIALS_FILE)],
+        ProviderId::Codex | ProviderId::Grok => vec![dir.join(crate::grok::AUTH_FILE)],
+        _ => Vec::new(),
+    }
+}
+
+/// The variable of a provider's env home.
+fn env_name(provider: ProviderId) -> Option<&'static str> {
+    match provider {
+        ProviderId::Claude => Some("CLAUDE_CONFIG_DIR"),
+        ProviderId::Codex => Some("CODEX_HOME"),
+        ProviderId::Grok => Some("GROK_HOME"),
+        _ => None,
+    }
+}
+
+/// The default account of `provider`: its folder and sign-in files.
+fn default_account(
+    provider: ProviderId,
+    env: &dyn EnvValues,
+    h: &Path,
+) -> Option<(PathBuf, Vec<PathBuf>)> {
+    let state_db = |base: &Path| {
+        base.join("User/globalStorage")
+            .join(crate::cursor::STATE_DB)
+    };
+    Some(match provider {
+        ProviderId::Claude => {
+            let d = h.join(".claude");
+            let f = files_in(provider, &d);
+            (d, f)
+        }
+        ProviderId::Codex => (
+            h.join(".codex"),
+            vec![
+                h.join(".config/codex/auth.json"),
+                h.join(".codex/auth.json"),
+            ],
+        ),
+        ProviderId::Grok => {
+            let d = h.join(".grok");
+            let f = files_in(provider, &d);
+            (d, f)
+        }
+        ProviderId::Cursor => {
+            let config = config_dir(env, Some(h))?;
+            (
+                h.join(".cursor"),
+                vec![
+                    state_db(&config.join("Cursor")),
+                    state_db(&h.join(".cursor")),
+                    config.join("cursor").join(crate::cursor::CLI_AUTH),
+                    h.join(".cursor").join(crate::cursor::CLI_AUTH),
+                ],
+            )
+        }
+        ProviderId::Copilot => {
+            let config = config_dir(env, Some(h))?;
+            let dir = config.join("github-copilot");
+            let files = vec![
+                dir.join("apps.json"),
+                dir.join("hosts.json"),
+                config.join("gh/hosts.yml"),
+            ];
+            (dir, files)
+        }
+        ProviderId::Devin => {
+            let config = config_dir(env, Some(h))?;
+            let dir = data_dir(env, Some(h))?.join("devin");
+            let files = vec![
+                dir.join(crate::devin::CREDENTIALS_FILE),
+                state_db(&config.join("Devin")),
+                state_db(&config.join("devin")),
+            ];
+            (dir, files)
+        }
+        ProviderId::Antigravity => (h.join(AGY_FOLDER), Vec::new()),
+    })
+}
+
 /// The accounts of `provider` (module docs). Empty when no home is known.
 pub fn accounts(
     provider: ProviderId,
     env: &dyn EnvValues,
     home: Option<&Path>,
 ) -> Vec<AccountHome> {
-    match provider {
-        ProviderId::Claude => {
-            let (dir, source) = match env_dir(env, "CLAUDE_CONFIG_DIR", home) {
-                Some(d) => (d, AccountSource::Env),
-                None => match home {
-                    Some(h) => (h.join(".claude"), AccountSource::Default),
-                    None => return Vec::new(),
-                },
-            };
-            let file = dir.join(crate::claude::CREDENTIALS_FILE);
-            vec![account(provider, dir, source, vec![file])]
-        }
-        ProviderId::Codex => match env_dir(env, "CODEX_HOME", home) {
-            Some(d) => {
-                let file = d.join("auth.json");
-                vec![account(provider, d, AccountSource::Env, vec![file])]
-            }
-            None => match home {
-                Some(h) => {
-                    let files = vec![
-                        h.join(".config/codex/auth.json"),
-                        h.join(".codex/auth.json"),
-                    ];
-                    vec![account(
-                        provider,
-                        h.join(".codex"),
-                        AccountSource::Default,
-                        files,
-                    )]
-                }
-                None => Vec::new(),
-            },
-        },
-        ProviderId::Grok => match home {
-            Some(h) => {
-                let dir = h.join(".grok");
-                let file = dir.join(crate::grok::AUTH_FILE);
-                vec![account(provider, dir, AccountSource::Default, vec![file])]
-            }
-            None => Vec::new(),
-        },
-        ProviderId::Cursor => match (home, config_dir(env, home)) {
-            (Some(h), Some(config)) => {
-                let db = |base: &Path| {
-                    base.join("User/globalStorage")
-                        .join(crate::cursor::STATE_DB)
-                };
-                let files = vec![
-                    db(&config.join("Cursor")),
-                    db(&h.join(".cursor")),
-                    config.join("cursor").join(crate::cursor::CLI_AUTH),
-                    h.join(".cursor").join(crate::cursor::CLI_AUTH),
-                ];
-                vec![account(
-                    provider,
-                    h.join(".cursor"),
-                    AccountSource::Default,
-                    files,
-                )]
-            }
-            _ => Vec::new(),
-        },
-        ProviderId::Copilot => match config_dir(env, home) {
-            Some(config) => {
-                let dir = config.join("github-copilot");
-                let files = vec![
-                    dir.join("apps.json"),
-                    dir.join("hosts.json"),
-                    config.join("gh/hosts.yml"),
-                ];
-                vec![account(provider, dir, AccountSource::Default, files)]
-            }
-            None => Vec::new(),
-        },
-        _ => Vec::new(),
+    let mut found: Vec<Found> = Vec::new();
+    if let Some(dir) = env_name(provider).and_then(|n| env_dir(env, n, home)) {
+        found.push(Found {
+            files: files_in(provider, &dir),
+            dir,
+            source: AccountSource::Env,
+            label: None,
+        });
     }
+    let registry = crate::registry::entries(provider, env, home);
+    if let Some((dir, files)) = home.and_then(|h| default_account(provider, env, h)) {
+        let exists = dir.exists() || files.iter().any(|f| f.exists());
+        if exists || (found.is_empty() && registry.is_empty()) {
+            found.push(Found {
+                dir,
+                source: AccountSource::Default,
+                files,
+                label: None,
+            });
+        }
+    }
+    for e in registry {
+        let files = match &e.login {
+            Some(login) => files_in(provider, login),
+            None => files_in(provider, &e.home),
+        };
+        found.push(Found {
+            dir: e.home,
+            source: AccountSource::Omarchy,
+            files,
+            label: e.label,
+        });
+    }
+    let mut out: Vec<AccountHome> = Vec::new();
+    for f in found {
+        let key = key_of(&f.dir);
+        if let Some(seen) = out.iter_mut().find(|a| a.account.key == key) {
+            // The same folder again: a registry entry marks the one listed (docs).
+            if f.source == AccountSource::Omarchy {
+                seen.account.source = AccountSource::Omarchy;
+                seen.omarchy = true;
+                if let Some(l) = f.label {
+                    seen.account.label = l;
+                }
+                // Claude: the sign-in is at the registry's `login`. Codex keeps the
+                // default's 1.x file order.
+                if provider == ProviderId::Claude {
+                    seen.files = f.files;
+                }
+            }
+            continue;
+        }
+        let n = out.len() + 1;
+        let label = f.label.unwrap_or_else(|| label_for(f.source, &f.dir, n));
+        out.push(AccountHome {
+            provider,
+            account: Account {
+                key,
+                label,
+                source: f.source,
+                primary: f.source == AccountSource::Default,
+            },
+            home: f.dir,
+            files: f.files,
+            omarchy: f.source == AccountSource::Omarchy,
+        });
+    }
+    out
 }
 
-/// The account a not-yet-ported provider is reported under: its first installation
-/// indicator as the home.
-fn placeholder(provider: ProviderId, home: Option<&Path>) -> Account {
+/// The account a provider is reported under when no home is known at all (no HOME):
+/// its first installation indicator as the folder.
+fn no_home_account(provider: ProviderId, home: Option<&Path>) -> Account {
     let dir = provider
         .entry()
         .installation_indicators
@@ -220,7 +307,8 @@ pub fn read_account(ctx: &Context<'_>, home: &AccountHome, schema3: bool) -> Rea
                 ProviderId::Grok => crate::grok::fetch(ctx, home),
                 ProviderId::Cursor => crate::cursor::fetch(ctx, home),
                 ProviderId::Copilot => crate::copilot::fetch(ctx, home),
-                _ => Reading::not_implemented(),
+                ProviderId::Devin => crate::devin::fetch(ctx, home),
+                ProviderId::Antigravity => crate::antigravity::fetch(ctx, home),
             };
             cache::store(ctx.dirs, ctx.owner, home.provider, key, &r);
             r
@@ -275,19 +363,15 @@ fn reports_with(
 ) -> Vec<Report> {
     enum Job {
         Read(AccountHome),
-        NotYet(ProviderId, Account),
+        NoHome(ProviderId, Account),
     }
     let mut jobs = Vec::new();
     for &p in providers {
-        if implemented(p) {
-            let homes = accounts(p, env, home);
-            if homes.is_empty() {
-                jobs.push(Job::NotYet(p, placeholder(p, home)));
-            }
-            jobs.extend(homes.into_iter().map(Job::Read));
-        } else {
-            jobs.push(Job::NotYet(p, placeholder(p, home)));
+        let homes = accounts(p, env, home);
+        if homes.is_empty() {
+            jobs.push(Job::NoHome(p, no_home_account(p, home)));
         }
+        jobs.extend(homes.into_iter().map(Job::Read));
     }
     std::thread::scope(|s| {
         let handles: Vec<_> = jobs
@@ -295,8 +379,7 @@ fn reports_with(
             .map(|j| {
                 s.spawn(move || match j {
                     Job::Read(h) => read(ctx, h, schema3),
-                    Job::NotYet(p, _) if implemented(*p) => not_logged_in(*p),
-                    Job::NotYet(..) => Reading::not_implemented(),
+                    Job::NoHome(p, _) => not_logged_in(*p),
                 })
             })
             .collect();
@@ -306,7 +389,7 @@ fn reports_with(
             .map(|(h, j)| {
                 let (p, account) = match j {
                     Job::Read(h) => (h.provider, h.account.clone()),
-                    Job::NotYet(p, a) => (*p, a.clone()),
+                    Job::NoHome(p, a) => (*p, a.clone()),
                 };
                 h.join()
                     .unwrap_or_else(|_| could_not_refresh(p))
@@ -380,7 +463,7 @@ mod tests {
                     Some("Claude Code could not be refreshed.".to_owned())
                 ),
                 (ProviderId::Codex, Status::Ok, None, None),
-                (ProviderId::Devin, Status::Error, None, None),
+                (ProviderId::Devin, Status::Ok, None, None),
             ]
         );
     }
@@ -435,5 +518,114 @@ mod tests {
             label_for(AccountSource::Env, Path::new("/"), 2).as_str(),
             "Account 2"
         );
+    }
+
+    fn write(p: &Path, text: &str) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn summary(a: &[AccountHome]) -> Vec<(String, AccountSource, bool, bool)> {
+        a.iter()
+            .map(|h| {
+                (
+                    h.account.label.as_str().to_owned(),
+                    h.account.source,
+                    h.account.primary,
+                    h.omarchy,
+                )
+            })
+            .collect()
+    }
+
+    /// 037c (plan M, §7): the env home first (`source: env`, never primary), the default
+    /// home (primary, only when it exists or nothing else was found), then Omarchy's
+    /// registry (`source: omarchy`, its labels, never an email); the same folder twice is
+    /// one account; a registry Claude account's sign-in is read at its `login`.
+    #[test]
+    fn several_accounts_per_provider() {
+        use crate::testkit::scratch;
+        let s = scratch("run-multi");
+        let home = s.join("home");
+        let state = s.join("state");
+        let reg = state.join("omarchy/agents/accounts");
+        let work = s.join("accounts/claude/work");
+        let login = s.join("logins/work");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        write(
+            &reg.join("claude.json"),
+            &serde_json::json!({"accounts": [
+                {"id": "work", "label": "Work", "email": "me@example",
+                 "home": work.to_str().unwrap(), "login": login.to_str().unwrap()},
+                {"id": "main", "label": "me@example",
+                 "home": home.join(".claude").to_str().unwrap()},
+            ]})
+            .to_string(),
+        );
+        let env = Env(BTreeMap::from([
+            ("XDG_STATE_HOME", state.display().to_string()),
+            (
+                "CLAUDE_CONFIG_DIR",
+                s.join("env-claude").display().to_string(),
+            ),
+        ]));
+        let c = accounts(ProviderId::Claude, &env, Some(&home));
+        assert_eq!(
+            summary(&c),
+            vec![
+                ("env-claude".to_owned(), AccountSource::Env, false, false),
+                // The default home, marked by the registry; its email label is dropped.
+                ("Default".to_owned(), AccountSource::Omarchy, true, true),
+                ("Work".to_owned(), AccountSource::Omarchy, false, true),
+            ]
+        );
+        assert_eq!(c[2].home, work);
+        assert_eq!(c[2].files, vec![login.join(".credentials.json")]);
+        let keys: Vec<_> = c.iter().map(|a| a.account.key.clone()).collect();
+        assert!(keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2]);
+        // GROK_HOME is an env account; a registry Grok home.
+        let gh = s.join("grok-b");
+        write(
+            &reg.join("grok.json"),
+            &serde_json::json!({"accounts": [{"label": "B", "home": gh.to_str().unwrap()}]})
+                .to_string(),
+        );
+        let env = Env(BTreeMap::from([
+            ("XDG_STATE_HOME", state.display().to_string()),
+            ("GROK_HOME", s.join("grok-a").display().to_string()),
+        ]));
+        let g = accounts(ProviderId::Grok, &env, Some(&home));
+        assert_eq!(
+            summary(&g),
+            vec![
+                ("grok-a".to_owned(), AccountSource::Env, false, false),
+                ("B".to_owned(), AccountSource::Omarchy, false, true),
+            ]
+        );
+        assert_eq!(g[1].files, vec![gh.join("auth.json")]);
+        // Antigravity (Omarchy's agy.json): the registry home is agy's folder.
+        let agy = s.join("agy-b");
+        write(
+            &reg.join("agy.json"),
+            &serde_json::json!({"accounts": [{"label": "Other", "home": agy.to_str().unwrap()}]})
+                .to_string(),
+        );
+        let a = accounts(ProviderId::Antigravity, &env, Some(&home));
+        assert_eq!(
+            summary(&a),
+            vec![("Other".to_owned(), AccountSource::Omarchy, false, true)]
+        );
+        assert!(a[0].files.is_empty());
+        // Nothing found at all: the one default account (so "Not logged in" shows).
+        let none = Env(BTreeMap::new());
+        let d = accounts(ProviderId::Devin, &none, Some(&home));
+        assert_eq!(
+            summary(&d),
+            vec![("Default".to_owned(), AccountSource::Default, true, false)]
+        );
+        assert_eq!(d[0].home, home.join(".local/share/devin"));
+        // No primary is made up: with only env and registry accounts there is none.
+        assert!(g.iter().all(|a| !a.account.primary));
     }
 }

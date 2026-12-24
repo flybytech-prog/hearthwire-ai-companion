@@ -1,0 +1,10 @@
+{
+  "responses": [
+    {
+      "method": "POST",
+      "url": "https://server.codeium.com/exa.seat_management_pb.SeatManagementService/GetUserStatus",
+      "status": 503,
+      "body": "{}"
+    }
+  ]
+}

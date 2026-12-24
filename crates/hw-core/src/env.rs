@@ -53,14 +53,18 @@ pub fn apply_child_env(cmd: &mut Command, vars: impl IntoIterator<Item = (OsStri
     cmd.envs(child_env(vars));
 }
 
-/// The names the capture reads (1.x `_SUPPORTED_NAMES`, same order).
-pub const SUPPORTED_NAMES: [&str; 6] = [
+/// The names the capture reads: 1.x `_SUPPORTED_NAMES` in the same order, then two names
+/// new in 2.0 (037c, plan M): `GROK_HOME` (Grok's account folder, as `CODEX_HOME`) and
+/// `XDG_STATE_HOME` (where Omarchy's account registry lives). Neither holds a secret.
+pub const SUPPORTED_NAMES: [&str; 8] = [
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "XDG_CACHE_HOME",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "PATH",
+    "GROK_HOME",
+    "XDG_STATE_HOME",
 ];
 const BEGIN_MARKER: &str = "__HEARTHWIRE_ENV_BEGIN__";
 const END_MARKER: &str = "__HEARTHWIRE_ENV_END__";
@@ -617,6 +621,34 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v["PATH"], "/a");
         assert!(capture_command().starts_with("echo __HEARTHWIRE_ENV_BEGIN__; echo __HEARTHWIRE_ENV_VAR__CLAUDE_CONFIG_DIR; printenv CLAUDE_CONFIG_DIR"));
+    }
+
+    /// 037c (plan M): the login shell's `GROK_HOME` and `XDG_STATE_HOME` are captured
+    /// (Grok's env account, Omarchy's registry), after the 1.x six; the probe asks for
+    /// them, and still for nothing else.
+    #[test]
+    fn the_037c_names_are_captured() {
+        let out = "__HEARTHWIRE_ENV_BEGIN__\n__HEARTHWIRE_ENV_VAR__GROK_HOME\n/profiles/grok\n__HEARTHWIRE_ENV_VAR__XDG_STATE_HOME\n/state\n__HEARTHWIRE_ENV_VAR__GROK_API_KEY\nfixture-secret\n__HEARTHWIRE_ENV_END__\n";
+        let v = parse_capture(out);
+        assert_eq!(v["GROK_HOME"], "/profiles/grok");
+        assert_eq!(v["XDG_STATE_HOME"], "/state");
+        assert_eq!(v.len(), 2);
+        let cmd = capture_command();
+        assert!(cmd.contains("printenv GROK_HOME;") || cmd.ends_with("printenv GROK_HOME"));
+        assert!(cmd.contains("printenv XDG_STATE_HOME"));
+        assert_eq!(
+            SUPPORTED_NAMES,
+            [
+                "CLAUDE_CONFIG_DIR",
+                "CODEX_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "PATH",
+                "GROK_HOME",
+                "XDG_STATE_HOME",
+            ]
+        );
     }
 
     /// 1.x test_parse_tolerates_noise_and_filters_values.

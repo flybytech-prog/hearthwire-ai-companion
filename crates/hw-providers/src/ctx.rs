@@ -51,6 +51,9 @@ pub struct Context<'a> {
     pub owner: Owner,
     /// The helper version (Codex's `User-Agent`).
     pub version: &'a str,
+    /// The user's merged search path (the process PATH, then the login shell's; 1.x
+    /// `search_path`): where Antigravity's `agy` is looked for (037c, plan Q5).
+    pub search_path: String,
     /// The rules of other tools' mkdir locks (tests shorten them).
     pub lock_rules: MkdirRules,
     /// How long a read turn (Claude pacing) waits for another run (1.x 30 s).
@@ -84,7 +87,7 @@ pub struct AccountHome {
     /// The credential files, in the order 1.x tried them.
     pub files: Vec<PathBuf>,
     pub account: Account,
-    /// Omarchy's registry lists this home: its `<home>.lock` is taken first (037c fills
-    /// this; 037a has no registry reader, so it is always false in real runs).
+    /// Omarchy's registry lists this home: its `<home>.lock` is taken first (037c: set
+    /// for every home of `registry.rs`, so `--refresh=codex|grok` can refresh it).
     pub omarchy: bool,
 }

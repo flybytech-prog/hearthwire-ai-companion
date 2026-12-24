@@ -11,8 +11,10 @@ names and local data locations. The login-shell capture runs `$SHELL -ilc`
 with a command built only from `echo` and `printenv`, so it works the same in
 POSIX shells and fish. It reads only the allow-listed variables
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
-`XDG_DATA_HOME`, and `PATH`, parses only the text between its begin and end
-markers, and ignores startup-file noise. `--detect` runs only this discovery
+`XDG_DATA_HOME`, and `PATH` (the 2.0 helper also reads `GROK_HOME` and
+`XDG_STATE_HOME`, for Grok's env account and Omarchy's account registry),
+parses only the text between its begin and end markers, and ignores
+startup-file noise. `--detect` runs only this discovery
 step: it reads no credentials and makes no network requests.
 
 Only tracked and installed providers are contacted. A sign-in file that cannot
@@ -166,9 +168,34 @@ The states that are new in v3:
 A label is the Omarchy registry label, else a name from the folder
 (`~/.claude` gives `Default`). It is 1 to 64 characters with no control
 character, and it never contains an email: any `@` is refused, not only
-address-shaped text. When the name would hold an `@`, discovery must use a
-neutral label such as `Account 2` instead (not built yet). Window labels follow the same
+address-shaped text. When the name would hold an `@`, discovery uses a
+neutral label such as `Account 2` instead. Window labels follow the same
 rules.
+
+Accounts (2.0). Each provider lists, in this order:
+
+1. The env home, when its variable is set to an absolute path:
+   `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME`. `source: env`, never
+   `primary` (Omarchy selects added accounts by these variables). It comes
+   first because it is the account 1.x read.
+2. The default folder (`~/.claude`, `~/.codex`, `~/.grok`, `~/.cursor`,
+   `~/.config/github-copilot`, `~/.local/share/devin`,
+   `~/.gemini/antigravity-cli`): `source: default`, `primary: true`. It is
+   listed when it or one of its sign-in files exists, or when nothing else
+   was found (so "Not logged in" still shows).
+3. Omarchy's registry,
+   `$XDG_STATE_HOME/omarchy/agents/accounts/<claude|codex|grok|agy>.json`
+   (else `~/.local/state/...`): `source: omarchy`. It is read only, as a
+   regular file of the current user, and only `home`, `label` and Claude's
+   `login` are taken. Tokens, emails and plans are never read. At most 16
+   accounts per file. A Claude account's sign-in is read at its `login`, not
+   at its `home`.
+
+The same folder found twice is one account. A registry entry for a folder
+already listed gives it the registry label and `source: omarchy`. It keeps
+its place and its `primary`. Omarchy's `<home>.lock` is then taken before a
+refresh. v3 lists every account. v2 lists one entry per provider: the
+first, which is the account 1.x read.
 
 `providers[].windows[]`:
 
@@ -370,6 +397,7 @@ Codex is being refreshed by another process. Try again shortly.
 GitHub Copilot:
 
 ```text
+Copilot returned unreadable usage data.
 Copilot usage data is unavailable for this account.
 Copilot usage response changed.
 GitHub Copilot could not be reached.
@@ -385,6 +413,7 @@ Cursor could not be reached.
 Cursor could not refresh its session.
 Cursor is rate limited. Try again later.
 Cursor quota response changed.
+Cursor returned unreadable usage data.
 Cursor session could not be saved.
 Cursor session expired. Sign in again.
 No active Cursor subscription.
@@ -399,6 +428,7 @@ Devin could not be reached.
 Devin is rate limited. Try again later.
 Devin quota data is unavailable.
 Devin quota response changed.
+Devin returned unreadable usage data.
 Devin session expired. Run `devin auth login`.
 Not logged in. Run `devin auth login`.
 ```
@@ -411,6 +441,7 @@ Grok could not refresh its session.
 Grok credentials could not be updated.
 Grok is rate limited. Try again later.
 Grok quota response changed.
+Grok returned unreadable usage data.
 Grok session expired. Run `grok login`.
 Grok sign-in data could not be read.
 Grok weekly quota is unavailable for this account.
@@ -425,9 +456,19 @@ Antigravity could not be reached.
 Antigravity could not refresh its session.
 Antigravity is rate limited. Try again later.
 Antigravity quota response changed.
+Antigravity returned unreadable usage data.
 Antigravity session expired. Sign in again.
+Install Antigravity's CLI.
 Not logged in. Sign in through Antigravity.
 ```
+
+The five "returned unreadable usage data" sentences of Copilot, Cursor,
+Devin, Grok and Antigravity, and "Install Antigravity's CLI.", are new in
+2.0. An answer the transport refuses (over the size cap, or not a readable
+reply) reports `invalid_response` with the unreadable sentence; the
+provider's "response changed" sentence stays for an answer that was read
+but has the wrong shape. "Install Antigravity's CLI." is an `error` with no
+failure kind.
 
 Any provider, when its check fails unexpectedly (`transient`):
 
@@ -482,7 +523,10 @@ renames and mappings above, times with `Z`, `stale: false`, and one account
 per scenario with `label` `Default`, `source` `default`, `primary` `true`,
 `helper_version` `2.0.0`, and a `key` over the fixture folder `/hw-golden/`
 plus the provider's first installation indicator (for example
-`/hw-golden/.claude` gives `8c7c04805c34`). A change to any golden is a contract
+`/hw-golden/.claude` gives `8c7c04805c34`). The Antigravity v3 goldens are the
+exception since 037c: their `key` is over agy's own folder
+`/hw-golden/.gemini/antigravity-cli` (`ccf7c24127e3`), the folder the 2.0
+helper reads Antigravity through. A change to any golden is a contract
 change and must be called out in review.
 
 ## Claude Code
@@ -619,6 +663,38 @@ is missing; `0` means already expired).
 
 The derived access-token cache is documented in [Privacy](privacy.md).
 
+The 2.0 helper reads Antigravity only through its official CLI. It reads
+no Antigravity token, takes no client secret from the editor, sends
+nothing itself, and keeps no token cache. It runs
+`agy -p /usage --output-format json --log-file /dev/null` (argv only, no
+shell), found on the user's search path (absolute folders only). Without it
+the provider reports "Install Antigravity's CLI." The account folder is
+agy's own `~/.gemini/antigravity-cli` (a registry account: its `home`). It
+must be a folder of the current user, otherwise "Not logged in. Sign in
+through Antigravity." The isolation:
+
+- HOME is a new private scratch folder
+  (`$XDG_RUNTIME_DIR/hearthwire/agy-<pid>-<n>/home`, 0700), removed after
+  the run.
+- Its only link is `.gemini/antigravity-cli`, pointing to the account
+  folder. agy reads its own sign-in through the link. The helper never
+  opens or copies a file there.
+- The environment holds only `HOME`, `TMPDIR` and the four `XDG_*_HOME`
+  (inside the scratch folder), `PATH` (first a folder with an `xdg-open`
+  that does nothing, then the search path), `BROWSER` (that stub) and
+  `DBUS_SESSION_BUS_ADDRESS=disabled:`. There is no display, no runtime
+  folder and no SSH agent.
+- stdin is closed and stderr dropped. The run gets a new session and 30
+  seconds; then its whole process group is killed. At most 1 MiB of output
+  is read, and it is never printed or stored.
+
+The answer goes through the 1.x mappers above: the summary buckets, else
+the models, and the plan from the paid or current tier. A Google error
+object reports a sign-in problem (401, 403), a rate limit (429 with its
+`retryDelay`) or `transient`. The first such run removes 1.x's
+`antigravity-auth.json` cache and its temporary files from
+`$XDG_CACHE_HOME/hearthwire/`, by exact name only.
+
 ## GitHub Copilot
 
 - Auth: `~/.config/github-copilot/apps.json`, then `hosts.json`, then
@@ -648,6 +724,14 @@ A usage `429` reports `rate_limited` with its `Retry-After`.
 Proto3 JSON leaves out zero values, so a quota with a reset time
 (`*QuotaResetAtUnix`) but no `*QuotaRemainingPercent` has none left: it is
 shown as 100 % used, not dropped or reported as a changed response.
+
+The 2.0 helper reads Devin read-only (1.x never refreshed a Devin key). It
+reads the CLI file through the same checks as other tools' files, and the
+editor database the way Cursor's is read (read-only, immutable, checked
+name). The key goes only to Devin's own host, `server.codeium.com` over
+https on port 443. An `api_server_url` that names another host is refused,
+the key is never sent there, and the next sign-in is tried. A value that is
+not an https URL uses the default server, as in 1.x.
 
 ## Grok
 

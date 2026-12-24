@@ -9,11 +9,13 @@ use std::path::Path;
 use hw_contract::catalog::{CATALOG, ProviderId};
 use hw_core::discovery::{EnvValues, ProviderProbe, detect_installed};
 
-/// The env variable that names a provider's home, as 1.x reads it.
+/// The env variable that names a provider's home, as 1.x reads it, plus `GROK_HOME`
+/// (2.0, 037c: Omarchy selects a Grok account by it).
 fn env_home(id: ProviderId) -> Option<&'static str> {
     match id {
         ProviderId::Claude => Some("CLAUDE_CONFIG_DIR"),
         ProviderId::Codex => Some("CODEX_HOME"),
+        ProviderId::Grok => Some("GROK_HOME"),
         _ => None,
     }
 }
@@ -84,13 +86,15 @@ mod tests {
         std::fs::create_dir(&bin).unwrap();
         exe(&bin.join("claude"));
         std::fs::create_dir(s.join("codex-home")).unwrap();
+        std::fs::create_dir(s.join("grok-home")).unwrap();
         let e = env(&[
             ("PATH", bin.display().to_string()),
             ("CODEX_HOME", s.join("codex-home").display().to_string()),
+            ("GROK_HOME", s.join("grok-home").display().to_string()),
         ]);
         assert_eq!(
             ids(&installed(&e, Some(&s.join("home")))),
-            ["claude", "codex"]
+            ["claude", "codex", "grok"]
         );
     }
 

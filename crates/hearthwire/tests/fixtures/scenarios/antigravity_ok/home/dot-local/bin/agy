@@ -1,0 +1,5 @@
+#!/bin/sh
+# Hearthwire golden fixture: a fake `agy` (shell builtins only). It prints a
+# recorded `agy -p /usage --output-format json` answer.
+printf '%s\n' '{"response":{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":0.7,"resetTime":"2027-01-15T05:00:00Z"},{"bucketId":"gemini-weekly","remainingFraction":0.81}]},{"buckets":[{"bucketId":"3p-5h","remainingFraction":0.6},{"bucketId":"3p-weekly","remainingFraction":0.5}]}]},"paidTier":{"name":"Google AI Pro"}}'
+exit 0
