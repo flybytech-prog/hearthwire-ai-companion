@@ -2,13 +2,15 @@
 //!
 //! - One https agent: `proxy(None)`, `max_redirects(0)`, `https_only(true)`,
 //!   `http_status_as_error(false)`, a total deadline (`DEFAULT_TIMEOUT` unless the caller
-//!   asks for less), a `MAX_BODY` body cap, no cookie store (ureq's `cookies` feature is
-//!   off), native-tls on the system OpenSSL with the system roots.
+//!   asks for less; a token-refresh POST may declare up to `REFRESH_TIMEOUT_CAP`, longer
+//!   is refused: `hw_core::transport::deadline`), a `MAX_BODY` body cap, no cookie store
+//!   (ureq's `cookies` feature is off), native-tls on the system OpenSSL with the system
+//!   roots. Only the reply headers the request asks for are kept (`kept_headers`).
 //! - One http agent per plain-http request: the same settings except `https_only(false)`,
 //!   built with `PinnedResolver` (it connects only to the addresses we checked). It is
 //!   private to this module; the only ways in are `get_http` (a listed host: GET, no
-//!   caller headers, no body, no query) and `loopback_http` (a loopback override, after the
-//!   port-owner check).
+//!   caller headers, no body, no query) and `loopback_http` (a loopback override; one that
+//!   carries sign-in data only after the port-owner check, design §5, decision 3).
 //! - Every request is built from the parsed URL parts (`Url::request_string`), never from
 //!   the caller's text.
 //! - `SSLKEYLOGFILE` is never read: native-tls sets no key-log callback, and a test pins
@@ -21,7 +23,7 @@ use std::time::Duration;
 use hw_core::secret::Secret;
 use hw_core::transport::{
     DEFAULT_TIMEOUT, HostSet, MAX_BODY, Method, NetError, Reply, Request, Target, Transport,
-    check_target, trusted_endpoint,
+    check_request, deadline, kept_headers, trusted_endpoint,
 };
 use hw_core::url::{Host, Scheme, Url};
 use ureq::config::{Config, ConfigBuilder};
@@ -36,11 +38,6 @@ use crate::allow::{HttpAllow, plain_http_address_ok};
 pub const PLAIN_USER_AGENT: &str = "hearthwire";
 /// The fixed Accept of plain-http requests.
 pub const PLAIN_ACCEPT: &str = "application/json";
-
-/// The total deadline of one request: the caller's, never above `DEFAULT_TIMEOUT`.
-pub fn deadline(requested: Duration) -> Duration {
-    requested.min(DEFAULT_TIMEOUT)
-}
 
 fn tls(roots: RootCerts) -> TlsConfig {
     TlsConfig::builder()
@@ -86,19 +83,23 @@ fn call_error(e: &ureq::Error) -> NetError {
     }
 }
 
-/// The answer, with the 3xx refusal and the body cap.
-fn finish(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Reply, NetError> {
+/// The answer, with the 3xx refusal, the kept headers and the body cap.
+fn finish(
+    request: &Request,
+    r: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<Reply, NetError> {
     let resp = r.map_err(|e| call_error(&e))?;
     let status = resp.status().as_u16();
     if (300..400).contains(&status) {
         // Never followed; the Location header is never read.
         return Err(NetError::Redirect(status));
     }
-    let headers = resp
-        .headers()
-        .iter()
-        .filter_map(|(k, v)| Some((k.as_str().to_ascii_lowercase(), v.to_str().ok()?.to_owned())))
-        .collect();
+    let headers = kept_headers(
+        request,
+        resp.headers()
+            .iter()
+            .filter_map(|(k, v)| Some((k.as_str(), v.to_str().ok()?))),
+    );
     let body = resp
         .into_body()
         .with_config()
@@ -123,7 +124,7 @@ fn send_on(agent: &ureq::Agent, url: &Url, request: &Request) -> Result<Reply, N
     for (name, value) in &request.headers {
         b = b.header(*name, value.expose().as_str());
     }
-    let timeout = deadline(request.timeout);
+    let timeout = deadline(request)?;
     match (&request.method, &request.body) {
         (_, Some(body)) => {
             let req = b
@@ -133,7 +134,7 @@ fn send_on(agent: &ureq::Agent, url: &Url, request: &Request) -> Result<Reply, N
                 .configure_request(req)
                 .timeout_global(Some(timeout))
                 .build();
-            finish(agent.run(req))
+            finish(request, agent.run(req))
         }
         (Method::Get, None) | (Method::Post, None) => {
             let req = b.body(()).map_err(|_| NetError::BadUrl)?;
@@ -141,7 +142,7 @@ fn send_on(agent: &ureq::Agent, url: &Url, request: &Request) -> Result<Reply, N
                 .configure_request(req)
                 .timeout_global(Some(timeout))
                 .build();
-            finish(agent.run(req))
+            finish(request, agent.run(req))
         }
     }
 }
@@ -263,14 +264,10 @@ fn get_http_with(
     if url.query.is_some() || !allow.matches(&url) {
         return Err(NetError::PlainHttpNotAllowed);
     }
-    let addrs = checked_addresses(&url, lookup, deadline(spec.timeout))?;
-    let request = Request {
-        method: Method::Get,
-        target: Target::Override(String::new()),
-        headers: Vec::new(),
-        body: None,
-        timeout: spec.timeout,
-    };
+    let mut request = Request::get(Target::Override(String::new()));
+    request.timeout = spec.timeout;
+    let timeout = deadline(&request)?;
+    let addrs = checked_addresses(&url, lookup, timeout)?;
     send_on(&plain_agent(addrs), &url, &request)
 }
 
@@ -279,8 +276,10 @@ fn proc_net() -> PathBuf {
     PathBuf::from("/proc/net")
 }
 
-/// Plain http to a loopback override (design §5-§6): the caller's request (it may carry a
-/// credential), sent only when every listener on the port is ours.
+/// Plain http to a loopback override (design §5-§6): the caller's request. One that
+/// carries sign-in data (a header or a body, `Request::carries_data`) is sent only when
+/// every listener on the port is ours; one without may reach any local listener
+/// (decision 3).
 pub fn loopback_http(request: &Request) -> Result<Reply, NetError> {
     loopback_http_at(request, &proc_net(), hw_core::storage::Owner::current().0)
 }
@@ -307,9 +306,12 @@ fn loopback_send(
         h => h.ip().ok_or(NetError::BadUrl)?,
     };
     let port = url.effective_port();
-    match crate::portowner::only_ours(proc_net, ip, port, uid) {
-        Ok(true) => {}
-        _ => return Err(NetError::PlainHttpCredential),
+    deadline(request)?;
+    if request.carries_data() {
+        match crate::portowner::only_ours(proc_net, ip, port, uid) {
+            Ok(true) => {}
+            _ => return Err(NetError::PlainHttpCredential),
+        }
     }
     send_on(&plain_agent(vec![SocketAddr::new(ip, port)]), url, request)
 }
@@ -349,7 +351,7 @@ impl HttpsTransport {
 
 impl Transport for HttpsTransport {
     fn send(&self, hosts: &HostSet, request: &Request) -> Result<Reply, NetError> {
-        let url = check_target(hosts, &request.target)?;
+        let url = check_request(hosts, request)?;
         if url.scheme == Scheme::Http {
             return loopback_send(
                 &url,

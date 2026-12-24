@@ -81,7 +81,9 @@ pub mod test_transport {
     pub const TRANSPORT_FILE: &str = "transport.json";
 
     use crate::secret::Secret;
-    use crate::transport::{HostSet, MAX_BODY, NetError, Reply, Request, Transport, check_target};
+    use crate::transport::{
+        HostSet, MAX_BODY, NetError, Reply, Request, Transport, check_request, kept_headers,
+    };
 
     /// The fixture transport (plan §2.2): answers from `transport.json`
     /// (`{"responses": [{"method", "url", "status", "headers", "body"} | {"method", "url",
@@ -115,7 +117,7 @@ pub mod test_transport {
 
     impl Transport for FixtureTransport {
         fn send(&self, hosts: &HostSet, request: &Request) -> Result<Reply, NetError> {
-            let url = check_target(hosts, &request.target)?;
+            let url = check_request(hosts, request)?;
             let want = url.request_string();
             let r = self
                 .responses
@@ -152,9 +154,11 @@ pub mod test_transport {
                 .get("headers")
                 .and_then(|h| h.as_object())
                 .map(|h| {
-                    h.iter()
-                        .filter_map(|(k, v)| Some((k.to_ascii_lowercase(), v.as_str()?.to_owned())))
-                        .collect()
+                    kept_headers(
+                        request,
+                        h.iter()
+                            .filter_map(|(k, v)| Some((k.as_str(), v.as_str()?))),
+                    )
                 })
                 .unwrap_or_default();
             Ok(Reply {
@@ -240,7 +244,16 @@ pub mod test_transport {
             let send = |u: &str| t.send(&hosts, &Request::get(Target::Declared(u.into())));
             let r = send("https://api.vendor.test/u").unwrap();
             assert_eq!(r.status, 200);
-            assert_eq!(r.header("x-a"), Some("1"));
+            assert_eq!(r.header("x-a"), None, "a header kept without asking");
+            let mut asked = Request::get(Target::Declared("https://api.vendor.test/u".into()));
+            asked.keep_headers = &["x-a"];
+            assert_eq!(t.send(&hosts, &asked).unwrap().header("x-a"), Some("1"));
+            // The deadline rule applies here too.
+            asked.timeout = std::time::Duration::from_secs(11);
+            assert_eq!(
+                t.send(&hosts, &asked).map(|_| ()),
+                Err(NetError::DeadlineTooLong)
+            );
             assert!(r.json_object().is_ok());
             assert_eq!(
                 send("https://api.vendor.test/r").map(|_| ()),

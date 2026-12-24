@@ -22,10 +22,14 @@ fn test_ca() -> Vec<ureq::tls::Certificate<'static>> {
     ]
 }
 
-const LOCALHOST: HostSet = HostSet {
-    owner: "test",
-    hosts: &["localhost"],
-};
+/// `localhost` on the test server's port (a bare entry would mean port 443 only).
+fn lh(port: u16) -> HostSet {
+    let entry: &'static str = Box::leak(format!("localhost:{port}").into_boxed_str());
+    HostSet {
+        owner: "test",
+        hosts: Box::leak(vec![entry].into_boxed_slice()),
+    }
+}
 
 /// What a fixture server saw: one request head per connection.
 type Seen = Arc<Mutex<Vec<String>>>;
@@ -124,7 +128,7 @@ fn https_get_with_the_test_ca() {
     let (p, seen) = serve(true, vec![resp("200 OK", "", br#"{"ok":true}"#)]);
     let t = HttpsTransport::with_roots(test_ca());
     let r = t
-        .send(&LOCALHOST, &get(format!("https://localhost:{p}/v1/x?a=1")))
+        .send(&lh(p), &get(format!("https://localhost:{p}/v1/x?a=1")))
         .unwrap();
     assert_eq!(r.status, 200);
     assert_eq!(r.body.expose().as_slice(), br#"{"ok":true}"#);
@@ -136,7 +140,7 @@ fn https_get_with_the_test_ca() {
 #[test]
 fn the_system_store_refuses_the_test_ca() {
     let (p, _) = serve(true, vec![resp("200 OK", "", b"{}")]);
-    let r = HttpsTransport::new().send(&LOCALHOST, &get(format!("https://localhost:{p}/")));
+    let r = HttpsTransport::new().send(&lh(p), &get(format!("https://localhost:{p}/")));
     assert_eq!(r.map(|_| ()), Err(NetError::Transport));
 }
 
@@ -151,8 +155,8 @@ fn tls_is_spoken() {
         s.read_exact(&mut b).unwrap();
         b
     });
-    let r = HttpsTransport::with_roots(test_ca())
-        .send(&LOCALHOST, &get(format!("https://localhost:{p}/")));
+    let r =
+        HttpsTransport::with_roots(test_ca()).send(&lh(p), &get(format!("https://localhost:{p}/")));
     assert!(r.is_err());
     let b = h.join().unwrap();
     assert_eq!(b[0], 0x16, "not a TLS handshake record");
@@ -172,7 +176,7 @@ fn a_redirect_is_refused_and_never_followed() {
         let loc = format!("Location: https://localhost:{p2}/stolen\r\n");
         let (p, _) = serve(true, vec![resp(code, &loc, b"")]);
         let r = HttpsTransport::with_roots(test_ca())
-            .send(&LOCALHOST, &get(format!("https://localhost:{p}/")));
+            .send(&lh(p), &get(format!("https://localhost:{p}/")));
         let e = r.map(|_| ()).unwrap_err();
         assert!(matches!(e, NetError::Redirect(_)), "{code}: {e:?}");
         assert_eq!(e.message(), "redirect refused");
@@ -194,12 +198,13 @@ fn the_body_cap_is_1_mib() {
     );
     let t = HttpsTransport::with_roots(test_ca());
     let ok = t
-        .send(&LOCALHOST, &get(format!("https://localhost:{p}/")))
+        .send(&lh(p), &get(format!("https://localhost:{p}/")))
         .unwrap();
     assert_eq!(ok.body.expose().len(), cap);
-    let big = t.send(&LOCALHOST, &get(format!("https://localhost:{p}/")));
+    let big = t.send(&lh(p), &get(format!("https://localhost:{p}/")));
     assert_eq!(big.map(|_| ()), Err(NetError::TooLarge));
-    assert_eq!(NetError::TooLarge.class(), Class::CutShort);
+    // Review M3 / design §7: invalid_response, not cut short.
+    assert_eq!(NetError::TooLarge.class(), Class::Invalid);
     assert_eq!(NetError::TooLarge.message(), "response too large");
 }
 
@@ -223,21 +228,21 @@ fn classification_of_answers() {
     let t = HttpsTransport::with_roots(test_ca());
     let u = || get(format!("https://localhost:{p}/"));
     // A non-2xx answer is data; json_object() classifies it as Status (not retry-advised).
-    let r = t.send(&LOCALHOST, &u()).unwrap();
+    let r = t.send(&lh(p), &u()).unwrap();
     assert_eq!(r.status, 500);
     assert_eq!(r.json_object(), Err(NetError::Status(500)));
     assert!(!NetError::Status(500).retry_advised());
     // Cut short: the body ended before its Content-Length.
-    let e = t.send(&LOCALHOST, &u()).map(|_| ()).unwrap_err();
+    let e = t.send(&lh(p), &u()).map(|_| ()).unwrap_err();
     assert_eq!(e.class(), Class::CutShort, "{e:?}");
     // A broken answer is invalid, not a transport failure.
-    let e = t.send(&LOCALHOST, &u()).map(|_| ()).unwrap_err();
+    let e = t.send(&lh(p), &u()).map(|_| ()).unwrap_err();
     assert_eq!(e.class(), Class::Invalid, "{e:?}");
     // No listener: transport, the only retry-advised class.
     let (dead, l) = silent_listener();
     drop(l);
     let e = t
-        .send(&LOCALHOST, &get(format!("https://localhost:{dead}/")))
+        .send(&lh(dead), &get(format!("https://localhost:{dead}/")))
         .map(|_| ())
         .unwrap_err();
     assert_eq!(e, NetError::Transport);
@@ -252,14 +257,155 @@ fn the_total_deadline_holds() {
     let mut req = get(format!("https://localhost:{p}/"));
     req.timeout = Duration::from_millis(500);
     let t0 = Instant::now();
-    assert_eq!(
-        t.send(&LOCALHOST, &req).map(|_| ()),
-        Err(NetError::Transport)
-    );
+    assert_eq!(t.send(&lh(p), &req).map(|_| ()), Err(NetError::Transport));
     assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
-    // The cap: a caller cannot ask for more than DEFAULT_TIMEOUT.
-    assert_eq!(deadline(Duration::from_secs(3600)), DEFAULT_TIMEOUT);
-    assert_eq!(deadline(Duration::from_secs(1)), Duration::from_secs(1));
+    // The cap: a usage request cannot ask for more than DEFAULT_TIMEOUT; refused before
+    // any socket.
+    let (q, l) = silent_listener();
+    let mut long = get(format!("https://localhost:{q}/"));
+    long.timeout = Duration::from_secs(3600);
+    assert_eq!(
+        t.send(&lh(q), &long).map(|_| ()),
+        Err(NetError::DeadlineTooLong)
+    );
+    let mut over = Request::get(Target::Override(format!("http://127.0.0.1:{q}/")));
+    over.timeout = DEFAULT_TIMEOUT + Duration::from_millis(1);
+    assert_eq!(
+        loopback_http(&over).map(|_| ()),
+        Err(NetError::DeadlineTooLong)
+    );
+    assert_eq!(
+        get_http_with(
+            &format!("http://127.0.0.1:{q}/"),
+            &allow(&format!("127.0.0.1:{q}")),
+            &HttpSpec {
+                timeout: Duration::from_secs(11)
+            },
+            &FakeLookup::new(&[]),
+        )
+        .map(|_| ()),
+        Err(NetError::DeadlineTooLong)
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(nobody_came(&l), "a refused request connected");
+}
+
+/// A server that sends the head at once and then one body byte every `gap` (of 100).
+fn dripping(tls: bool, gap: Duration) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let acceptor = tls.then(|| {
+        let id =
+            native_tls::Identity::from_pkcs8(&fx("server.pem"), &fx("server.pk8.pem")).unwrap();
+        native_tls::TlsAcceptor::new(id).unwrap()
+    });
+    std::thread::spawn(move || {
+        let Ok((tcp, _)) = l.accept() else { return };
+        let mut io: Box<dyn ReadWrite> = match acceptor {
+            Some(a) => match a.accept(tcp) {
+                Ok(t) => Box::new(t),
+                Err(_) => return,
+            },
+            None => Box::new(tcp),
+        };
+        let _ = read_head(&mut io);
+        let _ =
+            io.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n");
+        let _ = io.flush();
+        for _ in 0..100 {
+            if io.write_all(b"a").and_then(|()| io.flush()).is_err() {
+                return;
+            }
+            std::thread::sleep(gap);
+        }
+    });
+    port
+}
+
+/// Review L4: the total deadline holds while the body arrives (1.x TOTAL_DEADLINE): a
+/// body dripping one byte per 200 ms is cut off at the 500 ms deadline.
+#[test]
+fn the_total_deadline_holds_during_the_body() {
+    let p = dripping(true, Duration::from_millis(200));
+    let mut req = get(format!("https://localhost:{p}/"));
+    req.timeout = Duration::from_millis(500);
+    let t0 = Instant::now();
+    let r = HttpsTransport::with_roots(test_ca()).send(&lh(p), &req);
+    assert_eq!(r.map(|_| ()), Err(NetError::CutShort));
+    assert!(
+        t0.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        t0.elapsed()
+    );
+    // The same on the plain-http agent.
+    let q = dripping(false, Duration::from_millis(200));
+    let t0 = Instant::now();
+    let r = get_http_with(
+        &format!("http://127.0.0.1:{q}/"),
+        &allow(&format!("127.0.0.1:{q}")),
+        &HttpSpec {
+            timeout: Duration::from_millis(500),
+        },
+        &FakeLookup::new(&[]),
+    );
+    assert_eq!(r.map(|_| ()), Err(NetError::CutShort));
+    assert!(
+        t0.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        t0.elapsed()
+    );
+}
+
+/// Manager decision: a token-refresh POST may wait past the 10 s usage deadline (up to its
+/// declared 20 s): the agent's 10 s default does not cut it off. A usage GET to the same
+/// slow server is cut off at 10 s. (Slow on purpose: about 11 s.)
+#[test]
+fn a_refresh_post_may_wait_past_the_usage_deadline() {
+    let slow = |n: usize| {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let id =
+            native_tls::Identity::from_pkcs8(&fx("server.pem"), &fx("server.pk8.pem")).unwrap();
+        let acc = native_tls::TlsAcceptor::new(id).unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..n {
+                let Ok((tcp, _)) = l.accept() else { return };
+                let acc = acc.clone();
+                std::thread::spawn(move || {
+                    let Ok(mut s) = acc.accept(tcp) else { return };
+                    let _ = read_head(&mut s);
+                    std::thread::sleep(Duration::from_millis(10_500));
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
+                    let _ = s.flush();
+                });
+            }
+        });
+        port
+    };
+    let p = slow(2);
+    let t = HttpsTransport::with_roots(test_ca());
+    let url = format!("https://localhost:{p}/token");
+    let usage = std::thread::spawn({
+        let t = HttpsTransport::with_roots(test_ca());
+        let url = url.clone();
+        move || {
+            let t0 = Instant::now();
+            let r = t.send(&lh(p), &get(url)).map(|_| ());
+            (r, t0.elapsed())
+        }
+    });
+    let refresh = Request::refresh_post(
+        Target::Declared(url),
+        Secret::new(b"grant_type=refresh_token".to_vec()),
+        Duration::from_secs(15),
+    );
+    let r = t.send(&lh(p), &refresh).unwrap();
+    assert_eq!(r.status, 200);
+    let (u, took) = usage.join().unwrap();
+    assert_eq!(u, Err(NetError::Transport));
+    assert!(took < Duration::from_secs(12), "{took:?}");
 }
 
 /// A declared http URL and a host outside the caller's set are refused before any socket.
@@ -274,7 +420,7 @@ fn refusals_happen_before_any_connect() {
         (format!("https://x@localhost:{p}/"), NetError::BadUrl),
     ] {
         assert_eq!(
-            t.send(&LOCALHOST, &get(url.clone())).map(|_| ()),
+            t.send(&lh(p), &get(url.clone())).map(|_| ()),
             Err(err),
             "{url}"
         );
@@ -282,7 +428,7 @@ fn refusals_happen_before_any_connect() {
     // An override to a non-loopback http host is refused by trusted_endpoint.
     let o = Request::get(Target::Override("http://192.168.1.2/".into()));
     assert_eq!(
-        t.send(&LOCALHOST, &o).map(|_| ()),
+        t.send(&lh(p), &o).map(|_| ()),
         Err(NetError::UntrustedEndpoint)
     );
     std::thread::sleep(Duration::from_millis(50));
@@ -299,13 +445,34 @@ fn no_cookie_store() {
         ],
     );
     let t = HttpsTransport::with_roots(test_ca());
-    t.send(&LOCALHOST, &get(format!("https://localhost:{p}/a")))
+    t.send(&lh(p), &get(format!("https://localhost:{p}/a")))
         .unwrap();
-    t.send(&LOCALHOST, &get(format!("https://localhost:{p}/b")))
+    t.send(&lh(p), &get(format!("https://localhost:{p}/b")))
         .unwrap();
     let s = seen.lock().unwrap();
     assert_eq!(s.len(), 2);
     assert!(!s[1].to_ascii_lowercase().contains("cookie"), "{}", s[1]);
+}
+
+/// Audit L2: the reply keeps only the headers the request asks for, never Set-Cookie.
+#[test]
+fn reply_headers_are_only_the_asked_ones() {
+    let extra =
+        "Set-Cookie: session=fixture-cookie\r\nX-Session: fixture-session\r\nRetry-After: 3\r\n";
+    let (p, _) = serve(
+        true,
+        vec![resp("200 OK", extra, b"{}"), resp("200 OK", extra, b"{}")],
+    );
+    let t = HttpsTransport::with_roots(test_ca());
+    let r = t
+        .send(&lh(p), &get(format!("https://localhost:{p}/")))
+        .unwrap();
+    assert!(r.headers.is_empty(), "{r:?}");
+    let mut asked = get(format!("https://localhost:{p}/"));
+    asked.keep_headers = &["retry-after", "set-cookie"];
+    let r = t.send(&lh(p), &asked).unwrap();
+    assert_eq!(r.headers, [("retry-after".to_owned(), "3".to_owned())]);
+    assert!(!format!("{r:?}").contains("fixture"));
 }
 
 /// The agent settings of design §6, pinned (test 13: both agents share cap and timeout).
@@ -366,11 +533,11 @@ fn child_role() {
             };
             let t = HttpsTransport::with_roots(test_ca());
             let _ = t.send(
-                &LOCALHOST,
+                &lh(port),
                 &short(get(format!("https://localhost:{port}/x"))),
             );
             let _ = HttpsTransport::new().send(
-                &LOCALHOST,
+                &lh(port),
                 &short(get(format!("https://localhost:{port}/x"))),
             );
             let allow = HttpAllow::parse(&format!("localhost:{port}")).unwrap();
@@ -378,16 +545,23 @@ fn child_role() {
                 timeout: Duration::from_secs(1),
             };
             let _ = get_http(&format!("http://localhost:{port}/x"), &allow, &spec);
-            let _ = loopback_http(&short(Request::get(Target::Override(format!(
-                "http://127.0.0.1:{port}/x"
-            )))));
+            // Review L4: a loopback leg that really reaches an agent (a listener of ours,
+            // with a credential, so the port-owner check passes): it must go direct.
+            let (own, seen) = serve(false, vec![resp("200 OK", "", b"{}")]);
+            let mut r = short(Request::get(Target::Override(format!(
+                "http://127.0.0.1:{own}/x"
+            ))));
+            r.headers
+                .push(("authorization", Secret::new("Bearer fixture".to_owned())));
+            assert_eq!(loopback_http(&r).unwrap().status, 200);
+            assert_eq!(seen_count(&seen), 1, "the loopback leg did not go direct");
             println!("CHILD-DONE");
         }
         "keylog" => {
             assert!(std::env::var_os("SSLKEYLOGFILE").is_some(), "precondition");
             let (p, _) = serve(true, vec![resp("200 OK", "", b"{}")]);
             let r = HttpsTransport::with_roots(test_ca())
-                .send(&LOCALHOST, &get(format!("https://localhost:{p}/")));
+                .send(&lh(p), &get(format!("https://localhost:{p}/")));
             assert_eq!(r.unwrap().status, 200, "the handshake must really happen");
             println!("CHILD-DONE");
         }
@@ -736,6 +910,22 @@ fn loopback_http_checks_the_port_owner() {
             Err(NetError::PlainHttpCredential)
         );
     }
+    // Decision 3: without sign-in data, any local listener may be reached (the table
+    // says another uid's, the request still goes).
+    let (r2, seen2) = serve(false, vec![resp("200 OK", "", b"{}")]);
+    let theirs = fake_proc(r2, me.wrapping_add(1));
+    let bare = Request::get(Target::Override(format!("http://127.0.0.1:{r2}/api")));
+    assert!(!bare.carries_data());
+    assert_eq!(loopback_http_at(&bare, &theirs, me).unwrap().status, 200);
+    assert_eq!(seen_count(&seen2), 1);
+    // ... and a body counts as sign-in data too.
+    let mut with_body = Request::get(Target::Override(format!("http://127.0.0.1:{q}/")));
+    with_body.method = Method::Post;
+    with_body.body = Some(Secret::new(b"token=fixture".to_vec()));
+    assert_eq!(
+        loopback_http_at(&with_body, &other, me).map(|_| ()),
+        Err(NetError::PlainHttpCredential)
+    );
     // No listener at all.
     let none = fake_proc(1, me);
     assert_eq!(
@@ -760,7 +950,7 @@ fn loopback_http_checks_the_port_owner() {
     // Through the Transport: an http loopback override takes the same check.
     let (p3, seen3) = serve(false, vec![resp("200 OK", "", b"{}")]);
     let r = HttpsTransport::new()
-        .send(&LOCALHOST, &with_auth(format!("http://127.0.0.1:{p3}/")))
+        .send(&lh(p3), &with_auth(format!("http://127.0.0.1:{p3}/")))
         .unwrap();
     assert_eq!(r.status, 200);
     assert_eq!(seen_count(&seen3), 1);
