@@ -1,5 +1,6 @@
 //! hw-sys: the ONLY Hearthwire crate allowed `unsafe` (decision 2, task 033).
-//! - `spawn`: supervised child spawn (PDEATHSIG + parent re-check + setsid + fd 3) via `pre_exec`.
+//! - `spawn`: supervised child spawn (PDEATHSIG + parent re-check + setsid + fd 3) via `pre_exec`,
+//!   and `adopt_orphans` (PR_SET_CHILD_SUBREAPER, no unsafe; 037c review M1).
 //!
 //! No FFI: the libfido2 fallback was removed (user decision, round 3). FIDO2 uses the
 //! `fido2-assert` CLI only, so nothing here links libfido2 at build or link time.
@@ -42,6 +43,21 @@ pub mod spawn {
     const SIG_SETMASK: i32 = 2;
     const EIO: i32 = 5;
     const ESRCH: i32 = 3;
+
+    /// 037c review M1: `PR_SET_CHILD_SUBREAPER` on this process. An orphan of a process
+    /// it started (a child that outlived its parent, a daemon's detached helper that left
+    /// the session with `setsid`) becomes this process's child instead of init's, so it
+    /// can still be found, killed and reaped (`hw_core::program`). Not inherited by
+    /// children. No unsafe here (rustix's prctl wrapper); it sits in hw-sys with the
+    /// other process-control calls.
+    pub fn adopt_orphans() -> io::Result<()> {
+        Ok(process::set_child_subreaper(Some(process::getpid()))?)
+    }
+
+    /// Whether this process adopts orphans (`adopt_orphans`).
+    pub fn adopts_orphans() -> bool {
+        matches!(process::child_subreaper(), Ok(Some(_)))
+    }
 
     /// Spawn `cmd` supervised (rules above). `input`, if any, is the child's fd 3.
     pub fn spawn_supervised(cmd: Command, input: Option<OwnedFd>) -> io::Result<Child> {
@@ -176,6 +192,67 @@ pub mod spawn {
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
+        }
+
+        const ADOPT_ENV: &str = "HW_SYS_TEST_ADOPT";
+
+        /// Child role (only with ADOPT_ENV set): adopt orphans, start `sh` that leaves a
+        /// `sleep` behind and exits; report the orphan's parent, then kill and reap it.
+        #[test]
+        fn adopt_role() {
+            if std::env::var_os(ADOPT_ENV).is_none() {
+                return;
+            }
+            let before = adopts_orphans();
+            adopt_orphans().unwrap();
+            let out = Command::new("sh")
+                .args(["-c", "sleep 30 > /dev/null 2>&1 & echo $!"])
+                .output()
+                .unwrap();
+            let pid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+            let ppid: i32 = stat
+                .rsplit_once(") ")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap();
+            let me = process::getpid().as_raw_nonzero().get();
+            let pid = Pid::from_raw(pid).unwrap();
+            let _ = process::kill_process(pid, Signal::KILL);
+            let reaped = rustix::process::waitid(WaitId::Pid(pid), WaitIdOptions::EXITED)
+                .is_ok_and(|s| s.is_some());
+            println!(
+                "BEFORE={before} AFTER={} PARENT_IS_ME={} REAPED={reaped}",
+                adopts_orphans(),
+                ppid == me
+            );
+            std::io::stdout().flush().unwrap();
+        }
+
+        /// 037c review M1: after `adopt_orphans`, an orphan of a child becomes this
+        /// process's child (so it can be killed and reaped); the flag is off before.
+        #[test]
+        fn orphans_are_adopted() {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "spawn::tests::adopt_role",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(ADOPT_ENV, "1")
+                .stderr(Stdio::null())
+                .output()
+                .unwrap();
+            let s = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                s.contains("BEFORE=false AFTER=true PARENT_IS_ME=true REAPED=true"),
+                "{s}"
+            );
         }
 
         /// Rule 2: a parent that is not ours any more (died in the window) fails the spawn.

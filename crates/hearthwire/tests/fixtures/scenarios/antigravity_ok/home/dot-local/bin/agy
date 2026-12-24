@@ -1,5 +1,7 @@
 #!/bin/sh
 # Hearthwire golden fixture: a fake `agy` (shell builtins only). It prints a
-# recorded `agy -p /usage --output-format json` answer.
-printf '%s\n' '{"response":{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":0.7,"resetTime":"2027-01-15T05:00:00Z"},{"bucketId":"gemini-weekly","remainingFraction":0.81}]},{"buckets":[{"bucketId":"3p-5h","remainingFraction":0.6},{"bucketId":"3p-weekly","remainingFraction":0.5}]}]},"paidTier":{"name":"Google AI Pro"}}'
+# recorded `agy -p /usage --output-format json` answer. 037c review L8: the answer also
+# carries a fake token and an email in fields the mapper never takes; the golden run's
+# output scan proves that neither reaches the output, stderr or any file written.
+printf '%s\n' '{"response":{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":0.7,"resetTime":"2027-01-15T05:00:00Z"},{"bucketId":"gemini-weekly","remainingFraction":0.81}]},{"buckets":[{"bucketId":"3p-5h","remainingFraction":0.6},{"bucketId":"3p-weekly","remainingFraction":0.5}]}],"account":{"email":"me@example","access_token":"fixture-tok-agy-access"}},"paidTier":{"name":"Google AI Pro","email":"me@example"},"refresh_token":"fixture-tok-agy-refresh"}'
 exit 0

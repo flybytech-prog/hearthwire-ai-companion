@@ -8,7 +8,9 @@
 //!   absolute folders only). Without it: "Install Antigravity's CLI." (`error`, no
 //!   failure kind: nothing failed, there is nothing to read).
 //! - The account folder is `agy`'s own `~/.gemini/antigravity-cli` (a registry account:
-//!   its `home`). It must be a folder of the session user; otherwise "Not logged in".
+//!   its `home`; PROVISIONAL until the lab VM look at Omarchy's own scripts, `run.rs`
+//!   module docs, review M4). It must be a folder of the session user; otherwise "Not
+//!   logged in".
 //! - A new private scratch folder (`program::Scratch`, `$XDG_RUNTIME_DIR/hearthwire/
 //!   agy-<pid>-<n>/`, 0700) is the child's HOME. Its only link is
 //!   `home/.gemini/antigravity-cli` -> the account folder (canonical path): `agy` reads
@@ -23,7 +25,16 @@
 //!   that stub; `DBUS_SESSION_BUS_ADDRESS=disabled:` (no session bus, so no keyring and
 //!   no portal). No `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` or `SSH_AUTH_SOCK`.
 //! - stdin /dev/null, stderr dropped, a new session (no terminal), 30 s, then the whole
-//!   process group is killed; stdout up to 1 MiB, never printed or stored.
+//!   process group is killed; stdout up to 1 MiB, never printed or stored. After agy's
+//!   exit only what is in the pipe is read (200 ms), and what agy left behind outside
+//!   its group (a detached helper or server) is killed and reaped (`hw_core::program`,
+//!   review M1).
+//! - At most `MAX_PARALLEL` (2) agy runs at once (review L6), the others wait for a slot.
+//!   Two, because each agy is a whole JavaScript runtime that may start helpers of its
+//!   own: 17 accounts (16 registry ones and the default) would otherwise start 17 at
+//!   once, for up to 30 s each. One would make a run with a hanging agy take 30 s per
+//!   account; two keeps the usual one to three accounts within one or two rounds.
+//! - 1.x's token cache is removed by every usage run (`run::reports`, review L5).
 //!
 //! The answer (the 1.x mappers, unchanged): the JSON object (or its `response`, an object
 //! or a JSON text) with `groups[].buckets[]` (1.x `retrieveUserQuotaSummary`), else
@@ -67,6 +78,9 @@ pub const TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_BYTES: usize = 1024 * 1024;
 /// The stub that stands in for every "open this URL" program.
 pub const OPENER: &str = "xdg-open";
+/// The most agy runs at once (module docs).
+pub const MAX_PARALLEL: usize = 2;
+static RUNS: program::Slots = program::Slots::new(MAX_PARALLEL);
 
 const WORDS: NetWords = NetWords {
     who: "Antigravity",
@@ -123,14 +137,13 @@ pub fn fetch(ctx: &Context<'_>, home: &AccountHome) -> Reading {
 
 /// `fetch` with another deadline (tests).
 pub(crate) fn fetch_with(ctx: &Context<'_>, home: &AccountHome, timeout: Duration) -> Reading {
-    // Plan §2.5: 1.x's own token cache goes on the first run that reads through agy.
-    crate::cache::remove_legacy_antigravity(ctx.dirs, ctx.owner);
     let Some(agy) = program::find(PROGRAM, &ctx.search_path) else {
         return Reading::errored_with(crate::base::msg(INSTALL_AGY), None);
     };
     let Some(folder) = account_folder(home, ctx.owner) else {
         return Reading::unauthenticated(NOT_LOGGED_IN);
     };
+    let _slot = RUNS.take();
     let Ok(scratch) = Scratch::create(ctx.dirs, ctx.owner, "agy") else {
         return Reading::errored(NO_SCRATCH, FailureKind::Storage);
     };

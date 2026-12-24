@@ -4,7 +4,8 @@
 //! `--json --schema=3` wired to hw-contract's serializers. Task 037a: a usage run reads
 //! the installed providers through hw-providers (Claude and Codex; the others get a fixed
 //! "not implemented" reading and one stderr line). `--refresh=IDS` opts providers in to
-//! credential refresh (read only by default). In a `test-transport` build,
+//! credential refresh (read only by default). 037c: a usage run adopts orphans and ends
+//! what a provider's program left behind (`hw_core::program`). In a `test-transport` build,
 //! `--test-fixtures DIR` gives the clock, the recorded answers (`transport.json`) and,
 //! for synthetic scenarios, the provider results (plan §2.2); no login shell is run then.
 #![forbid(unsafe_code)]
@@ -129,17 +130,24 @@ fn provider_run(
         read_lock_timeout: hw_core::lock::DEFAULT_TIMEOUT,
         memo: hw_providers::ctx::Memo::default(),
     };
-    let mut reports =
-        hw_providers::run::reports(&ctx, inputs.env, home.as_deref(), &wanted, schema3);
-    if !schema3 {
-        // v2 (1.x): one entry per provider, the account 1.x read (`run`'s first).
-        let mut seen = Vec::new();
-        reports.retain(|r| {
-            let first = !seen.contains(&r.provider);
-            seen.push(r.provider);
-            first
-        });
-    }
+    // v2 (1.x): one entry per provider, the account 1.x read (`run`'s first); a v2 run
+    // reads only that one (037c review M2).
+    let first_only = !schema3;
+    // 037c review M1: what a provider's program leaves behind (agy's detached helpers)
+    // becomes this process's child, so `program::run` can kill and reap it. Turned on
+    // after the login-shell capture above (its own daemons are not ours to end).
+    let _ = hw_core::program::adopt_orphans();
+    let reports = hw_providers::run::reports(
+        &ctx,
+        inputs.env,
+        home.as_deref(),
+        &wanted,
+        schema3,
+        first_only,
+    );
+    // Every reading is in, so no child of ours is still at work: whatever is left was
+    // left behind by a run.
+    hw_core::program::reap_adopted();
     let snapshot = hw_contract::model::Snapshot {
         generated_at: inputs.now,
         installed,

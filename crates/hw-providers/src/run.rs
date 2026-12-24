@@ -15,11 +15,22 @@
 //!    `source: omarchy`, read-only, labels and folders only, never a token. A registry
 //!    Claude account's sign-in is read at its `login`, not at `home`.
 //!
+//! An env home that is the default folder (review L1) is the default account: `default`
+//! and `primary`, never an `env` account beside it.
+//!
 //! The same folder found twice (its `account.key`, over the canonical folder) is one
 //! account: a registry entry for a home already listed marks it `source: omarchy` and
 //! `omarchy` (its `<home>.lock` is then taken before a refresh, so `--refresh=codex|grok`
 //! can refresh it, 037b open question 5), gives it the registry's label, and keeps its
-//! place and `primary`.
+//! place and `primary`. Claude (review L2): two accounts whose sign-in file is in the same
+//! folder are one account too; a registry entry joined that way gives the listed one its
+//! label, `omarchy`, and its own `home` (the folder Omarchy's `<home>.lock` is about).
+//!
+//! PROVISIONAL (review M4): what the registry's `home` and `login` mean is read from our
+//! own Omarchy notes, not yet from Omarchy's installed `omarchy-agent-account-state` and
+//! `omarchy-agent-usage-agy`. Above all an `agy.json` `home` is taken as agy's own folder
+//! (`~/.gemini/antigravity-cli`), not as a HOME-like folder holding it. A lab VM look
+//! (build-fix2-c.md) confirms or corrects this before 038 relies on it.
 //!
 //! Per provider:
 //! - Claude: `<dir>/.credentials.json`.
@@ -70,7 +81,9 @@ fn not_logged_in(p: ProviderId) -> Reading {
 }
 
 fn key_of(dir: &Path) -> AccountKey {
-    let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    // A folder that does not exist (yet): the path as given, without `.` parts or a
+    // trailing slash (review L1: `~/.claude/` is `~/.claude`).
+    let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.components().collect());
     AccountKey::from_canonical_home(canon.as_os_str().as_encoded_bytes())
         .or_else(|_| AccountKey::from_canonical_home(b"/"))
         .unwrap_or_else(|_| unreachable!("a fixed path hashes"))
@@ -206,7 +219,14 @@ pub fn accounts(
     home: Option<&Path>,
 ) -> Vec<AccountHome> {
     let mut found: Vec<Found> = Vec::new();
-    if let Some(dir) = env_name(provider).and_then(|n| env_dir(env, n, home)) {
+    let default = home.and_then(|h| default_account(provider, env, h));
+    let env_home = env_name(provider).and_then(|n| env_dir(env, n, home));
+    // 037c review L1: an env home that is the default folder is the default account.
+    let env_is_default = env_home
+        .as_ref()
+        .zip(default.as_ref())
+        .is_some_and(|(e, (d, _))| key_of(e) == key_of(d));
+    if let Some(dir) = env_home.filter(|_| !env_is_default) {
         found.push(Found {
             files: files_in(provider, &dir),
             dir,
@@ -215,9 +235,9 @@ pub fn accounts(
         });
     }
     let registry = crate::registry::entries(provider, env, home);
-    if let Some((dir, files)) = home.and_then(|h| default_account(provider, env, h)) {
+    if let Some((dir, files)) = default {
         let exists = dir.exists() || files.iter().any(|f| f.exists());
-        if exists || (found.is_empty() && registry.is_empty()) {
+        if exists || env_is_default || (found.is_empty() && registry.is_empty()) {
             found.push(Found {
                 dir,
                 source: AccountSource::Default,
@@ -241,6 +261,26 @@ pub fn accounts(
     let mut out: Vec<AccountHome> = Vec::new();
     for f in found {
         let key = key_of(&f.dir);
+        // 037c review L2 (provisional, review M4): a Claude account whose sign-in is in
+        // the folder of one listed already is that account (one card, one request).
+        let sign_in = claude_sign_in(provider, &f.files);
+        let same_sign_in =
+            |a: &AccountHome| sign_in.is_some() && claude_sign_in(provider, &a.files) == sign_in;
+        if let Some(seen) = out
+            .iter_mut()
+            .find(|a| a.account.key != key && same_sign_in(a))
+        {
+            if f.source == AccountSource::Omarchy && !seen.omarchy {
+                // Omarchy's lock is about the registry's home: taken before a refresh.
+                seen.home = f.dir;
+                seen.omarchy = true;
+                seen.account.source = AccountSource::Omarchy;
+                if let Some(l) = f.label {
+                    seen.account.label = l;
+                }
+            }
+            continue;
+        }
         if let Some(seen) = out.iter_mut().find(|a| a.account.key == key) {
             // The same folder again: a registry entry marks the one listed (docs).
             if f.source == AccountSource::Omarchy {
@@ -273,6 +313,16 @@ pub fn accounts(
         });
     }
     out
+}
+
+/// Claude: the canonical folder of an account's sign-in file (review L2); `None` for the
+/// other providers.
+fn claude_sign_in(provider: ProviderId, files: &[PathBuf]) -> Option<PathBuf> {
+    if provider != ProviderId::Claude {
+        return None;
+    }
+    let dir = files.first()?.parent()?;
+    Some(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()))
 }
 
 /// The account a provider is reported under when no home is known at all (no HOME):
@@ -349,8 +399,20 @@ pub fn reports(
     home: Option<&Path>,
     providers: &[ProviderId],
     schema3: bool,
+    first_only: bool,
 ) -> Vec<Report> {
-    reports_with(ctx, env, home, providers, schema3, &read_account)
+    // Plan §2.5, 037c review L5: 1.x's Antigravity token cache goes on every usage run
+    // (2.0 reads Antigravity only through `agy`), whether or not Antigravity is read.
+    crate::cache::remove_legacy_antigravity(ctx.dirs, ctx.owner);
+    reports_with(
+        ctx,
+        env,
+        home,
+        providers,
+        schema3,
+        first_only,
+        &read_account,
+    )
 }
 
 fn reports_with(
@@ -359,6 +421,7 @@ fn reports_with(
     home: Option<&Path>,
     providers: &[ProviderId],
     schema3: bool,
+    first_only: bool,
     read: &ReadFn,
 ) -> Vec<Report> {
     enum Job {
@@ -367,7 +430,11 @@ fn reports_with(
     }
     let mut jobs = Vec::new();
     for &p in providers {
-        let homes = accounts(p, env, home);
+        let mut homes = accounts(p, env, home);
+        if first_only {
+            // 037c review M2: v2 prints only the first account, so only it is read.
+            homes.truncate(1);
+        }
         if homes.is_empty() {
             jobs.push(Job::NoHome(p, no_home_account(p, home)));
         }
@@ -440,6 +507,7 @@ mod tests {
             Some(&home),
             &providers,
             true,
+            false,
             &read,
         );
         let seen: Vec<_> = got
@@ -627,5 +695,169 @@ mod tests {
         assert_eq!(d[0].home, home.join(".local/share/devin"));
         // No primary is made up: with only env and registry accounts there is none.
         assert!(g.iter().all(|a| !a.account.primary));
+    }
+
+    /// 037c review M2: v2 prints one account per provider (the first, the one 1.x read),
+    /// so a v2 run reads only that one: no other account's token is sent and no other
+    /// `agy` is started. v3 reads every account.
+    #[test]
+    fn v2_reads_only_the_first_account() {
+        use crate::testkit::{Script, context, dirs_in, scratch, ts};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let s = scratch("run-first");
+        let home = s.join("home");
+        let state = s.join("state");
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        write(
+            &state.join("omarchy/agents/accounts/codex.json"),
+            &serde_json::json!({"accounts": [
+                {"label": "Work", "home": s.join("codex-work").to_str().unwrap()},
+            ]})
+            .to_string(),
+        );
+        let env = Env(BTreeMap::from([(
+            "XDG_STATE_HOME",
+            state.display().to_string(),
+        )]));
+        let dirs = dirs_in(&s);
+        let t = Script::default();
+        let now = ts("2027-01-15T00:00:00Z");
+        let ctx = context(&t, &dirs, now, &[]);
+        let reads = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        let read = move |_: &Context<'_>, _: &AccountHome, _: bool| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Reading::ok_usage(None, Vec::new(), None, now)
+        };
+        let providers = [ProviderId::Codex, ProviderId::Devin];
+        let got = reports_with(&ctx, &env, Some(&home), &providers, false, true, &read);
+        let seen: Vec<_> = got
+            .iter()
+            .map(|r| (r.provider, r.account.label.as_str().to_owned()))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                (ProviderId::Codex, "Default".to_owned()),
+                (ProviderId::Devin, "Default".to_owned()),
+            ]
+        );
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            2,
+            "an account v2 never prints was read"
+        );
+        reads.store(0, Ordering::SeqCst);
+        let got = reports_with(&ctx, &env, Some(&home), &providers, true, false, &read);
+        assert_eq!(got.len(), 3);
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
+        assert!(t.calls().is_empty());
+    }
+
+    /// 037c review L5 (plan §2.5): every usage run removes 1.x's Antigravity token cache,
+    /// whether or not Antigravity is read (the full rules are in `cache::tests`).
+    #[test]
+    fn every_usage_run_removes_the_1x_antigravity_cache() {
+        use crate::testkit::{Script, context, dirs_in, scratch, ts};
+        use std::os::unix::fs::PermissionsExt;
+        let s = scratch("run-legacy");
+        let app = s.join("cache").join(hw_core::storage::APP_DIR);
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(app.join(crate::cache::LEGACY_AGY_CACHE), b"{}").unwrap();
+        let dirs = dirs_in(&s);
+        let t = Script::default();
+        let ctx = context(&t, &dirs, ts("2027-01-15T00:00:00Z"), &[]);
+        let got = reports(&ctx, &Env(BTreeMap::new()), None, &[], true, false);
+        assert!(got.is_empty());
+        assert!(!app.join(crate::cache::LEGACY_AGY_CACHE).exists());
+    }
+
+    /// 037c review L1: an env variable that names the default folder (`~/.claude`, also
+    /// through a link or with a trailing slash) is the one default account: `default`,
+    /// primary, listed even before the folder exists.
+    #[test]
+    fn an_env_home_that_is_the_default_folder_is_the_primary() {
+        use crate::testkit::scratch;
+        let s = scratch("run-envdefault");
+        let home = s.join("home");
+        for v in ["~/.claude", "~/.claude/", "~/./.claude"] {
+            let env = Env(BTreeMap::from([("CLAUDE_CONFIG_DIR", v.to_owned())]));
+            let c = accounts(ProviderId::Claude, &env, Some(&home));
+            assert_eq!(
+                summary(&c),
+                vec![("Default".to_owned(), AccountSource::Default, true, false)],
+                "{v}"
+            );
+        }
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::os::unix::fs::symlink(home.join(".codex"), s.join("codex-link")).unwrap();
+        for v in [
+            format!("{}/", home.join(".codex").display()),
+            s.join("codex-link").display().to_string(),
+        ] {
+            let env = Env(BTreeMap::from([("CODEX_HOME", v.clone())]));
+            let x = accounts(ProviderId::Codex, &env, Some(&home));
+            assert_eq!(
+                summary(&x),
+                vec![("Default".to_owned(), AccountSource::Default, true, false)],
+                "{v}"
+            );
+            // The default's 1.x file order.
+            assert_eq!(x[0].files[0], home.join(".config/codex/auth.json"));
+        }
+    }
+
+    /// 037c review L2 (provisional, review M4): two Claude accounts whose sign-in is in
+    /// the same folder are one card. The registry account whose `login` is the default
+    /// folder marks the default (its label, `omarchy`, and its `home` for Omarchy's lock);
+    /// the default keeps its key and stays primary. Two registry accounts on one login
+    /// are one card too (the first).
+    #[test]
+    fn claude_accounts_on_one_sign_in_are_one_card() {
+        use crate::testkit::scratch;
+        let s = scratch("run-login");
+        let home = s.join("home");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let (work, other) = (s.join("accounts/work"), s.join("accounts/other"));
+        let shared = s.join("logins/shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let state = s.join("state");
+        write(
+            &state.join("omarchy/agents/accounts/claude.json"),
+            &serde_json::json!({"accounts": [
+                {"label": "Work", "home": work.to_str().unwrap(),
+                 "login": home.join(".claude").to_str().unwrap()},
+                {"label": "A", "home": other.to_str().unwrap(), "login": shared.to_str().unwrap()},
+                {"label": "B", "home": s.join("accounts/b").to_str().unwrap(),
+                 "login": format!("{}/", shared.display())},
+            ]})
+            .to_string(),
+        );
+        let env = Env(BTreeMap::from([(
+            "XDG_STATE_HOME",
+            state.display().to_string(),
+        )]));
+        let c = accounts(ProviderId::Claude, &env, Some(&home));
+        assert_eq!(
+            summary(&c),
+            vec![
+                ("Work".to_owned(), AccountSource::Omarchy, true, true),
+                ("A".to_owned(), AccountSource::Omarchy, false, true),
+            ]
+        );
+        assert_eq!(
+            c[0].account.key,
+            AccountKey::from_canonical_home(
+                std::fs::canonicalize(home.join(".claude"))
+                    .unwrap()
+                    .as_os_str()
+                    .as_encoded_bytes()
+            )
+            .unwrap()
+        );
+        assert_eq!(c[0].home, work);
+        assert_eq!(c[0].files, vec![home.join(".claude/.credentials.json")]);
+        assert_eq!(c[1].home, other);
     }
 }

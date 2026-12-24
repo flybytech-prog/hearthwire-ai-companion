@@ -8,22 +8,33 @@
 //!   a do-nothing program (`#!/bin/sh` + `exit 0`, 0700). Dropping it removes the whole
 //!   folder; a link is removed as a link, its target is never entered (std's
 //!   `remove_dir_all` never follows links). Without a private runtime folder there is no
-//!   scratch folder and nothing runs.
+//!   scratch folder and nothing runs. A folder a killed helper left (its drop never ran)
+//!   is removed by the next `create` of the same tag, once its pid is gone (review L4).
 //! - `run`: an argv list (no shell), an exact environment (`env::apply_child_env`:
 //!   nothing inherited, `HEARTHWIRE_*` dropped), stdin from /dev/null, stderr dropped,
 //!   spawned through `hw_sys::spawn::spawn_supervised` (a new session and so a new
 //!   process group: no controlling terminal, PDEATHSIG, a cleared signal mask). stdout is
-//!   read up to `max_bytes`. At the deadline, and also after a normal exit, the whole
-//!   process group (pgid == pid after setsid) gets SIGKILL before the child is reaped,
-//!   so nothing it started in its group is left. The output is a `Secret`: it may hold
-//!   account data and is never printed.
+//!   read (non-blocking, every 10 ms) up to `max_bytes`, into one buffer that never
+//!   grows. At the deadline, and also at a normal exit, the whole process group (pgid ==
+//!   pid after setsid) gets SIGKILL before the child is reaped. After the exit only what
+//!   is in the pipe is read, for `DRAIN_GRACE` (200 ms): a process that left the session
+//!   and holds the pipe cannot turn an answer into a timeout (037c review M1). The output
+//!   is a `Secret`: it may hold account data and is never printed.
+//! - Cleanup (review M1): with `adopt_orphans` on (the helper, for a usage run), every
+//!   process of the run whose parent died becomes the helper's child. After each run,
+//!   on the deadline and on a normal exit, those known to be the run's (in its group,
+//!   in a group one of them leads, or started with the run's own `HOME=` entry) are
+//!   killed and reaped; other children are left. `reap_adopted`, at the end of the usage
+//!   run, kills and reaps whatever child is left (one that changed its environment).
+//! - `Slots`: at most N runs at once (review L6).
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rustix::fs::{Mode, OFlags};
@@ -67,6 +78,7 @@ impl Scratch {
         let base = dirs.runtime_dir()?;
         let app = PrivateDir::open(&base, &[APP_DIR], Access::Write, owner)?
             .ok_or(StorageError::NoBase)?;
+        sweep_stale(&app, &base.join(APP_DIR), tag, owner);
         for _ in 0..16 {
             let name = format!(
                 "{tag}-{}-{}",
@@ -160,6 +172,47 @@ impl Scratch {
     }
 }
 
+/// `<pid>` of a `<tag>-<pid>-<n>` name (digits only), else `None`.
+fn stale_pid(name: &str, tag: &str) -> Option<u32> {
+    let rest = name.strip_prefix(tag)?.strip_prefix('-')?;
+    let (pid, n) = rest.split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(pid) && digits(n)).then(|| pid.parse().ok())?
+}
+
+/// 037c review L4: the scratch folders a helper left when it was killed (SIGTERM from
+/// the app: its drop never ran) are removed. Only in our own `<runtime>/hearthwire/`
+/// (`app`, at `root`), only `<tag>-<pid>-<n>` names whose pid is gone (`ESRCH`; a live
+/// pid, of whatever process, this one included, keeps its folder), only a folder (not
+/// a link, looked at without following) of the session user. `remove_dir_all` removes a
+/// link inside as a link and never enters its target.
+fn sweep_stale(app: &PrivateDir, root: &Path, tag: &str, owner: Owner) {
+    for name in app.names().unwrap_or_default() {
+        let Some(pid) = stale_pid(&name, tag) else {
+            continue;
+        };
+        let Some(p) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+            continue;
+        };
+        // This process is alive too, so its own runs' folders are kept.
+        if rustix::process::test_kill_process(p) != Err(Errno::SRCH) {
+            continue;
+        }
+        let ours = rustix::fs::statat(
+            app.fd(),
+            name.as_str(),
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .is_ok_and(|st| {
+            rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::Directory
+                && st.st_uid == owner.0
+        });
+        if ours {
+            let _ = std::fs::remove_dir_all(root.join(&name));
+        }
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         // Links are removed as links (std never follows them here).
@@ -208,9 +261,230 @@ pub enum Ran {
     NotStarted,
 }
 
+/// How long the pipe is still read after the program exited (037c review M1). What it
+/// wrote before its exit is in the pipe already; a process that left its session (a
+/// detached helper or server) may hold the pipe open for good, so the end of the output
+/// is not waited for.
+pub const DRAIN_GRACE: Duration = Duration::from_millis(200);
+/// How often the pipe and the exit are looked at.
+const POLL: Duration = Duration::from_millis(10);
+/// The longest a cleanup (`contain`, `reap_adopted`) goes on.
+const CLEANUP_LIMIT: Duration = Duration::from_secs(1);
+/// The most of a process's environment read to know it (`carries`).
+const MAX_ENVIRON: u64 = 1024 * 1024;
+
+/// Makes this process adopt orphans (`hw_sys::spawn::adopt_orphans`, 037c review M1): a
+/// process a run started whose parent died becomes this process's child, so `run`'s
+/// cleanup can find, kill and reap it. The helper turns it on for a usage run.
+pub fn adopt_orphans() -> std::io::Result<()> {
+    hw_sys::spawn::adopt_orphans()
+}
+
+/// One process, as `/proc/<pid>/stat` shows it.
+struct Proc {
+    pid: Pid,
+    zombie: bool,
+    pgrp: i32,
+}
+
+fn raw(pid: Pid) -> i32 {
+    pid.as_raw_nonzero().get()
+}
+
+/// The children of this process (`/proc`; one that ends meanwhile is left out).
+fn children() -> Vec<Proc> {
+    let me = raw(rustix::process::getpid());
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    rd.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
+        .filter_map(|n| {
+            let text = std::fs::read_to_string(format!("/proc/{n}/stat")).ok()?;
+            // After "pid (comm) ": state ppid pgrp ...; comm may hold ") ".
+            let (_, rest) = text.rsplit_once(") ")?;
+            let mut f = rest.split_whitespace();
+            let state = f.next()?;
+            let ppid: i32 = f.next()?.parse().ok()?;
+            let pgrp: i32 = f.next()?.parse().ok()?;
+            (ppid == me).then_some(Proc {
+                pid: Pid::from_raw(n)?,
+                zombie: matches!(state, "Z" | "X"),
+                pgrp,
+            })
+        })
+        .collect()
+}
+
+/// Whether the environment `pid` started with holds the entry `marker` exactly.
+fn carries(pid: Pid, marker: &[u8]) -> bool {
+    let Ok(f) = std::fs::File::open(format!("/proc/{}/environ", raw(pid))) else {
+        return false;
+    };
+    let mut env = Vec::new();
+    if f.take(MAX_ENVIRON).read_to_end(&mut env).is_err() {
+        return false;
+    }
+    env.split(|b| *b == 0).any(|e| e == marker)
+}
+
+/// The run's mark: its `HOME=<value>` entry (a `Scratch` HOME is new for every run).
+fn home_marker(env: &[(OsString, OsString)]) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    let (k, v) = env.iter().find(|(k, v)| k == "HOME" && !v.is_empty())?;
+    let mut m = k.as_bytes().to_vec();
+    m.push(b'=');
+    m.extend_from_slice(v.as_bytes());
+    Some(m)
+}
+
+/// Kills and reaps `p` (a child of this process); a group it leads goes too.
+fn kill_and_reap(p: &Proc) {
+    if !p.zombie {
+        if p.pgrp == raw(p.pid) {
+            kill_group(p.pid);
+        }
+        let _ = rustix::process::kill_process(p.pid, Signal::KILL);
+    }
+    let _ = rustix::process::waitid(
+        WaitId::Pid(p.pid),
+        WaitIdOptions::EXITED | WaitIdOptions::NOHANG,
+    );
+}
+
+/// After a run (037c review M1): what it left outside its own process group. With
+/// `adopt_orphans` on, a process of the run whose parent died is a child of this
+/// process. Those known to be the run's, i.e. in the run's group or in a group one of
+/// them leads, or started with the run's own `HOME=` entry (`marker`), are killed with
+/// their groups and reaped, in rounds until none is left (at most `CLEANUP_LIMIT`).
+/// Any other child of this process is left alone.
+fn contain(group: Pid, marker: Option<&[u8]>) {
+    let until = Instant::now() + CLEANUP_LIMIT;
+    let mut groups = vec![raw(group)];
+    loop {
+        let mut left = false;
+        for p in children() {
+            let ours = groups.contains(&p.pgrp)
+                || (!p.zombie && marker.is_some_and(|m| carries(p.pid, m)));
+            if !ours {
+                continue;
+            }
+            left = true;
+            if p.pgrp == raw(p.pid) && !groups.contains(&p.pgrp) {
+                groups.push(p.pgrp);
+            }
+            kill_and_reap(&p);
+        }
+        for g in groups.iter().filter_map(|g| Pid::from_raw(*g)) {
+            if rustix::process::test_kill_process_group(g).is_ok() {
+                kill_group(g);
+                left = true;
+            }
+        }
+        if !left || Instant::now() >= until {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The end of a usage run (037c review M1): when this process adopts orphans, every
+/// child it still has is killed (with the group it leads) and reaped. Only for a caller
+/// with no child of its own left (the helper, once every reading is in): what is left
+/// then is what a run left behind and `contain` could not tell to be the run's (one that
+/// changed its environment). Without `adopt_orphans` nothing is done.
+pub fn reap_adopted() {
+    if !hw_sys::spawn::adopts_orphans() {
+        return;
+    }
+    let until = Instant::now() + CLEANUP_LIMIT;
+    loop {
+        let kids = children();
+        if kids.is_empty() || Instant::now() >= until {
+            break;
+        }
+        for p in &kids {
+            kill_and_reap(p);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// A limit on how many runs go on at once (037c review L6): `take` waits for a free
+/// slot; the slot is free again when its `Slot` is dropped.
+#[derive(Debug)]
+pub struct Slots {
+    max: usize,
+    used: Mutex<usize>,
+    freed: Condvar,
+}
+
+/// One taken slot of `Slots`.
+#[derive(Debug)]
+pub struct Slot<'a>(&'a Slots);
+
+impl Slots {
+    /// At most `max` (at least 1) at once.
+    pub const fn new(max: usize) -> Self {
+        Self {
+            max: if max == 0 { 1 } else { max },
+            used: Mutex::new(0),
+            freed: Condvar::new(),
+        }
+    }
+
+    /// Waits for a free slot and takes it.
+    pub fn take(&self) -> Slot<'_> {
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        while *used >= self.max {
+            used = self
+                .freed
+                .wait(used)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *used += 1;
+        Slot(self)
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        let mut used = self.0.used.lock().unwrap_or_else(PoisonError::into_inner);
+        *used = used.saturating_sub(1);
+        self.0.freed.notify_one();
+    }
+}
+
 /// Every process of the group `pid` leads (setsid: pgid == pid) gets SIGKILL.
 fn kill_group(pid: Pid) {
     let _ = rustix::process::kill_process_group(pid, Signal::KILL);
+}
+
+/// Reads what the pipe holds now into `out[*len..]`. The pipe is closed (`None`) at its
+/// end, and once more than `max_bytes` came (the writer then gets EPIPE and ends).
+fn read_available(pipe: &mut Option<OwnedFd>, out: &mut [u8], len: &mut usize, max_bytes: usize) {
+    let Some(fd) = pipe.as_ref() else {
+        return;
+    };
+    loop {
+        if *len > max_bytes {
+            *pipe = None;
+            return;
+        }
+        match rustix::io::read(fd, &mut out[*len..]) {
+            Ok(0) => {
+                *pipe = None;
+                return;
+            }
+            Ok(n) => *len += n,
+            Err(Errno::INTR) => {}
+            // AGAIN: nothing more for now; another error ends the output.
+            Err(Errno::AGAIN) => return,
+            Err(_) => {
+                *pipe = None;
+                return;
+            }
+        }
+    }
 }
 
 /// Runs `exe` with `args` (module docs). `env` is the child's whole environment.
@@ -234,52 +508,70 @@ pub fn run(
         return Ran::NotStarted;
     };
     let pid = Pid::from_child(&child);
+    let marker = home_marker(env);
     let deadline = Instant::now() + timeout;
-    let Some(stdout) = child.stdout.take() else {
+    let mut pipe = child.stdout.take().map(OwnedFd::from);
+    if pipe
+        .as_ref()
+        .is_none_or(|fd| rustix::io::ioctl_fionbio(fd, true).is_err())
+    {
         kill_group(pid);
         let _ = child.kill();
         let _ = child.wait();
+        contain(pid, marker.as_deref());
         return Ran::NotStarted;
-    };
-    let (tx, rx) = std::sync::mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        let mut out = Secret::new(Vec::with_capacity(4096));
-        let r = stdout
-            .take(max_bytes as u64 + 1)
-            .read_to_end(out.expose_mut());
-        let _ = tx.send(r.map(|_| out));
-    });
-    // Exited, not reaped yet (WNOWAIT): the group id cannot be reused before the kill.
-    let exited = loop {
-        let w = rustix::process::waitid(
-            WaitId::Pid(pid),
-            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-        );
-        match w {
-            Ok(Some(_)) => break true,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            Err(Errno::INTR) => {}
-            _ => break false,
-        }
-    };
-    // Whatever it left in its group goes now, before the reap.
-    kill_group(pid);
-    let status = child.wait();
-    let left = deadline.saturating_duration_since(Instant::now());
-    let out = rx.recv_timeout(left).ok().and_then(Result::ok);
-    // The reader ends once every writer of the pipe is gone (the group is dead); one
-    // that started its own session may hold it: the thread is then left to finish alone.
-    if out.is_some() {
-        let _ = reader.join();
     }
+    // The whole buffer up front: it never grows, so no copy of the output is left behind
+    // in freed memory (the `Secret` zeroizes this one buffer).
+    let mut out = Secret::new(vec![0u8; max_bytes.saturating_add(1)]);
+    let mut len = 0;
+    let mut exited = false;
+    let mut drain_until = deadline;
+    loop {
+        read_available(&mut pipe, out.expose_mut(), &mut len, max_bytes);
+        let now = Instant::now();
+        if exited {
+            if pipe.is_none() || now >= drain_until {
+                break;
+            }
+        } else {
+            // Exited, not reaped yet (WNOWAIT): the group id cannot be reused before the kill.
+            let w = rustix::process::waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            );
+            match w {
+                Ok(Some(_)) => {
+                    exited = true;
+                    // Whatever it left in its group goes now, before the reap.
+                    kill_group(pid);
+                    // Then only what is in the pipe already, for a short grace.
+                    drain_until = (now + DRAIN_GRACE).min(deadline);
+                    continue;
+                }
+                Ok(None) if now < deadline => {}
+                Err(Errno::INTR) => continue,
+                _ => break,
+            }
+        }
+        std::thread::sleep(POLL);
+    }
+    drop(pipe);
+    if !exited {
+        // The deadline: the whole group, before the reap.
+        kill_group(pid);
+    }
+    let status = child.wait();
+    // What it left outside its group (a detached helper, a server): killed and reaped.
+    contain(pid, marker.as_deref());
     if !exited {
         return Ran::TimedOut;
     }
-    let (Ok(status), Some(mut out)) = (status, out) else {
+    let Ok(status) = status else {
         return Ran::TimedOut;
     };
-    let over_cap = out.expose().len() > max_bytes;
-    out.expose_mut().truncate(max_bytes);
+    let over_cap = len > max_bytes;
+    out.expose_mut().truncate(len.min(max_bytes));
     Ran::Exited {
         success: status.success(),
         out,
@@ -510,6 +802,271 @@ mod tests {
         assert!(
             gone("leaves.child"),
             "a process left after the exit survived"
+        );
+        // The group goes at the exit, before the drain: a late write of a process it
+        // left in its group is never read as part of the answer.
+        let late = script(&s, "late", "(sleep 0.1; printf LATE) &\nprintf done\n");
+        match run(&late, &[], &env, &s, Duration::from_secs(10), 100) {
+            Ran::Exited { out, .. } => assert_eq!(out.expose(), b"done"),
+            r => panic!("{r:?}"),
+        }
+    }
+
+    /// 037c review L4: a scratch folder left by a helper that was killed (its drop never
+    /// ran) goes on the next `Scratch::create` of that tag. Only a `<tag>-<pid>-<n>`
+    /// folder of the session user whose pid is gone; never one of a live pid (this
+    /// process's own runs, pid 1), never a link (its target is never entered), never
+    /// another name.
+    #[test]
+    fn stale_scratch_folders_of_dead_helpers_are_swept() {
+        use std::os::unix::fs::{DirBuilderExt, symlink};
+        let s = scratch("prog-sweep");
+        let d = dirs(&s);
+        drop(Scratch::create(&d, Owner::current(), "agy").unwrap());
+        let app = s.join("rt").join(APP_DIR);
+        let target = s.join("agy-own-folder");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("keep"), b"agy's own").unwrap();
+        // No process has this pid (above every pid_max).
+        let dead = 2_147_483_000_u32;
+        let mkdir = |p: &Path| {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .recursive(true)
+                .create(p)
+                .unwrap();
+        };
+        let stale = app.join(format!("agy-{dead}-0"));
+        mkdir(&stale.join("home/.gemini"));
+        symlink(&target, stale.join("home/.gemini/antigravity-cli")).unwrap();
+        let kept: Vec<PathBuf> = [
+            format!("agy-{}-999999", std::process::id()),
+            "agy-1-0".to_owned(),
+            format!("other-{dead}-0"),
+            format!("agy-{dead}-x"),
+            format!("agy-+{dead}-0"),
+        ]
+        .iter()
+        .map(|n| app.join(n))
+        .collect();
+        for k in &kept {
+            mkdir(k);
+        }
+        let link = app.join(format!("agy-{dead}-1"));
+        symlink(&target, &link).unwrap();
+        let sc = Scratch::create(&d, Owner::current(), "agy").unwrap();
+        assert!(!stale.exists(), "the stale folder is left");
+        assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"agy's own");
+        for k in &kept {
+            assert!(k.is_dir(), "{} was removed", k.display());
+        }
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(sc.home().is_dir());
+    }
+
+    /// 037c review L6: `Slots` lets at most its number run at once; 0 counts as 1.
+    #[test]
+    fn slots_let_at_most_max_run_at_once() {
+        use std::sync::atomic::AtomicUsize;
+        let slots = Slots::new(2);
+        let (now, peak) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        std::thread::scope(|sc| {
+            for _ in 0..6 {
+                sc.spawn(|| {
+                    let _slot = slots.take();
+                    let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(n, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(50));
+                    now.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        assert_eq!(peak.load(Ordering::SeqCst), 2);
+        assert_eq!(Slots::new(0).max, 1);
+    }
+
+    /// The pids named in `files` (one number each), for the checks and the cleanup.
+    fn pid_in(file: &Path) -> Option<Pid> {
+        let text = std::fs::read_to_string(file).ok()?;
+        Pid::from_raw(text.trim().parse().ok()?)
+    }
+
+    /// True once `pid` is gone for good: no process and no zombie (`ESRCH`), within 3 s.
+    fn reaped(pid: Pid) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(3) {
+            if rustix::process::test_kill_process(pid) == Err(Errno::SRCH) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// Test cleanup: SIGKILL to each process (and the group it leads) named in a pid file
+    /// below `dir`, whatever the test's outcome; only a process whose command line is one
+    /// of the test's (`sleep`, `sh`) is touched, so a reused pid is left alone.
+    struct KillNamed(Vec<PathBuf>);
+    impl Drop for KillNamed {
+        fn drop(&mut self) {
+            for f in &self.0 {
+                let Some(pid) = pid_in(f) else { continue };
+                let cmd = std::fs::read(format!("/proc/{}/cmdline", pid.as_raw_nonzero()))
+                    .unwrap_or_default();
+                let ours = cmd.starts_with(b"sleep")
+                    || cmd.starts_with(b"/usr/bin/sleep")
+                    || cmd.starts_with(b"sh\0")
+                    || cmd.starts_with(b"/bin/sh");
+                if ours {
+                    let _ = rustix::process::kill_process_group(pid, Signal::KILL);
+                    let _ = rustix::process::kill_process(pid, Signal::KILL);
+                }
+            }
+        }
+    }
+
+    const SYS_PATH: &str = "/usr/bin:/bin";
+
+    /// 037c review M1 (1): a process that left the run's session (`setsid`, as a detached
+    /// helper or server does) and still holds stdout must not turn a good answer into a
+    /// timeout. Once the program has exited, what is in the pipe is read (a short grace)
+    /// and the answer is kept, well before the deadline.
+    #[test]
+    fn run_returns_the_answer_when_an_escapee_holds_stdout() {
+        let s = scratch("prog-escapee-out");
+        let exe = script(
+            &s,
+            "tool",
+            "setsid sh -c 'echo $$ > \"$0.child\"; exec sleep 20' \"$0\" &\n\
+             while [ ! -s \"$0.child\" ]; do :; done\n\
+             printf '{\"ok\":1}'\n",
+        );
+        let _cleanup = KillNamed(vec![s.join("tool.child")]);
+        let env = vec![
+            (OsString::from("PATH"), OsString::from(SYS_PATH)),
+            (OsString::from("HOME"), s.clone().into_os_string()),
+        ];
+        let t0 = Instant::now();
+        let r = run(&exe, &[], &env, &s, Duration::from_secs(5), 100);
+        let took = t0.elapsed();
+        match r {
+            Ran::Exited {
+                success: true,
+                out,
+                over_cap: false,
+            } => assert_eq!(out.expose(), b"{\"ok\":1}"),
+            r => panic!("{r:?} after {took:?}"),
+        }
+        assert!(
+            took < Duration::from_secs(2),
+            "it waited for the escapee: {took:?}"
+        );
+    }
+
+    const ROLE: &str = "HW_CORE_TEST_ESCAPEE_ROLE";
+
+    /// The subprocess half of `an_escaped_descendant_is_killed` (only with `ROLE` set to
+    /// its scratch folder): this process adopts orphans, as the helper does, and writes
+    /// what it saw to `<folder>/result`.
+    #[test]
+    fn escapee_role() {
+        let Some(dir) = std::env::var_os(ROLE) else {
+            return;
+        };
+        let s = PathBuf::from(dir);
+        adopt_orphans().unwrap();
+        let env = vec![
+            (OsString::from("PATH"), OsString::from(SYS_PATH)),
+            (OsString::from("HOME"), s.join("run-home").into_os_string()),
+        ];
+        // A child of this process that is no part of any run: never touched by a run.
+        let mut other = Command::new("sleep").arg("30").spawn().unwrap();
+        // A normal exit that leaves: `a`, in its own session, with its child `b`; and `f`,
+        // in its own session with another HOME (no part of this run that can be told).
+        let leaves = script(
+            &s,
+            "leaves",
+            "setsid sh -c 'echo $$ > \"$0.a\"; sleep 30 & echo $! > \"$0.b\"; wait' \"$0\" &\n\
+             HOME=/nonexistent setsid sh -c 'echo $$ > \"$0.f\"; exec sleep 30' \"$0\" &\n\
+             while [ ! -s \"$0.a\" ] || [ ! -s \"$0.b\" ] || [ ! -s \"$0.f\" ]; do :; done\n\
+             printf done\n",
+        );
+        let r = run(&leaves, &[], &env, &s, Duration::from_secs(10), 100);
+        let exited = matches!(r, Ran::Exited { success: true, .. });
+        let state = |f: &str, want_gone: bool| {
+            let pid = pid_in(&s.join(f)).unwrap();
+            if want_gone {
+                if reaped(pid) { "gone" } else { "alive" }
+            } else if rustix::process::test_kill_process(pid).is_ok() {
+                "alive"
+            } else {
+                "gone"
+            }
+        };
+        let (a, b, f) = (
+            state("leaves.a", true),
+            state("leaves.b", true),
+            state("leaves.f", false),
+        );
+        // The deadline: a program that hangs after leaving `a`.
+        let hangs = script(
+            &s,
+            "hangs",
+            "setsid sh -c 'echo $$ > \"$0.a\"; exec sleep 30' \"$0\" &\n\
+             while [ ! -s \"$0.a\" ]; do :; done\n\
+             sleep 30\n",
+        );
+        let r = run(&hangs, &[], &env, &s, Duration::from_millis(800), 100);
+        let timed_out = matches!(r, Ran::TimedOut);
+        let t = state("hangs.a", true);
+        let other_alive = other.try_wait().unwrap().is_none();
+        let _ = other.kill();
+        let _ = other.wait();
+        // The end of a usage run: every child left (here `f`) is killed and reaped.
+        reap_adopted();
+        let fin = state("leaves.f", true);
+        std::fs::write(
+            s.join("result"),
+            format!(
+                "exited={exited} a={a} b={b} f={f} other_alive={other_alive} \
+                 timed_out={timed_out} t={t} final={fin}"
+            ),
+        )
+        .unwrap();
+    }
+
+    /// 037c review M1 (2): the helper adopts orphans (`adopt_orphans`, the subreaper
+    /// flag), so a process of the run that left its session is still found: after a
+    /// normal exit and after the deadline, every process of the run (known by the run's
+    /// own HOME, or by a group the run's processes lead) is killed and reaped. A child of
+    /// the helper that is no part of the run, and a process that cannot be told to be
+    /// the run's, are left; `reap_adopted` at the end of the usage run takes the rest.
+    #[test]
+    fn an_escaped_descendant_is_killed() {
+        let s = scratch("prog-escapee");
+        let _cleanup = KillNamed(
+            ["leaves.a", "leaves.b", "leaves.f", "hangs.a"]
+                .iter()
+                .map(|f| s.join(f))
+                .collect(),
+        );
+        let st = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "program::tests::escapee_role",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(ROLE, &s)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(st.success(), "the role failed");
+        assert_eq!(
+            std::fs::read_to_string(s.join("result")).unwrap(),
+            "exited=true a=gone b=gone f=alive other_alive=true \
+             timed_out=true t=gone final=gone"
         );
     }
 
