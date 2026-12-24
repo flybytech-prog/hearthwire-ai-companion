@@ -183,6 +183,7 @@ pub fn context<'a>(
         http_allow: &ALLOW,
         owner: Owner::current(),
         version: "0.0.0",
+        search_path: String::new(),
         lock_rules: RULES,
         read_lock_timeout: Duration::from_secs(30),
         memo: Memo::default(),

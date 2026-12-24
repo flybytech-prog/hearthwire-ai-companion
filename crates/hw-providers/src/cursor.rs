@@ -89,12 +89,12 @@ const UNLINKED_MARK: &[u8] = b" (deleted)";
 const SELECT: &str = "SELECT value FROM ItemTable WHERE key = ?1 LIMIT 1";
 
 const QUOTA_CHANGED: &str = "Cursor quota response changed.";
-/// No "unreadable" sentence for Cursor in the vocabulary (hw-contract is read-only in
-/// 037b): an answer refused by the strict reader or the size cap is a changed response.
+/// 037c (decision 11): an answer refused by the transport (over the size cap, or not a
+/// readable reply) has its own sentence; 037b used the changed-response one meanwhile.
 const WORDS: NetWords = NetWords {
     who: "Cursor",
     unreachable: "Cursor could not be reached.",
-    unreadable: QUOTA_CHANGED,
+    unreadable: "Cursor returned unreadable usage data.",
 };
 const NOT_LOGGED_IN: &str = "Not logged in. Sign in through Cursor.";
 const SEALED: &str = "Cursor's editor sign-in is encrypted and can't be read. Signing in to the Cursor CLI (`agent login`) may help.";
@@ -195,19 +195,49 @@ fn state_values(path: &Path, owner: Owner) -> StateValues {
 fn state_values_with(
     path: &Path,
     owner: Owner,
-    mut hook: impl FnMut(Step, Option<&Path>),
+    hook: impl FnMut(Step, Option<&Path>),
 ) -> StateValues {
-    let Ok(Some(file)) = foreign::open(path, owner) else {
+    let Some([access, refresh, membership]) =
+        items_with(path, owner, [ACCESS_KEY, REFRESH_KEY, MEMBERSHIP_KEY], hook)
+    else {
         return StateValues::default();
+    };
+    StateValues {
+        access,
+        refresh,
+        membership,
+    }
+}
+
+/// The `ItemTable` values of `keys` in another editor's `state.vscdb` (037c: Devin's
+/// `windsurfAuthStatus`), read with every rule of this module: `foreign::open`, the
+/// handle's checked name before the open and after the reads, `mode=ro&immutable=1`,
+/// `SQLITE_OPEN_NOFOLLOW`, `query_only`, the one SELECT. `None` when nothing could be
+/// read; a missing key is `None` in its place.
+pub(crate) fn read_items<const N: usize>(
+    path: &Path,
+    owner: Owner,
+    keys: [&str; N],
+) -> Option<[Option<Secret<String>>; N]> {
+    items_with(path, owner, keys, |_, _| {})
+}
+
+/// `read_items`; `hook` runs at each `Step` (with the name once there is one).
+fn items_with<const N: usize>(
+    path: &Path,
+    owner: Owner,
+    keys: [&str; N],
+    mut hook: impl FnMut(Step, Option<&Path>),
+) -> Option<[Option<Secret<String>>; N]> {
+    let Ok(Some(file)) = foreign::open(path, owner) else {
+        return None;
     };
     hook(Step::Opened, None);
     // SQLite opens by name (module docs): the handle's own name, if it still names it.
-    let Some(name) = name_of(&file) else {
-        return StateValues::default();
-    };
+    let name = name_of(&file)?;
     hook(Step::Named, Some(&name));
     if !same_file(&name, &file) {
-        return StateValues::default();
+        return None;
     }
     hook(Step::Checked, Some(&name));
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -215,10 +245,10 @@ fn state_values_with(
         | OpenFlags::SQLITE_OPEN_NOFOLLOW
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let Ok(conn) = Connection::open_with_flags(sqlite_uri(&name), flags) else {
-        return StateValues::default();
+        return None;
     };
     if conn.pragma_update(None, "query_only", true).is_err() {
-        return StateValues::default();
+        return None;
     }
     let get = |key: &str| -> Option<Secret<String>> {
         conn.query_row(SELECT, [key], |row| {
@@ -233,19 +263,15 @@ fn state_values_with(
         .flatten()
         .filter(|s| !s.expose().is_empty())
     };
-    let values = StateValues {
-        access: get(ACCESS_KEY),
-        refresh: get(REFRESH_KEY),
-        membership: get(MEMBERSHIP_KEY),
-    };
+    let values = keys.map(get);
     drop(conn);
     hook(Step::Read, Some(&name));
     // The values count only if the name still holds the checked file.
     if !same_file(&name, &file) {
-        return StateValues::default();
+        return None;
     }
     drop(file);
-    values
+    Some(values)
 }
 
 /// A keyring item's value (1.x `SecretToolStore.lookup` + `non_empty`).

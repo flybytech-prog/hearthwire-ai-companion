@@ -1,0 +1,5 @@
+#!/bin/sh
+# Hearthwire golden fixture: a fake `agy` (shell builtins only). It prints a
+# recorded `agy -p /usage --output-format json` answer.
+printf '%s\n' '{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"retryDelay":"120s"}]}}'
+exit 1

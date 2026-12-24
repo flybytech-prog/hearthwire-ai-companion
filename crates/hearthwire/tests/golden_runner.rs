@@ -1,22 +1,24 @@
 //! The process-level golden runner (task 035, plan §2.2).
 //!
 //! It spawns the built helper under a cleared environment (no HOME/XDG/bus/display from
-//! the host: only HOME, TMPDIR and XDG_RUNTIME_DIR, all in a new scratch folder), feeds it
+//! the host: only HOME, TMPDIR, XDG_RUNTIME_DIR and PATH, all in a new scratch folder;
+//! PATH is the fixture home's `~/.local/bin`, where an Antigravity scenario keeps its fake
+//! `agy`), feeds it
 //! a scenario's fixture directory with `--test-fixtures`, and compares stdout with the v2
 //! golden (bytes) or the v3 golden (parsed values, plan Q8a).
 //!
 //! A provider scenario (037) has `transport.json` (the recorded answers) and `home/`, the
 //! fake home copied into the scratch HOME before each run. Names starting with `dot-` are
 //! copied as `.`-names (`.claude/` is git-ignored everywhere, so the fixtures cannot hold
-//! one). The v3 `account.key` is checked against the scratch home's own key (sha256 of the
+//! one); files in a `bin/` folder are copied 0700 (a fake program), all others 0600. The v3 `account.key` is checked against the scratch home's own key (sha256 of the
 //! canonical config folder), then compared as the golden's. Every run's stdout, stderr and
 //! every file the helper wrote (cache, runtime) is scanned for token-like text and emails
 //! (`scan`, inside `run_scenario_in` and after each run of the stale test, so no run can
 //! skip it); the fixture tokens all start with `fixture-tok-`.
 //!
 //! It refuses to run against a helper built without `test-transport`: the probe must
-//! answer with the marker, or the run fails with a message that says so. The scenarios
-//! of the providers 2.0 does not have yet stay listed and ignored (037c).
+//! answer with the marker, or the run fails with a message that says so. Every v2 golden
+//! is run (037c: none is pending or ignored any more).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -70,7 +72,8 @@ impl Drop for Scratch {
 }
 
 #[cfg(feature = "test-transport")]
-/// Copies the fixture tree `from` into `to` (`dot-x` as `.x`; files 0600, folders 0700).
+/// Copies the fixture tree `from` into `to` (`dot-x` as `.x`; files 0600, or 0700 in a
+/// `bin/` folder; folders 0700).
 fn copy_home(from: &Path, to: &Path) {
     use std::os::unix::fs::PermissionsExt;
     for e in fs::read_dir(from).unwrap() {
@@ -88,7 +91,9 @@ fn copy_home(from: &Path, to: &Path) {
         } else {
             assert!(t.is_file(), "fixture homes hold files and folders only");
             fs::copy(e.path(), &dest).unwrap();
-            fs::set_permissions(&dest, fs::Permissions::from_mode(0o600)).unwrap();
+            let program = to.file_name().is_some_and(|n| n == "bin");
+            let mode = if program { 0o700 } else { 0o600 };
+            fs::set_permissions(&dest, fs::Permissions::from_mode(mode)).unwrap();
         }
     }
 }
@@ -100,6 +105,7 @@ fn spawn_in(bin: &Path, args: &[&str], s: &Scratch) -> Output {
         .env("HOME", s.home())
         .env("TMPDIR", s.0.join("tmp"))
         .env("XDG_RUNTIME_DIR", s.0.join("rt"))
+        .env("PATH", s.home().join(".local/bin"))
         .current_dir(s.home())
         .output()
         .expect("run hearthwire")
@@ -242,6 +248,8 @@ fn default_home(home: &Path, provider: &str) -> PathBuf {
         "grok" => home.join(".grok"),
         "cursor" => home.join(".cursor"),
         "copilot" => home.join(".config/github-copilot"),
+        "devin" => home.join(".local/share/devin"),
+        "antigravity" => home.join(".gemini/antigravity-cli"),
         other => panic!("no default home for {other}"),
     }
 }
@@ -775,27 +783,113 @@ mod with_test_transport {
         assert_eq!(p["windows"], JsonValue::Array(vec![]));
     }
 
-    /// An installed provider 2.0 does not have yet: a plain error with no message, and
-    /// one fixed stderr line (037a; Devin until 037c).
+    /// 037c Devin and Antigravity goldens, plus Antigravity without its CLI.
     #[test]
-    fn a_provider_not_ported_yet() {
-        let ran = run_scenario_in("not_ported_devin", &["--json"]);
-        assert_eq!(ran.out.status.code(), Some(0));
-        assert_eq!(
-            ran.out.stderr,
-            b"hearthwire: some providers are not implemented in 2.0 yet\n"
-        );
-        let v = parse_json_value(&ran.out.stdout).unwrap();
-        assert_eq!(v["installed_provider_ids"], serde_json_array(&["devin"]));
+    fn devin_goldens() {
+        for name in [
+            "devin_ok",
+            "devin_rate_limited",
+            "devin_schema_changed",
+            "devin_server_error",
+            "devin_unauthenticated",
+            "devin_unreachable",
+        ] {
+            check(name, name);
+        }
+    }
+
+    /// Antigravity through a fake `agy` (a `/bin/sh` script in the fixture home's
+    /// `~/.local/bin`). 1.x scraped and refreshed tokens itself; `agy` does its own sign-in,
+    /// so `antigravity_refresh_ok` is the same answer as `antigravity_ok` and the scraping
+    /// tests are gone on purpose (plan Q5). The v3 goldens' `account.key` is now over
+    /// agy's own folder `~/.gemini/antigravity-cli` (1.x had no account folder).
+    #[test]
+    fn antigravity_goldens() {
+        for name in [
+            "antigravity_ok",
+            "antigravity_rate_limited",
+            "antigravity_refresh_ok",
+            "antigravity_schema_changed",
+            "antigravity_server_error",
+        ] {
+            check(name, name);
+        }
+    }
+
+    /// Plan Q5: Antigravity installed (its editor's folder) but no `agy` on the search
+    /// path: "Install Antigravity's CLI." (error, no failure kind), nothing on stderr,
+    /// no request.
+    #[test]
+    fn antigravity_without_its_cli() {
+        let out = run_scenario("antigravity_no_cli", &["--json", "--schema=3"]);
+        assert_eq!(out.status.code(), Some(0));
+        assert!(out.stderr.is_empty());
+        let v = parse_json_value(&out.stdout).unwrap();
         let p = &v["providers"][0];
-        assert_eq!(p["provider_id"], "devin");
+        assert_eq!(p["id"], "antigravity");
         assert_eq!(p["status"], "error");
         assert_eq!(p["failure_kind"], JsonValue::Null);
-        assert_eq!(p["error_message"], JsonValue::Null);
-        let out = run_scenario("not_ported_devin", &["--json", "--schema=3"]);
+        assert_eq!(p["message"], hw_contract::vocab::INSTALL_AGY);
+        let out = run_scenario("antigravity_no_cli", &["--json"]);
         let v = parse_json_value(&out.stdout).unwrap();
-        assert_eq!(v["providers"][0]["status"], "error");
-        assert_eq!(v["providers"][0]["account"]["label"], "Default");
+        assert_eq!(
+            v["providers"][0]["error_message"],
+            hw_contract::vocab::INSTALL_AGY
+        );
+    }
+
+    /// 037c multi-account (plan M): the default Codex home (which Omarchy's registry
+    /// also lists, as "Main") and a registry account "Work" (its email is never shown).
+    /// v3 lists both, one primary; v2 keeps one entry per provider, the first (1.x).
+    /// Both runs are scanned (no email, no token in any output or file).
+    #[test]
+    fn several_accounts_of_one_provider() {
+        let ran = run_scenario_in("multi_account", &["--json", "--schema=3"]);
+        assert_eq!(ran.out.status.code(), Some(0));
+        assert!(ran.out.stderr.is_empty());
+        let v = parse_json_value(&ran.out.stdout).unwrap();
+        let ps = v["providers"].as_array().unwrap();
+        let seen: Vec<_> = ps
+            .iter()
+            .map(|p| {
+                (
+                    p["id"].as_str().unwrap().to_owned(),
+                    p["status"].as_str().unwrap().to_owned(),
+                    p["account"]["label"].as_str().unwrap().to_owned(),
+                    p["account"]["source"].as_str().unwrap().to_owned(),
+                    p["account"]["primary"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        let row = |l: &str, primary| {
+            (
+                "codex".to_owned(),
+                "ok".to_owned(),
+                l.to_owned(),
+                "omarchy".to_owned(),
+                primary,
+            )
+        };
+        assert_eq!(seen, vec![row("Main", true), row("Work", false)]);
+        let home = ran.scratch.home();
+        for (p, dir) in ps
+            .iter()
+            .zip([home.join(".codex"), home.join("accounts/codex-work")])
+        {
+            let dir = fs::canonicalize(dir).unwrap();
+            let key = hw_contract::model::AccountKey::from_canonical_home(
+                dir.as_os_str().as_encoded_bytes(),
+            )
+            .unwrap();
+            assert_eq!(p["account"]["key"].as_str(), Some(key.as_str()));
+        }
+        // Each account has its own last-good file.
+        let cache = home.join(".cache/hearthwire/limits");
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 2);
+        let out = run_scenario("multi_account", &["--json"]);
+        let v = parse_json_value(&out.stdout).unwrap();
+        assert_eq!(v["providers"].as_array().unwrap().len(), 1);
+        assert_eq!(v["providers"][0]["provider_id"], "codex");
     }
 
     /// The scan's own positive control: each kind of leak is caught.
@@ -866,10 +960,16 @@ mod with_test_transport {
     }
 }
 
-/// The goldens 037a/b run (`with_test_transport`), and the ones 2.0 changed on purpose
+/// Every golden (`with_test_transport`), with the ones 2.0 changed on purpose
 /// (`codex_refresh_ok`, `grok_refresh_ok`: fail closed; `cursor_refresh_ok`: no
-/// write-back in any mode; see their `*_fails_closed` / `*_in_every_mode` tests).
+/// write-back in any mode; see their `*_fails_closed` / `*_in_every_mode` tests;
+/// `antigravity_refresh_ok`: `agy` signs in itself).
 const RUN: &[&str] = &[
+    "antigravity_ok",
+    "antigravity_rate_limited",
+    "antigravity_refresh_ok",
+    "antigravity_schema_changed",
+    "antigravity_server_error",
     "claude_ok",
     "claude_rate_limited",
     "claude_refresh_ok",
@@ -885,6 +985,12 @@ const RUN: &[&str] = &[
     "cursor_refresh_ok",
     "cursor_schema_changed",
     "cursor_server_error",
+    "devin_ok",
+    "devin_rate_limited",
+    "devin_schema_changed",
+    "devin_server_error",
+    "devin_unauthenticated",
+    "devin_unreachable",
     "grok_missing_percent",
     "grok_ok",
     "grok_rate_limited",
@@ -893,7 +999,7 @@ const RUN: &[&str] = &[
     "grok_server_error",
 ];
 
-/// Every v2 golden is run or listed as pending (037c).
+/// Every v2 golden is run (037c: none pending).
 #[test]
 fn every_golden_is_listed() {
     let mut names: Vec<String> = fs::read_dir(repo().join("tests/fixtures/golden"))
@@ -903,39 +1009,7 @@ fn every_golden_is_listed() {
         .map(|p| p.file_stem().unwrap().to_str().unwrap().to_owned())
         .collect();
     names.sort();
-    let mut listed: Vec<String> = PENDING.iter().chain(RUN).map(|s| (*s).to_owned()).collect();
+    let mut listed: Vec<String> = RUN.iter().map(|s| (*s).to_owned()).collect();
     listed.sort();
-    assert_eq!(names, listed, "add the new golden's scenario to PENDING");
+    assert_eq!(names, listed, "add the new golden's scenario to RUN");
 }
-
-macro_rules! pending {
-    ($($name:ident),* $(,)?) => {
-        const PENDING: &[&str] = &[$(stringify!($name)),*];
-        /// The scenarios of the providers 2.0 does not have yet: their fixture
-        /// directories and the provider code come in 037c, which removes the `ignore`.
-        #[cfg(feature = "test-transport")]
-        mod pending_until_037 {
-            $(
-                #[test]
-                #[ignore = "pending: these providers come in 037c"]
-                fn $name() {
-                    super::check(stringify!($name), stringify!($name));
-                }
-            )*
-        }
-    };
-}
-
-pending!(
-    antigravity_ok,
-    antigravity_rate_limited,
-    antigravity_refresh_ok,
-    antigravity_schema_changed,
-    antigravity_server_error,
-    devin_ok,
-    devin_rate_limited,
-    devin_schema_changed,
-    devin_server_error,
-    devin_unauthenticated,
-    devin_unreachable,
-);

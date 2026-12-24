@@ -3,12 +3,14 @@
 //!
 //! 037a: the shared base, the last-good cache, other tools' files, the refresh rule
 //! (fail closed), Claude and Codex. 037b: Grok, Cursor (with the CLI `auth.json`, never
-//! written in any mode) and Copilot. Antigravity and Devin follow in 037c; until then
-//! `run` gives them a fixed "not implemented" reading.
+//! written in any mode) and Copilot. 037c: Devin (read-only), Antigravity only through
+//! its official CLI `agy` (run isolated by `hw_core::program`), and several accounts per
+//! provider (the env homes, the default home, Omarchy's registry: `registry.rs`).
 //!
 //! Nothing here prints: every outcome is a `Reading` with a vocabulary sentence.
 #![forbid(unsafe_code)]
 
+pub mod antigravity;
 pub mod base;
 pub mod cache;
 pub mod claude;
@@ -16,11 +18,13 @@ pub mod codex;
 pub mod copilot;
 pub mod ctx;
 pub mod cursor;
+pub mod devin;
 pub mod grok;
 pub mod ojson;
 pub mod pacing;
 pub mod parse;
 pub mod refresh;
+pub mod registry;
 pub mod run;
 pub mod sha256;
 
@@ -35,6 +39,7 @@ pub(crate) mod testkit;
 #[cfg(test)]
 mod policy_tests {
     const SOURCES: &[(&str, &str)] = &[
+        ("antigravity.rs", include_str!("antigravity.rs")),
         ("base.rs", include_str!("base.rs")),
         ("cache.rs", include_str!("cache.rs")),
         ("claude.rs", include_str!("claude.rs")),
@@ -42,11 +47,13 @@ mod policy_tests {
         ("copilot.rs", include_str!("copilot.rs")),
         ("ctx.rs", include_str!("ctx.rs")),
         ("cursor.rs", include_str!("cursor.rs")),
+        ("devin.rs", include_str!("devin.rs")),
         ("grok.rs", include_str!("grok.rs")),
         ("ojson.rs", include_str!("ojson.rs")),
         ("pacing.rs", include_str!("pacing.rs")),
         ("parse.rs", include_str!("parse.rs")),
         ("refresh.rs", include_str!("refresh.rs")),
+        ("registry.rs", include_str!("registry.rs")),
         ("run.rs", include_str!("run.rs")),
         ("sha256.rs", include_str!("sha256.rs")),
     ];
@@ -114,7 +121,9 @@ mod policy_tests {
                 );
             }
         }
-        assert_eq!(opens, 2, "the cache and the pacing folder");
+        // The limits cache, hearthwire/ itself (the 1.x Antigravity cache, removed by
+        // name), and the pacing folder.
+        assert_eq!(opens, 3, "the cache folders and the pacing folder");
         // Other tools' files: only through hw_core::foreign. Only the providers that
         // may refresh (with the tool's lock) ever replace a file.
         let src = |name: &str| code(SOURCES.iter().find(|(n, _)| *n == name).unwrap().1);
@@ -124,6 +133,8 @@ mod policy_tests {
             "grok.rs",
             "cursor.rs",
             "copilot.rs",
+            "devin.rs",
+            "registry.rs",
         ] {
             let c = src(name);
             assert!(c.contains("foreign::read("), "{name}");
@@ -137,6 +148,9 @@ mod policy_tests {
             let writes = ["claude.rs", "codex.rs", "grok.rs"].contains(&name);
             assert_eq!(c.contains("foreign::replace("), writes, "{name}: replace");
         }
+        // Antigravity reads no file at all: `agy` reads its own sign-in.
+        let c = src("antigravity.rs");
+        assert!(!c.contains("foreign::") && !c.contains("std::fs::read"));
         // rusqlite only in cursor.rs.
         for (name, src) in SOURCES {
             if *name != "cursor.rs" {
@@ -213,5 +227,79 @@ mod policy_tests {
             assert!(!c.contains(bad), "copilot.rs: {bad}");
         }
         assert!(c.contains("ctx.keyring.lookup("));
+    }
+
+    /// 037c, plan Q5: Antigravity is read only through `agy`, run by
+    /// `hw_core::program::run` (argv list, exact environment, closed stdin, a new session,
+    /// the group killed at the deadline) in a private scratch HOME; no token is read,
+    /// sent, refreshed or cached, no keyring is asked, no request is made here, and the
+    /// fixed argv and environment are the ones in the module docs. Runtime proofs:
+    /// `antigravity::tests`.
+    #[test]
+    fn antigravity_runs_only_agy_isolated_and_reads_no_token() {
+        let c = code(include_str!("antigravity.rs"));
+        for must in [
+            "program::run(&agy, &ARGS, &env, &scratch.home(), timeout, MAX_BYTES)",
+            "Scratch::create(ctx.dirs, ctx.owner, \"agy\")",
+            "scratch.stub(OPENER)",
+            "(os(\"DBUS_SESSION_BUS_ADDRESS\"), os(\"disabled:\"))",
+            "pub const TIMEOUT: Duration = Duration::from_secs(30);",
+            "pub const MAX_BYTES: usize = 1024 * 1024;",
+            "crate::cache::remove_legacy_antigravity(ctx.dirs, ctx.owner);",
+        ] {
+            assert!(c.contains(must), "antigravity.rs lacks {must}");
+        }
+        for bad in [
+            "ctx.transport",
+            "ctx.keyring",
+            "refresh::",
+            "Command",
+            "spawn",
+            "token",
+            "secret",
+            "oauth",
+            "DISPLAY",
+            "XDG_RUNTIME_DIR\"",
+            "SSH_AUTH_SOCK",
+            "env::var",
+        ] {
+            // The code, not the docs (they say what is gone).
+            let lines: String = c
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            // Lower-case words in any case; a variable name exactly.
+            let hit = if bad.bytes().all(|b| b.is_ascii_lowercase()) {
+                lines.to_lowercase().contains(bad)
+            } else {
+                lines.contains(bad)
+            };
+            assert!(!hit, "antigravity.rs: {bad}");
+        }
+        // The argv is the fixed list, nothing else.
+        assert!(c.contains(
+            "pub const ARGS: [&str; 6] = [\n    \"-p\",\n    \"/usage\",\n    \"--output-format\",\n    \"json\",\n    \"--log-file\",\n    \"/dev/null\",\n];"
+        ));
+        assert_eq!(c.matches("program::run(").count(), 1);
+    }
+
+    /// 037c: Devin is read-only in every mode (1.x never refreshed its API key): no
+    /// refresh, no file written, no program run, and the key only to the vendor's hosts.
+    #[test]
+    fn devin_never_refreshes_or_writes() {
+        let c = code(include_str!("devin.rs"));
+        for bad in [
+            "refresh::",
+            "foreign::replace(",
+            "Command",
+            "spawn",
+            "ctx.keyring",
+            "Target::Override",
+        ] {
+            assert!(!c.contains(bad), "devin.rs: {bad}");
+        }
+        assert!(c.contains("hosts: &[\"server.codeium.com\"]"));
+        assert!(c.contains("ctx.transport.send(&HOSTS, &req)"));
     }
 }

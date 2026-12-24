@@ -78,6 +78,15 @@ When upgrading from the previous release, `scripts/install.sh` deletes the old
 cache files in `$XDG_CACHE_HOME/ai-usage-kde/`; a manual `pip` install leaves them in
 place until you remove that directory yourself.
 
+The 2.0 helper keeps no Antigravity cache. It reads Antigravity only through
+the official `agy` CLI, and the first such run deletes `antigravity-auth.json`
+and its temporary files (`.antigravity-auth.json.<32 hex>.tmp`) from
+`$XDG_CACHE_HOME/hearthwire/`, by those exact names only. While `agy` runs,
+its HOME is a private scratch folder in `$XDG_RUNTIME_DIR/hearthwire/`
+(mode `0700`, named `agy-<pid>-<n>`). That folder holds only a link to agy's
+own `~/.gemini/antigravity-cli` and a do-nothing `xdg-open`, and it is
+deleted after the run. The helper reads no file in agy's folder.
+
 When a credential file is a symlink, refreshed credentials are written to the
 file it points to with mode `0600`, and only if that file already exists, is a
 regular file, and is owned by the current user.

@@ -17,6 +17,7 @@ pub mod foreign;
 pub mod json;
 pub mod keyring;
 pub mod lock;
+pub mod program;
 pub mod secret;
 pub mod storage;
 pub mod transport;

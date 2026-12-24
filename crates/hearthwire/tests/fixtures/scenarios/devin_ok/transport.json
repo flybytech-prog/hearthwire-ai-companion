@@ -1,0 +1,10 @@
+{
+  "responses": [
+    {
+      "method": "POST",
+      "url": "https://server.codeium.com/exa.seat_management_pb.SeatManagementService/GetUserStatus",
+      "status": 200,
+      "body": "{\"userStatus\": {\"planStatus\": {\"dailyQuotaRemainingPercent\": 90, \"weeklyQuotaRemainingPercent\": 55.5, \"dailyQuotaResetAtUnix\": 1800000000, \"weeklyQuotaResetAtUnix\": 1800100000, \"planInfo\": {\"planName\": \"Teams\", \"hideDailyQuota\": false}}}}"
+    }
+  ]
+}

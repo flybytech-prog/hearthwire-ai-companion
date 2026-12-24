@@ -25,8 +25,6 @@ use hw_contract::time::Timestamp;
 
 /// stderr carries fixed sentences only (plan §2.5).
 const NOT_YET: &str = "hearthwire: not yet implemented";
-/// 037a: some installed providers are not ported yet (their reading is a plain error).
-const PROVIDERS_NOT_YET: &str = "hearthwire: some providers are not implemented in 2.0 yet";
 const BAD_ARGS: &str = "hearthwire: unknown, repeated or invalid option";
 const SCHEMA_WITH_CATALOG: &str = "hearthwire: --schema applies to usage runs only";
 const NO_CLOCK: &str = "hearthwire: the system clock is out of range";
@@ -126,13 +124,21 @@ fn provider_run(
         http_allow,
         owner: hw_core::storage::Owner::current(),
         version: env!("CARGO_PKG_VERSION"),
+        search_path: inputs.env.search_path(),
         lock_rules: hw_core::lock::MkdirRules::DEFAULT,
         read_lock_timeout: hw_core::lock::DEFAULT_TIMEOUT,
         memo: hw_providers::ctx::Memo::default(),
     };
-    let reports = hw_providers::run::reports(&ctx, inputs.env, home.as_deref(), &wanted, schema3);
-    if wanted.iter().any(|p| !hw_providers::run::implemented(*p)) {
-        let _ = writeln!(std::io::stderr(), "{PROVIDERS_NOT_YET}");
+    let mut reports =
+        hw_providers::run::reports(&ctx, inputs.env, home.as_deref(), &wanted, schema3);
+    if !schema3 {
+        // v2 (1.x): one entry per provider, the account 1.x read (`run`'s first).
+        let mut seen = Vec::new();
+        reports.retain(|r| {
+            let first = !seen.contains(&r.provider);
+            seen.push(r.provider);
+            first
+        });
     }
     let snapshot = hw_contract::model::Snapshot {
         generated_at: inputs.now,

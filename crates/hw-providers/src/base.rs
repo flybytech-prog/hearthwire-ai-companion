@@ -112,14 +112,6 @@ impl Reading {
         r
     }
 
-    /// A provider 2.0 does not have yet (after 037b: Antigravity and Devin, until 037c).
-    /// There is no vocabulary sentence for it (hw-contract is read-only in 037), so
-    /// it is an `error` with no failure kind and no message; the CLI adds one fixed stderr
-    /// line.
-    pub fn not_implemented() -> Self {
-        Self::failure(Status::Error, None, None)
-    }
-
     /// 1.x `ok_usage`: a good reading measured `now`.
     pub fn ok_usage(
         plan: Option<String>,
