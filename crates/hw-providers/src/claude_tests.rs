@@ -4,7 +4,7 @@
 use super::*;
 use crate::testkit::{Answer, RULES, Script, context, dirs_in, json_reply, scratch, ts};
 use hw_contract::num::Number;
-use hw_contract::vocab::Status;
+use hw_contract::vocab::{PAUSED, Status};
 use hw_core::discovery::EnvValues;
 use hw_core::storage::XdgDirs;
 use hw_core::transport::{Method, NetError};
@@ -77,6 +77,14 @@ fn saved(path: &std::path::Path) -> (String, String) {
         o["accessToken"].as_str().unwrap().to_owned(),
         o["refreshToken"].as_str().unwrap().to_owned(),
     )
+}
+
+/// The reading of a refresh that was not skipped.
+fn shown(s: Stop) -> Reading {
+    match s {
+        Stop::Shown(r) => *r,
+        Stop::Skipped => panic!("the refresh was skipped"),
+    }
 }
 
 fn msg_of(r: &Reading) -> &str {
@@ -507,6 +515,52 @@ fn a_lost_lock_writes_nothing() {
     assert!(f.home.home.join(".oauth_refresh.lock").is_dir());
 }
 
+/// 037a review L1 (1.x kept): a refresh POST answered with a 3xx (never followed) is
+/// 1.x's "Claude token refresh failed (302)." (the server did answer), the file
+/// untouched, and the refresh token is not sent again in this run.
+#[test]
+fn a_redirected_refresh_is_a_failed_refresh() {
+    let f = fx("cl-302", &doc("old-access", "old-refresh", "0"));
+    let before = std::fs::read(&f.path).unwrap();
+    let t = Script::default().on(
+        Method::Post,
+        REFRESH_URL,
+        vec![Answer::Reply(302, vec![], vec![])],
+    );
+    let ctx = context(&t, &f.dirs, ts(NOW), &[ProviderId::Claude]);
+    let r = fetch(&ctx, &f.home);
+    assert_eq!(
+        (r.status, r.failure_kind, msg_of(&r)),
+        (
+            Status::Error,
+            Some(FailureKind::Transient),
+            "Claude token refresh failed (302)."
+        )
+    );
+    assert_eq!(std::fs::read(&f.path).unwrap(), before);
+    assert_eq!(fetch(&ctx, &f.home).status, Status::Unauthenticated);
+    assert_eq!(t.count(Method::Post, REFRESH_URL), 1);
+    assert_eq!(t.count(Method::Get, USAGE_URL), 0);
+}
+
+/// 037a review Q10 and I1, intentionally changed from 1.x: a credential file with a
+/// duplicate key is refused (1.x took the last one): "Not logged in", nothing sent. An
+/// `expiresAt` text with `_` is no expiry (Python `float` would read it).
+#[test]
+fn a_credential_file_with_a_duplicate_key_is_not_logged_in() {
+    let dup = r#"{"claudeAiOauth":{"accessToken":"a1","accessToken":"a2","refreshToken":"r"}}"#;
+    let f = fx("cl-dup", dup);
+    let t = Script::default().on(Method::Get, USAGE_URL, vec![ok_usage()]);
+    let r = fetch(&context(&t, &f.dirs, ts(NOW), &[]), &f.home);
+    assert_eq!(
+        (r.status, msg_of(&r)),
+        (Status::Unauthenticated, NOT_LOGGED_IN)
+    );
+    assert!(t.calls().is_empty());
+    let c = Creds::parse(Secret::new(doc("a", "r", "\"1_000\"").into_bytes())).unwrap();
+    assert_eq!(c.expires_at_ms, None);
+}
+
 /// 1.x test_claude_lock_timeout_is_transient_without_posting: Claude Code holds its lock.
 #[test]
 fn a_held_tool_lock_is_transient_without_posting() {
@@ -539,7 +593,7 @@ fn an_unsafe_tool_lock_fails_closed() {
     );
     assert_eq!(r.status, Status::Paused);
     assert_eq!(r.failure_kind, Some(FailureKind::Authentication));
-    assert_eq!(msg_of(&r), TOKEN_EXPIRED);
+    assert_eq!(msg_of(&r), PAUSED);
     assert!(t.calls().is_empty());
     assert!(
         std::fs::symlink_metadata(&lock)
@@ -547,6 +601,101 @@ fn an_unsafe_tool_lock_fails_closed() {
             .file_type()
             .is_symlink()
     );
+}
+
+/// One `fetch` with refresh on and a link planted at Claude Code's lock path (the lock
+/// cannot be taken safely); `no_runtime`: no private runtime folder instead of the link.
+fn skipped_refresh(
+    tag: &str,
+    expires_ms: i64,
+    usage: Answer,
+    no_runtime: bool,
+) -> (Reading, Script) {
+    let mut f = fx(
+        tag,
+        &doc("old-access", "old-refresh", &expires_ms.to_string()),
+    );
+    let lock = f.home.home.join(".oauth_refresh.lock");
+    if no_runtime {
+        f.dirs = XdgDirs::from_vars(
+            [
+                ("HOME", f.s.join("home")),
+                ("XDG_CACHE_HOME", f.s.join("cache")),
+            ]
+            .map(|(k, v)| (std::ffi::OsString::from(k), v.into_os_string())),
+            hw_core::storage::Owner::current(),
+        );
+    } else {
+        std::os::unix::fs::symlink(f.s.join("elsewhere"), &lock).unwrap();
+    }
+    let before = std::fs::read(&f.path).unwrap();
+    let t = Script::default().on(Method::Get, USAGE_URL, vec![usage]);
+    let r = fetch(
+        &context(&t, &f.dirs, ts(NOW), &[ProviderId::Claude]),
+        &f.home,
+    );
+    assert_eq!(
+        t.count(Method::Post, REFRESH_URL),
+        0,
+        "{tag}: no refresh POST"
+    );
+    assert_eq!(
+        std::fs::read(&f.path).unwrap(),
+        before,
+        "{tag}: file untouched"
+    );
+    let link = std::fs::symlink_metadata(&lock);
+    if no_runtime {
+        assert!(link.is_err(), "{tag}: no lock folder");
+    } else {
+        assert!(
+            link.unwrap().file_type().is_symlink(),
+            "{tag}: link untouched"
+        );
+    }
+    assert!(
+        !f.s.join("elsewhere").exists(),
+        "{tag}: nothing made through the link"
+    );
+    (r, t)
+}
+
+/// 037 decision 5 (review M1): a skipped refresh (no safe lock) falls back to the
+/// read-only rule. Refresh on, an unsafe lock (a planted link, or no private runtime
+/// folder) and a token still valid for 60 s: one usage GET with that token, `ok`, no POST.
+/// Refresh on is never worse than refresh off.
+#[test]
+fn a_skipped_refresh_still_uses_a_valid_token() {
+    for no_runtime in [false, true] {
+        let (r, t) = skipped_refresh("cl-skip-ok", NOW_MS + 60_000, ok_usage(), no_runtime);
+        assert_eq!(r.status, Status::Ok, "no_runtime={no_runtime}");
+        assert_eq!(t.count(Method::Get, USAGE_URL), 1);
+        assert_eq!(
+            t.calls()[0].header("Authorization"),
+            Some("Bearer old-access")
+        );
+    }
+}
+
+/// The other half of the read-only rule after a skipped refresh: an expired token is
+/// paused with no request at all; a valid token the server refuses is paused, its
+/// refresh token never sent.
+#[test]
+fn a_skipped_refresh_pauses_only_a_lapsed_token() {
+    for no_runtime in [false, true] {
+        let (r, t) = skipped_refresh("cl-skip-exp", NOW_MS - 1, ok_usage(), no_runtime);
+        assert_eq!((r.status, msg_of(&r)), (Status::Paused, PAUSED));
+        assert_eq!(r.failure_kind, Some(FailureKind::Authentication));
+        assert!(t.calls().is_empty());
+        let (r, t) = skipped_refresh(
+            "cl-skip-401",
+            FUTURE,
+            json_reply(401, &json!({})),
+            no_runtime,
+        );
+        assert_eq!((r.status, msg_of(&r)), (Status::Paused, PAUSED));
+        assert_eq!(t.count(Method::Get, USAGE_URL), 1);
+    }
 }
 
 /// Plan Q4 (read-only default): an expired sign-in is paused with no request at all; a
@@ -558,7 +707,7 @@ fn read_only_default_pauses_and_never_refreshes() {
     let t = Script::default().on(Method::Get, USAGE_URL, vec![json_reply(401, &json!({}))]);
     let ctx = context(&t, &f.dirs, ts(NOW), &[]);
     let r = fetch(&ctx, &f.home);
-    assert_eq!((r.status, msg_of(&r)), (Status::Paused, TOKEN_EXPIRED));
+    assert_eq!((r.status, msg_of(&r)), (Status::Paused, PAUSED));
     assert!(t.calls().is_empty());
     write(
         &f.path,
@@ -676,7 +825,7 @@ fn the_reread_under_the_lock() {
             None => std::fs::remove_file(&f.path).unwrap(),
             Some(b) => std::fs::write(&f.path, b).unwrap(),
         }
-        let r = refresh(&ctx, &f.home, &f.path, &old, false).unwrap_err();
+        let r = shown(refresh(&ctx, &f.home, &f.path, &old, false).unwrap_err());
         assert_eq!((r.status, r.failure_kind), (status, kind), "{tag}");
         if status == Status::Unauthenticated {
             assert_eq!(msg_of(&r), NOT_LOGGED_IN);

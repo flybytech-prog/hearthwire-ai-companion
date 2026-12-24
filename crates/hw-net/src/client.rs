@@ -277,7 +277,8 @@ fn proc_net() -> PathBuf {
 }
 
 /// Plain http to a loopback override (design §5-§6): the caller's request. One that
-/// carries sign-in data (a header or a body, `Request::carries_data`) is sent only when
+/// carries sign-in data (a header, a body or a query string, `Request::carries_data`;
+/// 036 audit N1) is sent only when
 /// every listener on the port is ours; one without may reach any local listener
 /// (decision 3).
 pub fn loopback_http(request: &Request) -> Result<Reply, NetError> {

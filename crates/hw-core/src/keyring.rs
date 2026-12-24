@@ -68,7 +68,9 @@ impl SecretTool {
     }
 }
 
-/// Strips ASCII and Unicode white space at both ends (1.x `str.strip`), in place.
+/// Strips ASCII white space (space, tab, LF, FF, CR: `u8::is_ascii_whitespace`) at both
+/// ends, in place. 1.x `str.strip` also strips VT and Unicode white space; secret-tool
+/// output (a JSON document) holds neither at its ends.
 fn strip(buf: &mut Vec<u8>) {
     let end = buf
         .iter()

@@ -157,7 +157,9 @@ pub fn read_account(ctx: &Context<'_>, home: &AccountHome, schema3: bool) -> Rea
     }
 }
 
-/// 1.x `_safe_fetch`'s reading after a panic.
+/// 1.x `_safe_fetch`'s reading after a panic. A panic in one account's thread unwinds that
+/// thread only (the release profile has `panic = "unwind"`, 037 decision 7); `main`'s
+/// panic hook prints one fixed stderr line, never the payload.
 fn could_not_refresh(p: ProviderId) -> Reading {
     let sentence = match p {
         ProviderId::Claude => "Claude Code could not be refreshed.",
@@ -171,14 +173,29 @@ fn could_not_refresh(p: ProviderId) -> Reading {
     Reading::errored(sentence, hw_contract::vocab::FailureKind::Transient)
 }
 
+/// What reads one account: `read_account` (a test passes one that panics).
+type ReadFn = dyn Fn(&Context<'_>, &AccountHome, bool) -> Reading + Sync;
+
 /// The reports of `providers` (catalog order kept by the caller), every account read in
-/// parallel.
+/// parallel. An account whose read panics is reported as "<name> could not be refreshed."
+/// and the others still report (1.x `_safe_fetch`).
 pub fn reports(
     ctx: &Context<'_>,
     env: &dyn EnvValues,
     home: Option<&Path>,
     providers: &[ProviderId],
     schema3: bool,
+) -> Vec<Report> {
+    reports_with(ctx, env, home, providers, schema3, &read_account)
+}
+
+fn reports_with(
+    ctx: &Context<'_>,
+    env: &dyn EnvValues,
+    home: Option<&Path>,
+    providers: &[ProviderId],
+    schema3: bool,
+    read: &ReadFn,
 ) -> Vec<Report> {
     enum Job {
         Read(AccountHome),
@@ -201,7 +218,7 @@ pub fn reports(
             .iter()
             .map(|j| {
                 s.spawn(move || match j {
-                    Job::Read(h) => read_account(ctx, h, schema3),
+                    Job::Read(h) => read(ctx, h, schema3),
                     Job::NotYet(p, _) if implemented(*p) => Reading::unauthenticated(match p {
                         ProviderId::Claude => "Not logged in. Run `claude` to authenticate.",
                         _ => "Not logged in. Run `codex` to authenticate.",
@@ -239,6 +256,60 @@ mod tests {
         fn search_path(&self) -> String {
             String::new()
         }
+    }
+
+    /// 037 decision 7 (1.x `_safe_fetch`): a provider that panics is an error ("<name>
+    /// could not be refreshed.", transient) and every other account still reports.
+    #[test]
+    fn a_panicking_provider_is_an_error_alone() {
+        use crate::testkit::{Script, context, dirs_in, scratch, ts};
+        use hw_contract::vocab::{FailureKind, Status};
+        let s = scratch("run-panic");
+        let home = s.join("home");
+        for d in [".claude", ".codex"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        let dirs = dirs_in(&s);
+        let t = Script::default();
+        let now = ts("2027-01-15T00:00:00Z");
+        let ctx = context(&t, &dirs, now, &[]);
+        let read = move |_: &Context<'_>, h: &AccountHome, _: bool| match h.provider {
+            ProviderId::Claude => panic!("a provider bug"),
+            _ => Reading::ok_usage(None, Vec::new(), None, now),
+        };
+        let providers = [ProviderId::Claude, ProviderId::Codex, ProviderId::Grok];
+        let got = reports_with(
+            &ctx,
+            &Env(BTreeMap::new()),
+            Some(&home),
+            &providers,
+            true,
+            &read,
+        );
+        let seen: Vec<_> = got
+            .iter()
+            .map(|r| {
+                (
+                    r.provider,
+                    r.status,
+                    r.failure_kind,
+                    r.message.as_ref().map(|m| m.as_str().to_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                (
+                    ProviderId::Claude,
+                    Status::Error,
+                    Some(FailureKind::Transient),
+                    Some("Claude Code could not be refreshed.".to_owned())
+                ),
+                (ProviderId::Codex, Status::Ok, None, None),
+                (ProviderId::Grok, Status::Error, None, None),
+            ]
+        );
     }
 
     #[test]

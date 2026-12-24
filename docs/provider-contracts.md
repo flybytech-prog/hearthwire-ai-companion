@@ -146,7 +146,9 @@ The states that are new in v3:
 
 - `paused`: the sign-in lapsed and Hearthwire does not refresh it (2.0 is
   read-only toward other tools' credentials by default). The last good
-  numbers may be kept with `stale: true`.
+  numbers may be kept with `stale: true`. Its `failure_kind` is
+  `authentication` and its message is always the one `paused` sentence of
+  the vocabulary below.
 - `not_installed`: a provider that is not installed. It carries no
   numbers: no windows, no billing, no `fetched_at`, never stale.
 - `not_shared` (a `failure_kind`): the tool does not share its usage with
@@ -210,6 +212,8 @@ Metric ids per provider, with their v3 `kind` and `scope` (from
 | `grok` | `weekly` | `weekly` | null |
 
 `credits` is a monthly window for Copilot and the billing metric for Codex.
+Codex never has a `credits` window: its credits are only the billing
+balance (rule `codex credits window` below).
 
 `providers[].billing` (null when the provider reports no billing figure):
 
@@ -257,6 +261,9 @@ parsing), each with the fixed rule word it fails with:
 - `window metric`: a window `id` is a window metric (not `extra_usage`).
 - `window id/kind/scope`: the window `id` is one of the provider's metrics,
   and its `kind` and `scope` are the ones in the table above.
+- `codex credits window`: a `codex` provider has no window with id
+  `credits` (Codex credits are billing only, a `balance`; a `credits`
+  window is Copilot's premium requests).
 - `used_percent`: 0 to 100.
 - `billing metric`: the billing metric (`credits` or `extra_usage`) is one of
   the provider's metrics.
@@ -301,7 +308,7 @@ How the v3 states appear in v2:
 
 | v3 | v2 |
 |----|----|
-| `status: paused` | `status: unauthenticated`, with its message (the 1.x widget shows a sign-in hint). |
+| `status: paused` | `status: unauthenticated`, with its message, the `paused` sentence (the 1.x widget shows a sign-in hint). |
 | `status: not_installed` | Not listed in `providers`. |
 | `failure_kind: not_shared` | `failure_kind: authentication`. |
 | `fetched_at` | `last_updated` (so a paused provider with kept numbers has one). |
@@ -320,6 +327,12 @@ three-digit HTTP status from 100 to 599:
   `Codex`, `Copilot`, `Cursor`, `Devin` or `Grok`.
 - `<who> token refresh failed (<status>).`, where `<who>` is `Claude` or
   `Codex`.
+
+Any provider that is `paused` (new in 2.0; `failure_kind: authentication`):
+
+```text
+Limits paused. Run the CLI once to renew the sign-in.
+```
 
 Claude Code:
 

@@ -52,6 +52,28 @@ mod policy_tests {
         src.find("#[cfg(test)]").map_or(src, |i| &src[..i])
     }
 
+    /// 037a review L4: every module of the crate is in `SOURCES`, so a new provider
+    /// module is scanned too (the test-only `testkit` comes after `#[cfg(test)]`).
+    #[test]
+    fn every_module_is_scanned() {
+        let mut modules = Vec::new();
+        for line in code(include_str!("lib.rs")).lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if let Some(i) = words.iter().position(|w| *w == "mod") {
+                let name = words.get(i + 1).and_then(|n| n.strip_suffix(';'));
+                modules.push(format!("{}.rs", name.expect("mod <name>;")));
+            }
+        }
+        for m in &modules {
+            assert!(SOURCES.iter().any(|(f, _)| f == m), "{m} is not in SOURCES");
+        }
+        assert_eq!(
+            modules.len(),
+            SOURCES.len(),
+            "SOURCES names a file that is no module"
+        );
+    }
+
     #[test]
     fn private_dir_only_on_our_own_folders() {
         let mut opens = 0;

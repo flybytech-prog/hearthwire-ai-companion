@@ -6,10 +6,13 @@
 //!    `<home>.lock` when its registry lists the home, outside; the tool's own lock inside
 //!    (Claude Code: `<home>/.oauth_refresh.lock`). A tool without a known lock (Codex) is
 //!    refreshed only under Omarchy's lock. No lock, or a lock that cannot be taken safely
-//!    (a link, a foreign folder, no birth time, no private runtime folder): no refresh;
-//!    the reading is `paused` and the last good numbers are shown as stale. A lock held
-//!    too long by another process: the 1.x "is being refreshed by another process"
-//!    error.
+//!    (a link, a foreign folder, no birth time, no private runtime folder), or a sign-in
+//!    that cannot be written back (a Codex keyring sign-in): the refresh is skipped
+//!    (`Stop::Skipped`) and the read-only rule applies, as with refresh off (037
+//!    decision 5): a token whose expiry has not passed is still sent for the usage
+//!    request; an expired or refused token is `paused` (the last good numbers shown as
+//!    stale). Refresh on is never worse than refresh off. A lock held too long by
+//!    another process: the 1.x "is being refreshed by another process" error.
 //! 2. **Re-read under the lock** before any POST: another process may have rotated the
 //!    tokens meanwhile (1.x `_refresh_locked`).
 //! 3. **One POST per refresh token per run** (`ctx::Memo`, in memory only).
@@ -31,6 +34,7 @@ use hw_core::lock::{LockError, MkdirLock, ToolLock};
 use hw_core::secret::Secret;
 use hw_core::transport::{Class, HostSet, NetError, Reply, Request, Target};
 
+use crate::base::Reading;
 use crate::ctx::{AccountHome, Context};
 
 /// The refresh POST's deadline (the 036 cap: a refresh cut off early may have spent the
@@ -67,6 +71,23 @@ pub enum LockFail {
     Unsafe,
 }
 
+/// Why a refresh gave no new tokens.
+#[derive(Debug)]
+pub enum Stop {
+    /// Skipped before anything was sent or written (module rule 1): no safe lock, or a
+    /// sign-in that cannot be written back. The caller applies the read-only rule.
+    Skipped,
+    /// The reading to show for the account (boxed: a reading is large).
+    Shown(Box<Reading>),
+}
+
+impl Stop {
+    /// A reading to show.
+    pub fn shown(r: Reading) -> Self {
+        Self::Shown(Box::new(r))
+    }
+}
+
 /// The locks a refresh of `home` takes, outer first (module rule 1).
 pub fn tool_locks(home: &AccountHome) -> Vec<ToolLock> {
     let mut v = Vec::new();
@@ -101,11 +122,13 @@ pub fn take(ctx: &Context<'_>, home: &AccountHome) -> Result<Held, LockFail> {
 /// What a refresh POST gave.
 #[derive(Debug)]
 pub enum Posted {
-    /// An answer with a status (any but 3xx).
+    /// An answer with a status. A 3xx (never followed) comes as a reply with an empty
+    /// body, so the provider shows 1.x's "<who> token refresh failed (<status>)." (037a
+    /// review L1: the server did answer).
     Reply(Reply),
     /// It may have reached the server, with no usable answer (module rule 4).
     MaybeUsed,
-    /// It never left (a refusal before any socket), or a redirect (not followed).
+    /// It never left (a refusal before any socket).
     NotSent(NetError),
 }
 
@@ -121,6 +144,11 @@ pub fn post(
     req.headers = headers;
     match ctx.transport.send(hosts, &req) {
         Ok(r) => Posted::Reply(r),
+        Err(NetError::Redirect(status)) => Posted::Reply(Reply {
+            status,
+            headers: Vec::new(),
+            body: Secret::new(Vec::new()),
+        }),
         Err(e) => match e.class() {
             Class::Transport | Class::CutShort | Class::Invalid => Posted::MaybeUsed,
             Class::Refused | Class::Status => Posted::NotSent(e),

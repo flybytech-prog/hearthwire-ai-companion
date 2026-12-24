@@ -432,6 +432,21 @@ mod tests {
 
     /// 1.x test_retry_after_and_jwt_expiration and
     /// test_retry_after_is_clamped_to_an_hour_and_never_raises.
+    /// 037a review I1, intentionally changed from 1.x: Python `float()` takes single
+    /// underscores (`" 1_000.5 "` is 1000.5); 2.0 refuses them (no provider sends such
+    /// text). A header with one counts as missing.
+    #[test]
+    fn python_float_text_without_underscores() {
+        assert_eq!(number_text(" 1000.5 "), Some(1000.5));
+        assert_eq!(number_text(" 1_000.5 "), None);
+        let now = ts("2027-01-15T00:00:00Z");
+        assert_eq!(
+            retry_datetime(Some("1_20"), now).to_iso_z(),
+            "2027-01-15T00:05:00Z",
+            "the default delay, as with no header"
+        );
+    }
+
     #[test]
     fn retry_after_rules() {
         let now = ts("2027-01-15T00:00:00Z");
