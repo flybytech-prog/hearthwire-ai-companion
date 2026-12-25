@@ -902,7 +902,8 @@ mod with_test_transport {
     /// waits 60 s. Through the CLI, with the real 30 s limit, the run ends at once:
     /// "Not logged in" with the keyring hint (no bus), v2 and v3, nothing on stderr, the
     /// waiting agy gone. `--session-bus=antigravity` is accepted; a fixture run never
-    /// passes a bus, so the hint stays.
+    /// passes a bus address, so agy still runs without one, and the sentence is the plain
+    /// "Not logged in" (review-d L2: the hint would name a setting that is already on).
     #[test]
     fn a_not_signed_in_agy_is_not_logged_in_at_once() {
         for extra in [
@@ -929,15 +930,20 @@ mod with_test_transport {
             assert!(!still_runs(pid), "{extra:?}: the waiting agy still runs");
             let v = parse_json_value(&ran.out.stdout).unwrap();
             let p = &v["providers"][0];
+            let sentence = if extra.contains(&"--session-bus=antigravity") {
+                "Not logged in. Sign in through Antigravity."
+            } else {
+                hw_contract::vocab::AGY_KEYRING_HINT
+            };
             if extra.contains(&"--schema=3") {
                 assert_eq!(p["id"], "antigravity");
                 assert_eq!(p["status"], "unauthenticated");
                 assert_eq!(p["failure_kind"], "authentication");
-                assert_eq!(p["message"], hw_contract::vocab::AGY_KEYRING_HINT);
+                assert_eq!(p["message"], sentence, "{extra:?}");
             } else {
                 assert_eq!(p["provider_id"], "antigravity");
                 assert_eq!(p["status"], "unauthenticated");
-                assert_eq!(p["error_message"], hw_contract::vocab::AGY_KEYRING_HINT);
+                assert_eq!(p["error_message"], sentence, "{extra:?}");
             }
         }
     }

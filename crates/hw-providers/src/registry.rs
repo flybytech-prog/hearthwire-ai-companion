@@ -9,14 +9,25 @@
 //! - A Claude account also has a `login`: the folder that holds its sign-in now. Logins
 //!   move on a switch (`~/.claude` for the seated account, `accounts/claude/.primary` for
 //!   an unseated primary, else its own `home`), so its token is read there, not at `home`.
-//! - Claude's registry is read under Omarchy's registry lock `accounts/.claude.lock`, a
-//!   shared `flock` as Omarchy's own usage collector takes it (`hw_core::lock::
-//!   SharedFlock`; a switch takes it exclusively): waited for up to `REGISTRY_LOCK_WAIT`,
-//!   then no registry this run; a lock file that is no regular file of the session user is
-//!   no registry either; no lock file at all is read without one. The lock covers the
-//!   registry read, not the later sign-in read: a switch in between can still hand the
-//!   card the other account's numbers until the next run. Codex and Grok have no such
-//!   lock in Omarchy (their registry lock is not taken by readers).
+//! - Each registry is read under Omarchy's registry lock next to it,
+//!   `accounts/.<claude|codex|grok>.lock` (vm-agy Part B 5), taken as a shared `flock`
+//!   (`hw_core::lock::SharedFlock`; 037 decisions 22, 23). Omarchy's Claude collector
+//!   takes `.claude.lock` shared the same way (vm-agy.md:134); for Codex and Grok vm-agy
+//!   records only that the file is the registry's flock (vm-agy.md:137), not whether
+//!   Omarchy's own readers take it. A shared take waits only for a process that holds
+//!   the lock exclusively; which Omarchy steps do (an account switch, a registry save) is
+//!   not recorded in vm-agy (build-fix2-d open question). The take waits up to
+//!   `REGISTRY_LOCK_WAIT`.
+//!   - Taken (or no lock file at all: nobody to wait for, read without one): the
+//!     `Listing` holds it. For Claude the caller keeps it through the run's local
+//!     sign-in reads and drops it before any request (`run::accounts_for_run`).
+//!   - Busy past the wait, or unsafe (a lock that is no regular file of the session
+//!     user): `Listing::busy`. The registry is then read without the lock for its list
+//!     only (homes and labels); none of its accounts is read or fetched that run: each
+//!     shows its last good reading, stale (`run`; one without a cached reading is left
+//!     out). What a switch moves is only ever read under the lock.
+//! - 037 decision 24 (as Omarchy's `registered_accounts`): a registry with fewer than 2
+//!   usable accounts is ignored, so a single account shows as the default ("Default").
 //!
 //! - Read through `hw_core::foreign::read` (a regular file of the session user, a link
 //!   followed as 1.x reads other tools' files, 1 MiB cap), strict JSON. Never written.
@@ -55,6 +66,37 @@ pub struct Entry {
 pub const REGISTRY_LOCK: &str = ".claude.lock";
 /// How long a registry read waits for an account switch.
 pub const REGISTRY_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Fewer registry accounts than this: no registry (037 decision 24).
+pub const MIN_ACCOUNTS: usize = 2;
+
+/// Omarchy's registry lock of `provider`'s registry, `.<provider>.lock` next to it
+/// (vm-agy Part B 5); `None` where Omarchy keeps no registry.
+pub fn lock_name(provider: ProviderId) -> Option<&'static str> {
+    match provider {
+        ProviderId::Claude => Some(REGISTRY_LOCK),
+        ProviderId::Codex => Some(".codex.lock"),
+        ProviderId::Grok => Some(".grok.lock"),
+        _ => None,
+    }
+}
+
+/// One registry read (module docs): its accounts and, while it lives, Omarchy's shared
+/// registry lock when it was taken. Dropping it releases the lock.
+#[derive(Debug, Default)]
+pub struct Listing {
+    pub entries: Vec<Entry>,
+    /// The lock was busy past the wait, or unsafe: `entries` were read without it, for
+    /// the list only; none of them may be read or fetched this run.
+    pub busy: bool,
+    guard: Option<hw_core::lock::SharedFlock>,
+}
+
+impl Listing {
+    /// Whether Omarchy's registry lock is held by this listing (tests).
+    pub fn holds_lock(&self) -> bool {
+        self.guard.is_some()
+    }
+}
 
 /// The registry's file name of `provider`; `None` for a provider Omarchy keeps no
 /// accounts for (all but Claude, Codex and Grok; vm-agy Part B 1: no agy registry).
@@ -115,7 +157,8 @@ pub fn entries_at(
     let Some(list) = doc.get("accounts").and_then(Value::as_array) else {
         return Vec::new();
     };
-    list.iter()
+    let entries: Vec<Entry> = list
+        .iter()
         .filter_map(Value::as_object)
         .filter_map(|a| {
             // An empty `home` is the primary (vm-agy Part B 2); a missing one is no entry.
@@ -143,34 +186,51 @@ pub fn entries_at(
             })
         })
         .take(MAX_ACCOUNTS)
-        .collect()
+        .collect();
+    // 037 decision 24: one account is no registry (Omarchy's `registered_accounts`).
+    if entries.len() < MIN_ACCOUNTS {
+        return Vec::new();
+    }
+    entries
 }
 
-/// `entries_at`, under Omarchy's registry lock for Claude (module docs).
-pub fn locked_entries_at(
+/// `entries_at` under Omarchy's shared registry lock (module docs). The lock is held by
+/// the returned `Listing` until it is dropped.
+pub fn listing_at(
     path: &Path,
     owner: Owner,
     home: Option<&Path>,
     provider: ProviderId,
     wait: std::time::Duration,
-) -> Vec<Entry> {
-    if provider != ProviderId::Claude {
-        return entries_at(path, owner, home, provider);
+) -> Listing {
+    let Some(lock) = lock_name(provider).and_then(|n| path.parent().map(|d| d.join(n))) else {
+        return Listing::default();
+    };
+    match hw_core::lock::SharedFlock::acquire_foreign(&lock, owner, wait) {
+        Ok(guard) => Listing {
+            entries: entries_at(path, owner, home, provider),
+            busy: false,
+            guard,
+        },
+        // Busy or unsafe: the list only, without the lock; nothing of it is read.
+        Err(_) => Listing {
+            entries: entries_at(path, owner, home, provider),
+            busy: true,
+            guard: None,
+        },
     }
-    let Some(lock) = path.parent().map(|d| d.join(REGISTRY_LOCK)) else {
-        return Vec::new();
-    };
-    // Held until the entries are read; busy or unsafe: no registry this run.
-    let Ok(_guard) = hw_core::lock::SharedFlock::acquire_foreign(&lock, owner, wait) else {
-        return Vec::new();
-    };
-    entries_at(path, owner, home, provider)
 }
 
-/// The registry accounts of `provider` (module docs).
-pub fn entries(provider: ProviderId, env: &dyn EnvValues, home: Option<&Path>) -> Vec<Entry> {
-    path(provider, env, home).map_or_else(Vec::new, |p| {
-        locked_entries_at(&p, Owner::current(), home, provider, REGISTRY_LOCK_WAIT)
+/// The registry of `provider` (module docs), under its lock while the `Listing` lives.
+pub fn listing(
+    provider: ProviderId,
+    env: &dyn EnvValues,
+    home: Option<&Path>,
+    owner: Owner,
+    wait: std::time::Duration,
+) -> Listing {
+    path(provider, env, home).map_or_else(Listing::default, |p| {
+        listing_at(&p, owner, home, provider, wait)
     })
 }
 
@@ -323,14 +383,39 @@ mod tests {
         );
     }
 
-    /// 037d (vm-agy Part B 5): Claude's registry is read under Omarchy's registry lock
-    /// `accounts/.claude.lock`, taken shared as Omarchy's own usage collector does: other
-    /// readers share it; while a writer (an account switch) holds it exclusively the read
-    /// waits, and past the wait there is no registry this run; a lock file that is not a
-    /// regular file of ours means no registry; no lock file at all means nobody to wait
-    /// for. Codex and Grok have no such lock in Omarchy: never waited for.
+    /// 037 decision 24 (Omarchy's `registered_accounts`): fewer than 2 usable accounts is
+    /// no registry; a skipped entry does not count.
     #[test]
-    fn claude_s_registry_is_read_under_omarchy_s_shared_lock() {
+    fn a_registry_of_one_account_is_none() {
+        let s = scratch("registry-one");
+        let f = s.join("codex.json");
+        let me = Owner::current();
+        let count = |doc: serde_json::Value| {
+            std::fs::write(&f, doc.to_string()).unwrap();
+            entries_at(&f, me, Some(Path::new("/hw/user")), ProviderId::Codex).len()
+        };
+        assert_eq!(count(serde_json::json!({"accounts": [{"home": ""}]})), 0);
+        assert_eq!(
+            count(serde_json::json!({"accounts": [{"home": ""}, {"home": "rel"}, "x"]})),
+            0
+        );
+        assert_eq!(count(serde_json::json!({"accounts": []})), 0);
+        assert_eq!(
+            count(serde_json::json!({"accounts": [{"home": ""}, {"home": "/hw/a"}]})),
+            2
+        );
+        assert_eq!(MIN_ACCOUNTS, 2);
+    }
+
+    /// 037d, decisions 22 and 23 (vm-agy Part B 5): each registry is read under Omarchy's
+    /// registry lock next to it (`.claude.lock`, `.codex.lock`, `.grok.lock`), taken
+    /// shared. Another reader shares it; the `Listing` holds it until it is dropped (a
+    /// writer cannot take it meanwhile). While a writer (an account switch) holds it, or
+    /// when it is no regular file of ours, the read waits and the listing is `busy`: the
+    /// list is still read (without the lock) and nothing else is held. No lock file at all
+    /// is read without one, and none is made. One provider's lock never holds up another.
+    #[test]
+    fn each_registry_is_read_under_omarchy_s_shared_lock() {
         use hw_core::lock::{FileLock, SharedFlock};
         use hw_core::storage::{Access, PrivateDir};
         let s = scratch("registry-lock").join("accounts");
@@ -338,46 +423,70 @@ mod tests {
         let dir = PrivateDir::open(&s, &[], Access::Write, me)
             .unwrap()
             .unwrap();
-        let f = s.join("claude.json");
-        std::fs::write(&f, br#"{"accounts":[{"home":"/hw/a"}]}"#).unwrap();
-        let lock = s.join(".claude.lock");
         let short = std::time::Duration::from_millis(200);
-        let read = |p: ProviderId| locked_entries_at(&f, me, None, p, short).len();
-        // No lock file: read, and none is made.
-        assert_eq!(read(ProviderId::Claude), 1);
-        assert!(!lock.exists(), "the lock file was made");
-        // A writer (an account switch) holds it: no registry this run, after the wait.
-        let writer = FileLock::acquire_in(&dir, REGISTRY_LOCK, short).unwrap();
-        let t0 = std::time::Instant::now();
-        assert_eq!(read(ProviderId::Claude), 0);
-        assert!(t0.elapsed() >= short);
-        // Codex and Grok are never held up by it.
-        std::fs::copy(&f, s.join("codex.json")).unwrap();
-        let t0 = std::time::Instant::now();
-        assert_eq!(
-            locked_entries_at(&s.join("codex.json"), me, None, ProviderId::Codex, short).len(),
-            1
-        );
-        assert!(t0.elapsed() < short);
-        drop(writer);
-        // Another reader holds it shared: read at once.
-        let reader = SharedFlock::acquire_foreign(&lock, me, short)
-            .unwrap()
-            .unwrap();
-        let t0 = std::time::Instant::now();
-        assert_eq!(read(ProviderId::Claude), 1);
-        assert!(t0.elapsed() < short);
-        drop(reader);
-        assert_eq!(read(ProviderId::Claude), 1);
-        // A lock that is a link or a folder: no registry.
-        std::fs::remove_file(&lock).unwrap();
-        std::fs::write(s.join("elsewhere"), b"").unwrap();
-        std::os::unix::fs::symlink(s.join("elsewhere"), &lock).unwrap();
-        assert_eq!(read(ProviderId::Claude), 0);
-        std::fs::remove_file(&lock).unwrap();
-        std::fs::create_dir(&lock).unwrap();
-        assert_eq!(read(ProviderId::Claude), 0);
+        let two = br#"{"accounts":[{"home":"/hw/a"},{"home":"/hw/b"}]}"#;
+        for (p, file, lock_file) in [
+            (ProviderId::Claude, "claude.json", ".claude.lock"),
+            (ProviderId::Codex, "codex.json", ".codex.lock"),
+            (ProviderId::Grok, "grok.json", ".grok.lock"),
+        ] {
+            assert_eq!(lock_name(p), Some(lock_file));
+            let f = s.join(file);
+            std::fs::write(&f, two).unwrap();
+            let lock = s.join(lock_file);
+            let take = || listing_at(&f, me, None, p, short);
+            let summary = |l: &Listing| (l.entries.len(), l.busy, l.holds_lock());
+            // No lock file: read, and none is made.
+            assert_eq!(summary(&take()), (2, false, false), "{p:?}");
+            assert!(!lock.exists(), "{p:?}: the lock file was made");
+            // A writer (an account switch) holds it: busy after the wait, the list only.
+            let writer = FileLock::acquire_in(&dir, lock_file, short).unwrap();
+            let t0 = std::time::Instant::now();
+            assert_eq!(summary(&take()), (2, true, false), "{p:?}");
+            assert!(t0.elapsed() >= short);
+            // Another provider's registry is never held up by it.
+            let other = if p == ProviderId::Claude {
+                ProviderId::Grok
+            } else {
+                ProviderId::Claude
+            };
+            let of = s.join(file_name(other).unwrap());
+            std::fs::write(&of, two).unwrap();
+            let t0 = std::time::Instant::now();
+            let l = listing_at(&of, me, None, other, short);
+            assert!(!l.busy && t0.elapsed() < short, "{p:?} held up {other:?}");
+            drop(l);
+            drop(writer);
+            // Another reader holds it shared: read at once, and held by the listing.
+            let reader = SharedFlock::acquire_foreign(&lock, me, short)
+                .unwrap()
+                .unwrap();
+            let t0 = std::time::Instant::now();
+            let held = take();
+            assert_eq!(summary(&held), (2, false, true), "{p:?}");
+            assert!(t0.elapsed() < short);
+            drop(reader);
+            // While the listing lives, a writer cannot take the lock; after, it can.
+            assert!(
+                FileLock::acquire_in(&dir, lock_file, std::time::Duration::ZERO).is_err(),
+                "{p:?}: the listing does not hold the lock"
+            );
+            drop(held);
+            drop(FileLock::acquire_in(&dir, lock_file, std::time::Duration::ZERO).unwrap());
+            // A lock that is a link or a folder: busy (unsafe), the list only.
+            std::fs::remove_file(&lock).unwrap();
+            std::fs::write(s.join("elsewhere"), b"").unwrap();
+            std::os::unix::fs::symlink(s.join("elsewhere"), &lock).unwrap();
+            assert_eq!(summary(&take()), (2, true, false), "{p:?} link");
+            std::fs::remove_file(&lock).unwrap();
+            std::fs::create_dir(&lock).unwrap();
+            assert_eq!(summary(&take()), (2, true, false), "{p:?} folder");
+            std::fs::remove_dir(&lock).unwrap();
+        }
         assert_eq!(REGISTRY_LOCK, ".claude.lock");
+        for p in [ProviderId::Cursor, ProviderId::Antigravity] {
+            assert_eq!(lock_name(p), None);
+        }
     }
 
     /// The registry is never written: its bytes and times are unchanged after a read.
@@ -386,21 +495,19 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let s = scratch("registry-ro");
         let f = s.join("codex.json");
-        std::fs::write(&f, br#"{"accounts":[{"home":"/hw/a"}]}"#).unwrap();
+        let doc = br#"{"accounts":[{"home":"/hw/a"},{"home":"/hw/b"}]}"#;
+        std::fs::write(&f, doc).unwrap();
         let before = std::fs::metadata(&f).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert_eq!(
             entries_at(&f, Owner::current(), None, ProviderId::Codex).len(),
-            1
+            2
         );
         let after = std::fs::metadata(&f).unwrap();
         assert_eq!(
             (before.mtime_nsec(), before.ctime_nsec(), before.mode()),
             (after.mtime_nsec(), after.ctime_nsec(), after.mode())
         );
-        assert_eq!(
-            std::fs::read(&f).unwrap(),
-            br#"{"accounts":[{"home":"/hw/a"}]}"#
-        );
+        assert_eq!(std::fs::read(&f).unwrap(), doc);
     }
 }

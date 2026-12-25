@@ -103,7 +103,7 @@ pub fn tool_locks(home: &AccountHome) -> Vec<ToolLock> {
         return Vec::new();
     };
     let resolved = std::fs::canonicalize(login).unwrap_or_else(|_| login.to_path_buf());
-    let Some(outer) = ToolLock::omarchy_home(&resolved) else {
+    let Some(outer) = ToolLock::login_folder(&resolved) else {
         return Vec::new();
     };
     vec![outer, ToolLock::claude_refresh(login)]
@@ -181,6 +181,7 @@ mod tests {
                 source: AccountSource::Default,
                 primary: true,
             },
+            plan: crate::ctx::Plan::Fetch,
         }
     }
 
@@ -201,7 +202,7 @@ mod tests {
         assert_eq!(
             tool_locks(&a),
             vec![
-                ToolLock::omarchy_home(&canon).unwrap(),
+                ToolLock::login_folder(&canon).unwrap(),
                 ToolLock::claude_refresh(&login)
             ]
         );
@@ -211,7 +212,7 @@ mod tests {
         assert_eq!(
             tool_locks(&a),
             vec![
-                ToolLock::omarchy_home(&canon).unwrap(),
+                ToolLock::login_folder(&canon).unwrap(),
                 ToolLock::claude_refresh(&s.join("login-link"))
             ]
         );
@@ -238,7 +239,7 @@ mod tests {
         assert_eq!(
             tool_locks(&home(ProviderId::Claude, &h)),
             vec![
-                ToolLock::omarchy_home(&canon).unwrap(),
+                ToolLock::login_folder(&canon).unwrap(),
                 ToolLock::claude_refresh(&h)
             ]
         );

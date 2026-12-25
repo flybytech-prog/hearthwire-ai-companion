@@ -5,7 +5,8 @@
 //!   folder of ours), with `home/` (the child's HOME), `tmp/` (its TMPDIR) and `bin/` (the
 //!   stubs that go first on its PATH). `link` puts one symbolic link below `home/` (the
 //!   tool's own folder, read through by the tool itself: nothing is copied); `stub` writes
-//!   a do-nothing program (`#!/bin/sh` + `exit 0`, 0700). Dropping it removes the whole
+//!   a do-nothing program (`#!/bin/sh` + `exit 0`, 0700); `empty_file` makes an empty
+//!   0600 file (037 decision 21: a stand-in, never a link). Dropping it removes the whole
 //!   folder; a link is removed as a link, its target is never entered (std's
 //!   `remove_dir_all` never follows links). Without a private runtime folder there is no
 //!   scratch folder and nothing runs. A folder a killed helper left (its drop never ran)
@@ -55,6 +56,8 @@ use crate::storage::{APP_DIR, Access, Dirs, Owner, PrivateDir, StorageError, pla
 /// A stub program: does nothing, succeeds.
 pub const STUB: &[u8] = b"#!/bin/sh\nexit 0\n";
 const STUB_MODE: u32 = 0o700;
+/// The mode of an `empty_file` stand-in.
+pub const STAND_IN_MODE: u32 = 0o600;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -147,14 +150,47 @@ impl Scratch {
         if !target.is_absolute() {
             return Err(StorageError::BadName);
         }
+        let dir = self.folder(folders)?;
+        let at = dir.as_ref().unwrap_or(&self.home);
+        rustix::fs::symlinkat(target, at.fd(), name).map_err(errno)
+    }
+
+    /// `home/<folders...>`, the folders made 0700 (`None`: `home/` itself).
+    fn folder(&self, folders: &[&str]) -> Result<Option<PrivateDir>, StorageError> {
         let mut dir: Option<PrivateDir> = None;
         for f in folders {
             let parent = dir.as_ref().unwrap_or(&self.home);
             let next = parent.child(f, Access::Write)?.ok_or(StorageError::Io)?;
             dir = Some(next);
         }
+        Ok(dir)
+    }
+
+    /// 037 decision 21: an empty private file `home/<folders...>/<name>` (0600), made new
+    /// (`O_EXCL`: never over another file, never through a link), of the session user.
+    /// A stand-in for another tool's empty marker: the child may write it, and only this
+    /// copy changes.
+    pub fn empty_file(&self, folders: &[&str], name: &str) -> Result<(), StorageError> {
+        plain_name(name)?;
+        let dir = self.folder(folders)?;
         let at = dir.as_ref().unwrap_or(&self.home);
-        rustix::fs::symlinkat(target, at.fd(), name).map_err(errno)
+        let fd = rustix::fs::openat(
+            at.fd(),
+            name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(STAND_IN_MODE),
+        )
+        .map_err(errno)?;
+        // The umask may have taken bits away; no other bit is ever added.
+        rustix::fs::fchmod(&fd, Mode::from_raw_mode(STAND_IN_MODE)).map_err(errno)?;
+        let st = rustix::fs::fstat(&fd).map_err(errno)?;
+        if rustix::fs::FileType::from_raw_mode(st.st_mode) != rustix::fs::FileType::RegularFile {
+            return Err(StorageError::WrongType);
+        }
+        if st.st_uid != self.owner.0 {
+            return Err(StorageError::NotOwned);
+        }
+        Ok(())
     }
 
     /// `bin/<name>`: the do-nothing `STUB`, 0700, made new (never over another file).
@@ -757,6 +793,46 @@ mod tests {
         let none = XdgDirs::from_vars([], Owner::current());
         assert!(Scratch::create(&none, Owner::current(), "agy").is_err());
         assert!(Scratch::create(&d, Owner::current(), "a/b").is_err());
+    }
+
+    /// 037 decision 21: `empty_file` makes a new, empty, 0600 regular file of ours below
+    /// `home/` (its folders 0700); never over a file, a link or a
+    /// folder that is there (the link's target is untouched), never a bad name.
+    #[test]
+    fn an_empty_stand_in_file_is_new_private_and_never_through_a_link() {
+        let s = scratch("prog-standin");
+        let d = dirs(&s);
+        let sc = Scratch::create(&d, Owner::current(), "agy").unwrap();
+        sc.empty_file(&[".gemini"], "marker").unwrap();
+        let f = sc.home().join(".gemini/marker");
+        let m = std::fs::symlink_metadata(&f).unwrap();
+        assert!(m.file_type().is_file());
+        assert_eq!((m.len(), m.mode() & 0o7777), (0, STAND_IN_MODE));
+        assert_eq!(STAND_IN_MODE, 0o600);
+        assert_eq!(m.uid(), Owner::current().0);
+        let g = std::fs::symlink_metadata(sc.home().join(".gemini")).unwrap();
+        assert_eq!(g.mode() & 0o777, 0o700);
+        // Never over what is there: a file, a link (its target stays as it was), a folder.
+        assert_eq!(
+            sc.empty_file(&[".gemini"], "marker"),
+            Err(StorageError::Conflict)
+        );
+        let target = s.join("users-own");
+        std::fs::write(&target, b"keep").unwrap();
+        sc.link(&[".gemini"], "linked", &target).unwrap();
+        assert!(sc.empty_file(&[".gemini"], "linked").is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        std::fs::create_dir(sc.home().join("dir")).unwrap();
+        assert!(sc.empty_file(&[], "dir").is_err());
+        assert_eq!(sc.empty_file(&[], "../x"), Err(StorageError::BadName));
+        assert_eq!(sc.empty_file(&["a/b"], "x"), Err(StorageError::BadName));
+        // At the top of `home/` too.
+        sc.empty_file(&[], "top").unwrap();
+        assert_eq!(std::fs::metadata(sc.home().join("top")).unwrap().len(), 0);
+        let root = sc.home().parent().unwrap().to_path_buf();
+        drop(sc);
+        assert!(!root.exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
     }
 
     /// The argv as given (no shell), the exact environment (`HEARTHWIRE_*` dropped),

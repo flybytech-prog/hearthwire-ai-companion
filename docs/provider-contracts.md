@@ -195,13 +195,33 @@ Accounts (2.0). Each provider lists, in this order:
    `~/.codex` or `~/.grok`, and marks that card `primary`. A Claude account's
    sign-in is read at its `login` (where Omarchy keeps it now: `~/.claude` for
    the seated account, `accounts/claude/.primary` for an unseated primary),
-   not at its `home`. Claude's registry is read under Omarchy's registry lock
-   `accounts/.claude.lock`, a shared `flock` as Omarchy's own usage collector
-   takes it: while an account switch holds it the read waits up to 5 seconds,
-   then the run lists no registry accounts. A lock file that is not a regular
-   file of the current user means no registry accounts too; no lock file at
-   all is read without one. Codex and Grok registries are read without a lock
-   (Omarchy's readers take none).
+   not at its `home`. A registry with fewer than 2 usable accounts is ignored,
+   as Omarchy does, so a single account shows as "Default".
+
+   Each registry is read under Omarchy's registry lock next to it,
+   `accounts/.claude.lock`, `.codex.lock` or `.grok.lock`, taken as a shared
+   `flock` (opened read-only, never created, never through a link). Omarchy's
+   own Claude usage collector takes `.claude.lock` the same way; for Codex and
+   Grok it was not checked whether Omarchy's readers take it. A shared take
+   waits only for a process that holds the lock exclusively (which Omarchy
+   steps do that was not recorded). No lock file at all is read without one. For Claude the lock is held from the
+   registry read through the run's local sign-in reads (each account's sign-in
+   file is read then, with the listing) and released before the first request;
+   no lock is held across a request. A refresh (`--refresh=claude`) re-reads
+   the sign-in later, under Claude Code's own locks, not under this one.
+
+   While another process holds the lock exclusively (an account switch, for
+   example), the read waits up to 5 seconds. If
+   it is still busy, or the lock file is not a regular file of the current
+   user, the registry is read without the lock for its list only (folders and
+   labels), and none of its accounts is read or fetched in that run: each
+   shows its last good numbers, marked stale, with "Claude Code is being read
+   by another process. Try again shortly." (Codex and Grok: "... is being
+   refreshed by another process. Try again shortly."). An account with no
+   last good reading is left out, unless that would leave no card at all; then
+   the first one shows that sentence alone. Accounts the registry does not
+   list (an env folder, a default folder the registry does not name) are read
+   as usual.
 
 Joins, in two passes, so the registry's order does not matter:
 
@@ -734,11 +754,15 @@ isolation:
   With the setting on, `DBUS_SESSION_BUS_ADDRESS` is the helper's own when it
   is exactly `unix:path=<socket>`, the socket is the current user's, below
   `$XDG_RUNTIME_DIR` (no `..`, no link in its folder), else the run is as with
-  the setting off. Then the scratch HOME also holds a link
-  `.gemini/antigravity-unified-session` to that marker, when the marker is a
-  regular file of the current user (looked at without following a link; a
-  missing marker is not linked). The helper never opens the marker. With the
-  bus, agy can talk to desktop services; that is why it is off by default.
+  the setting off. Then, when that marker is a regular file of the current
+  user (looked at without following a link; a link, a folder or a missing
+  marker gives none), the scratch HOME also holds a new, empty file
+  `.gemini/antigravity-unified-session` of its own (mode `0600`, made new,
+  never through a link). The marker itself is an empty file, so this stand-in
+  is all agy needs; your own marker is never opened, linked or written, and
+  whatever agy writes into the stand-in goes away with the scratch folder.
+  With the bus, agy can talk to desktop services; that is why it is off by
+  default.
 - stdin is closed. stdout (at most 1 MiB) and stderr (at most 64 KiB) are
   read into separate buffers; neither is ever printed or stored. The run gets
   a new session and 30 seconds; then its whole process group is killed.
@@ -746,7 +770,9 @@ isolation:
   seconds for a pasted code. That text (any case, either stream) ends the run
   at once, with "Not logged in. Sign in through Antigravity. A sign-in kept in
   the desktop keyring needs the setting "Let Antigravity use the session bus"."
-  without the bus, or "Not logged in. Sign in through Antigravity." with it.
+  when the setting is off, or "Not logged in. Sign in through Antigravity."
+  when it is on (also when the helper's bus address was refused, since the
+  hint would name a setting that is already on).
 - When agy exits, its process group is killed and only what is already in
   the pipes is read, for 200 ms: a process that left agy's session and keeps
   a pipe open cannot turn an answer into a timeout.

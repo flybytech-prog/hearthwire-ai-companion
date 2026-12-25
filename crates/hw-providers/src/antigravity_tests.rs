@@ -54,10 +54,24 @@ fn fx(tag: &str) -> Fx {
     }
 }
 
+/// What the fake `agy` finds at `~/.gemini/antigravity-unified-session` (into
+/// `rec/session`): `link`, `none`, or `standin <mode>:<size>` (then it writes into it, as
+/// an agy might: only the stand-in may change).
+fn session_probe(r: &std::path::Display<'_>) -> String {
+    format!(
+        "m=\"$HOME/.gemini/{UNIFIED_SESSION}\"; \
+         if [ -L \"$m\" ]; then printf 'link\\n' > {r}/session; \
+         elif [ -f \"$m\" ]; then printf 'standin %s\\n' \"$(/usr/bin/stat -c %a:%s \"$m\")\" > {r}/session; printf 'agy-wrote' >> \"$m\"; \
+         elif [ -e \"$m\" ]; then printf 'other\\n' > {r}/session; \
+         else printf 'none\\n' > {r}/session; fi"
+    )
+}
+
 /// The fake `agy`: records what it got (and counts its runs), prints `rec/answer`, exits
 /// with `code`.
 fn fake(f: &Fx, answer: &str, code: u8) {
     let r = f.rec.display();
+    let session = session_probe(&r);
     let script = format!(
         "#!/bin/sh\n\
          printf 'run\\n' >> {r}/runs\n\
@@ -66,7 +80,7 @@ fn fake(f: &Fx, answer: &str, code: u8) {
          pwd > {r}/cwd\n\
          command -v xdg-open > {r}/opener\n\
          IFS= read -r line < \"$HOME/.gemini/antigravity-cli/marker\"; printf '%s\\n' \"$line\" > {r}/marker\n\
-         if [ -e \"$HOME/.gemini/antigravity-unified-session\" ] || [ -L \"$HOME/.gemini/antigravity-unified-session\" ]; then printf 'linked\\n' > {r}/session; else printf 'none\\n' > {r}/session; fi\n\
+         {session}\n\
          if IFS= read -r x; then printf 'open\\n' > {r}/stdin; else printf 'closed\\n' > {r}/stdin; fi\n\
          while IFS= read -r l; do printf '%s\\n' \"$l\"; done < {r}/answer\n\
          exit {code}\n"
@@ -86,13 +100,14 @@ fn put(f: &Fx, script: &str) {
 /// replaced), then the wait for a pasted code (here 60 s, as agy's own).
 fn not_signed_in(f: &Fx, stream: &str) {
     let r = f.rec.display();
+    let session = session_probe(&r);
     put(
         f,
         &format!(
             "#!/bin/sh\n\
              printf 'run\\n' >> {r}/runs\n\
              export -p > {r}/env\n\
-             if [ -e \"$HOME/.gemini/antigravity-unified-session\" ] || [ -L \"$HOME/.gemini/antigravity-unified-session\" ]; then printf 'linked\\n' > {r}/session; else printf 'none\\n' > {r}/session; fi\n\
+             {session}\n\
              printf 'Authentication required. Please visit the URL to log in:\\n' {stream}\n\
              printf '  https://example.invalid/sign-in\\n' {stream}\n\
              printf 'Waiting for authentication (timeout 60s)...\\n' {stream}\n\
@@ -226,7 +241,7 @@ fn socket_at(path: &Path) {
 #[test]
 fn agy_runs_isolated_with_the_fixed_argv_and_environment() {
     let f = fx("agy-run");
-    // A keyring marker is there, but without the opt-in it is never linked.
+    // A keyring marker is there, but without the opt-in there is no stand-in for it.
     std::fs::write(f.s.join("home/.gemini").join(UNIFIED_SESSION), b"").unwrap();
     fake(&f, &answer().to_string(), 0);
     let r = run_fx(&f);
@@ -427,10 +442,13 @@ fn a_not_signed_in_agy_is_not_logged_in_at_once() {
 }
 
 /// 037d (decision 19): the opt-in session bus. With `--session-bus=antigravity` and the
-/// helper's own address accepted, agy gets exactly that address and a link to its
-/// keyring marker; a sign-in prompt is then the plain "Not logged in". Refused (another
-/// form or place), or not opted in: `disabled:`, no marker link, the hint. A marker that
-/// is a link, or missing, is never linked.
+/// helper's own address accepted, agy gets exactly that address and an empty 0600
+/// stand-in for its keyring marker (decision 21: never a link to the user's file); a
+/// sign-in prompt is then the plain "Not logged in". Not opted in: `disabled:`, no
+/// stand-in, the hint. Opted in but refused (another form or place): `disabled:`, no
+/// stand-in, the plain sentence (review-d L2). A marker that is a link, a folder, of
+/// another user or missing gives no stand-in. What agy writes into the stand-in never
+/// reaches the user's marker.
 #[test]
 fn the_session_bus_is_opt_in_and_only_our_own_socket() {
     let f = fx("agy-bus");
@@ -470,26 +488,48 @@ fn the_session_bus_is_opt_in_and_only_our_own_socket() {
         )
     };
     not_signed_in(&f, ">&2");
+    let marker_id = |m: &std::fs::Metadata| {
+        use std::os::unix::fs::MetadataExt;
+        (m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.mode())
+    };
+    let before = marker_id(&std::fs::symlink_metadata(&marker).unwrap());
     assert_eq!(
         case(true, Some(&good)),
-        (NOT_LOGGED_IN.to_owned(), good.clone(), "linked".to_owned())
+        (
+            NOT_LOGGED_IN.to_owned(),
+            good.clone(),
+            "standin 600:0".to_owned()
+        )
     );
+    // agy wrote into the stand-in: the user's marker is the same file, still empty.
+    assert_eq!(
+        marker_id(&std::fs::symlink_metadata(&marker).unwrap()),
+        before
+    );
+    assert_eq!(std::fs::read(&marker).unwrap(), b"");
     let off = (
         AGY_KEYRING_HINT.to_owned(),
         "disabled:".to_owned(),
         "none".to_owned(),
     );
     assert_eq!(case(false, Some(&good)), off, "not opted in");
-    assert_eq!(case(true, None), off, "no address");
+    // Opted in, but no address or a refused one: no bus, no stand-in, and not the hint
+    // (it would name a setting that is already on).
+    let refused = (
+        NOT_LOGGED_IN.to_owned(),
+        "disabled:".to_owned(),
+        "none".to_owned(),
+    );
+    assert_eq!(case(true, None), refused, "no address");
     for bad in [
         "unix:abstract=/tmp/dbus-x".to_owned(),
         format!("{good},guid=0123456789abcdef0123456789abcdef"),
         format!("unix:path={}/elsewhere", f.s.display()),
         format!("unix:path={}/rt/missing", f.s.display()),
     ] {
-        assert_eq!(case(true, Some(&bad)), off, "{bad}");
+        assert_eq!(case(true, Some(&bad)), refused, "{bad}");
     }
-    // The link points at the marker itself, and the marker is never written.
+    // A good answer with the bus: the stand-in again; the user's marker is untouched.
     fake(&f, &answer().to_string(), 0);
     let r = {
         let t = Script::default();
@@ -499,38 +539,43 @@ fn the_session_bus_is_opt_in_and_only_our_own_socket() {
         fetch(&ctx, &f.home)
     };
     assert_eq!(r.status, Status::Ok);
-    assert_eq!(read(&f, "session"), "linked\n");
+    assert_eq!(read(&f, "session"), "standin 600:0\n");
     assert_eq!(std::fs::read(&marker).unwrap(), b"");
+    assert_eq!(
+        marker_id(&std::fs::symlink_metadata(&marker).unwrap()),
+        before
+    );
     // Another user's entry is never ours (a test cannot make one: the rule itself).
     let me = Owner::current();
     assert!(of_ours(true, me.0, me));
     assert!(!of_ours(true, me.0.wrapping_add(1), me));
     assert!(!of_ours(false, me.0, me));
-    // The marker as a link (never followed further), or missing: not linked.
-    let canon_gemini = std::fs::canonicalize(&gemini).unwrap();
-    assert_eq!(
-        unified_session(&f.home, Owner::current()),
-        Some(canon_gemini.join(UNIFIED_SESSION))
-    );
-    assert_eq!(
-        unified_session(&f.home, Owner(Owner::current().0.wrapping_add(1))),
-        None
-    );
+    // The marker as a link (never followed further), a folder, of another user, or
+    // missing: no stand-in.
+    assert!(has_unified_session(&f.home, Owner::current()));
+    assert!(!has_unified_session(
+        &f.home,
+        Owner(Owner::current().0.wrapping_add(1))
+    ));
     std::fs::remove_file(&marker).unwrap();
-    assert_eq!(unified_session(&f.home, Owner::current()), None);
+    assert!(!has_unified_session(&f.home, Owner::current()));
+    not_signed_in(&f, ">&2");
+    let no_standin = (NOT_LOGGED_IN.to_owned(), good.clone(), "none".to_owned());
+    assert_eq!(case(true, Some(&good)), no_standin, "bus on, no marker");
     std::fs::write(f.s.join("real-marker"), b"").unwrap();
     std::os::unix::fs::symlink(f.s.join("real-marker"), &marker).unwrap();
-    assert_eq!(unified_session(&f.home, Owner::current()), None);
+    assert!(!has_unified_session(&f.home, Owner::current()));
+    assert_eq!(case(true, Some(&good)), no_standin, "bus on, marker a link");
+    assert_eq!(std::fs::read(f.s.join("real-marker")).unwrap(), b"");
     std::fs::remove_file(&marker).unwrap();
     std::fs::create_dir(&marker).unwrap();
-    assert_eq!(unified_session(&f.home, Owner::current()), None);
-    std::fs::remove_dir(&marker).unwrap();
-    not_signed_in(&f, ">&2");
+    assert!(!has_unified_session(&f.home, Owner::current()));
     assert_eq!(
         case(true, Some(&good)),
-        (NOT_LOGGED_IN.to_owned(), good, "none".to_owned()),
-        "bus on, no marker"
+        no_standin,
+        "bus on, marker a folder"
     );
+    std::fs::remove_dir(&marker).unwrap();
 }
 
 /// 037 decision 18: one agy run per account every 5 minutes, whatever it gave. In
@@ -567,6 +612,16 @@ fn agy_runs_at_most_every_five_minutes() {
     ctx.bus_address = Some(format!("unix:path={}/bus", f.s.join("rt").display()));
     assert_eq!(msg_of(&fetch(&ctx, &f.home)), NOT_LOGGED_IN);
     assert_eq!(runs(&f), 4);
+    // Review-d L2: opted in but the address refused is a stamp of its own (the plain
+    // sentence, never the hint), and turning the opt-in off again ends that wait too.
+    ctx.bus_address = Some("unix:abstract=/tmp/dbus-x".to_owned());
+    assert_eq!(msg_of(&fetch(&ctx, &f.home)), NOT_LOGGED_IN);
+    assert_eq!(runs(&f), 5);
+    assert_eq!(msg_of(&fetch(&ctx, &f.home)), NOT_LOGGED_IN);
+    assert_eq!(runs(&f), 5, "agy ran within 5 minutes");
+    ctx.session_bus.clear();
+    assert_eq!(msg_of(&fetch(&ctx, &f.home)), AGY_KEYRING_HINT);
+    assert_eq!(runs(&f), 6);
     assert_eq!(PACING.interval_us, 300_000_000);
 }
 
@@ -759,7 +814,7 @@ fn failures() {
     );
     assert_eq!(case(Ran::TimedOut), unreachable);
     assert_eq!(case(Ran::NotStarted), unreachable);
-    // The sign-in prompt: the hint without the bus, the plain sentence with it.
+    // The sign-in prompt: the hint without the opt-in, the plain sentence with it.
     assert_eq!(
         case(Ran::Stopped),
         (

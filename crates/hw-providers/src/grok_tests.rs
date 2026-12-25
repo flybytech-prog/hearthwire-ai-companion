@@ -357,7 +357,7 @@ fn grok_is_never_refreshed() {
             );
             assert!(bearers(&t).iter().all(|b| b == "Bearer old-access"));
             assert_eq!(std::fs::read(&f.path).unwrap(), before, "{why}");
-            let lock = hw_core::lock::omarchy_home_lock(&f.home.home).unwrap();
+            let lock = hw_core::lock::login_folder_lock(&f.home.home).unwrap();
             assert!(std::fs::symlink_metadata(&lock).is_err(), "{why}: a lock");
         }
     }

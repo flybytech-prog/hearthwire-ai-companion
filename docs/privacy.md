@@ -85,10 +85,12 @@ and its temporary files (`.antigravity-auth.json.<32 hex>.tmp`) from
 its HOME is a private scratch folder in `$XDG_RUNTIME_DIR/hearthwire/`
 (mode `0700`, named `agy-<pid>-<n>`). That folder holds only a link to agy's
 own `~/.gemini/antigravity-cli`, a do-nothing `xdg-open` and, only with the
-session-bus setting below, a link to agy's marker
-`~/.gemini/antigravity-unified-session`; it is deleted after the run (or by a
-later run, when the helper was killed). The helper reads no file in agy's
-folder and never opens the marker. agy's own output (stdout and stderr) is
+session-bus setting below and only when you have agy's (empty) marker
+`~/.gemini/antigravity-unified-session`, an empty private (`0600`) stand-in
+file of that name, made new by the helper (never a link to your marker); it
+is deleted after the run (or by a later run, when the helper was killed). The
+helper reads no file in agy's folder and never opens, links or writes your
+marker; it only looks whether it is there. agy's own output (stdout and stderr) is
 read into memory only, never printed or stored.
 
 agy writes into its own folder through that link on every run, as it does
@@ -108,14 +110,21 @@ bus address (only a socket of yours in your runtime folder) and so can reach
 desktop services on the bus as any program you run can, among them the
 keyring item agy keeps for itself (`service=gemini`). With it off (the
 default), agy gets no bus, and a keyring sign-in reads as "Not logged in"
-with a hint to this setting.
+with a hint to this setting. With it on but a bus address the helper does not
+accept, agy also runs without a bus, and the card says only "Not logged in".
 
 The 2.0 helper also reads Omarchy's account registry,
 `$XDG_STATE_HOME/omarchy/agents/accounts/<claude|codex|grok>.json`
 (read only): it takes only each account's folder paths and label, never a
-token, an email or a plan. While it reads Claude's registry it holds a shared
-lock on Omarchy's `accounts/.claude.lock` (opened read-only, never created),
-as Omarchy's own usage collector does. To find it and Grok's own folder, the
+token, an email or a plan. While it reads a registry it holds a shared lock
+on Omarchy's registry lock next to it (`accounts/.claude.lock`, `.codex.lock`,
+`.grok.lock`; opened read-only, never created), as Omarchy's own Claude usage
+collector does; for Claude it keeps that lock while it reads the local
+sign-in files of the run, and lets it go before any request. While another
+process (an account switch, for example) holds the lock exclusively for more
+than 5 seconds, those accounts are not read in that run: their last
+good numbers are shown, marked stale. A registry of fewer than 2 accounts is
+ignored, as Omarchy does. To find it and Grok's own folder, the
 login-shell capture also reads `XDG_STATE_HOME` and `GROK_HOME`.
 
 When a credential file is a symlink, refreshed credentials are written to the
