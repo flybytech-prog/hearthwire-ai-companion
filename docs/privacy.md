@@ -84,17 +84,39 @@ and its temporary files (`.antigravity-auth.json.<32 hex>.tmp`) from
 `$XDG_CACHE_HOME/hearthwire/`, by those exact names only. While `agy` runs,
 its HOME is a private scratch folder in `$XDG_RUNTIME_DIR/hearthwire/`
 (mode `0700`, named `agy-<pid>-<n>`). That folder holds only a link to agy's
-own `~/.gemini/antigravity-cli` and a do-nothing `xdg-open`, and it is
-deleted after the run (or by a later run, when the helper was killed). The
-helper reads no file in agy's folder. agy itself may write in its own
-folder through that link (for example to renew its own sign-in), as it does
-when you run it yourself.
+own `~/.gemini/antigravity-cli`, a do-nothing `xdg-open` and, only with the
+session-bus setting below, a link to agy's marker
+`~/.gemini/antigravity-unified-session`; it is deleted after the run (or by a
+later run, when the helper was killed). The helper reads no file in agy's
+folder and never opens the marker. agy's own output (stdout and stderr) is
+read into memory only, never printed or stored.
+
+agy writes into its own folder through that link on every run, as it does
+when you run it yourself: a lab check of agy 1.6.0 saw one new file of about
+270 bytes per run (`implicit/<id>.pb`, its record of the `/usage` turn), plus
+writes to its conversation database (`conversation_summaries.db`) and its
+state files. Hearthwire never removes or prunes them (it never opens that
+folder). So that this does not grow with the widget's refresh interval, the
+helper runs agy at most once every 5 minutes; in between it returns the last
+reading. At that pace the folder gains at most about 290 small files a day
+while the widget runs; agy's own tools are the way to clear them.
+
+The session bus ("Let Antigravity use the session bus", off by default): a
+sign-in made on a desktop is kept in your keyring, and agy can read it only
+over the session bus. With the setting on, agy gets the helper's own session
+bus address (only a socket of yours in your runtime folder) and so can reach
+desktop services on the bus as any program you run can, among them the
+keyring item agy keeps for itself (`service=gemini`). With it off (the
+default), agy gets no bus, and a keyring sign-in reads as "Not logged in"
+with a hint to this setting.
 
 The 2.0 helper also reads Omarchy's account registry,
-`$XDG_STATE_HOME/omarchy/agents/accounts/<claude|codex|grok|agy>.json`
+`$XDG_STATE_HOME/omarchy/agents/accounts/<claude|codex|grok>.json`
 (read only): it takes only each account's folder paths and label, never a
-token, an email or a plan. To find it and Grok's own folder, the login-shell
-capture also reads `XDG_STATE_HOME` and `GROK_HOME`.
+token, an email or a plan. While it reads Claude's registry it holds a shared
+lock on Omarchy's `accounts/.claude.lock` (opened read-only, never created),
+as Omarchy's own usage collector does. To find it and Grok's own folder, the
+login-shell capture also reads `XDG_STATE_HOME` and `GROK_HOME`.
 
 When a credential file is a symlink, refreshed credentials are written to the
 file it points to with mode `0600`, and only if that file already exists, is a
@@ -108,6 +130,12 @@ The directory is mode
 `0700` and each file is mode `0600`. The files hold no data; only their
 advisory lock is used. Claude Code's paced reads (task 030) take turns under
 `claude.read.lock` in the same directory.
+
+Antigravity's pace (at most one `agy` run every 5 minutes) is kept the same
+way, in `antigravity-<key>-pacing.json` with `antigravity-<key>.read.lock`
+in that directory: the last reading, when the next run may happen, how many
+`429`s came in a row, and whether agy had the session bus. It never holds a
+token, agy's output, a file path or an account name.
 
 Claude Code's read pace is kept in `claude-pacing.json` in that directory
 (mode `0600`), so the widget, the app and manual refreshes together read
@@ -126,7 +154,10 @@ To find CLIs and profile directories, the helper may start the user's login
 shell once per run. That shell prints only the allow-listed variables
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
 `XDG_DATA_HOME`, and `PATH`. The values stay in memory and are never cached to
-disk.
+disk. The login shell runs your own profile, so tools it starts may update
+their own caches as they do in any new terminal (a lab check saw zoxide's
+`~/.cache/omarchy/bash/zoxide.bash` and mise's `~/.local/state/mise/` being
+written); Hearthwire itself writes nothing there.
 
 Hearthwire makes no network requests other than to the tracked providers'
 endpoints and the chat websites you open, plus whatever those sites load, and,

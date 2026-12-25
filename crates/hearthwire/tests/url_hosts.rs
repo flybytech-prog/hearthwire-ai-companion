@@ -44,19 +44,16 @@ fn provider_urls_are_in_their_own_host_set() {
                 hw_providers::claude::REFRESH_URL,
             ][..],
         ),
+        // 037 decision 14: Codex and Grok are never refreshed, so no token URL.
         (
             hw_providers::codex::HOSTS,
-            &[
-                hw_providers::codex::USAGE_URL,
-                hw_providers::codex::REFRESH_URL,
-            ],
+            &[hw_providers::codex::USAGE_URL],
         ),
         (
             hw_providers::grok::HOSTS,
             &[
                 hw_providers::grok::USAGE_URL,
                 hw_providers::grok::SETTINGS_URL,
-                hw_providers::grok::REFRESH_URL,
             ],
         ),
         (

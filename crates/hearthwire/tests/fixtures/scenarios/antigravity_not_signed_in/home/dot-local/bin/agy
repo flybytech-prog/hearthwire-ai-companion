@@ -1,0 +1,10 @@
+#!/bin/sh
+# Hearthwire fixture: a fake `agy` that is not signed in. It writes the four stderr lines
+# a real `agy` 1.6.0 wrote (037 vm-agy A13, the sign-in URL replaced), then waits for a
+# pasted code as the real one does (60 s). Its pid goes into agy's folder for the check.
+echo $$ > "$HOME/.gemini/antigravity-cli/agy.pid"
+printf 'Authentication required. Please visit the URL to log in:\n' >&2
+printf '  https://example.invalid/sign-in\n' >&2
+printf 'Waiting for authentication (timeout 60s)...\n' >&2
+printf 'Or, paste the authorization code here and press Enter:\n' >&2
+exec /usr/bin/sleep 60

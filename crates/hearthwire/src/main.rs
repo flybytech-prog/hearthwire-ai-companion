@@ -98,13 +98,22 @@ struct RunInputs<'a> {
     env: &'a hw_core::env::LoginShellEnv<'a>,
     keyring: &'a (dyn hw_core::keyring::KeyringLookup + Sync),
     now: Timestamp,
+    /// The helper's own `DBUS_SESSION_BUS_ADDRESS` (a live run with a `--session-bus`
+    /// opt-in only; never in a fixture run).
+    bus_address: Option<String>,
+}
+
+/// The user's opt-ins (`--refresh=IDS`, `--session-bus=IDS`).
+struct OptIns<'a> {
+    refresh: &'a [hw_contract::catalog::ProviderId],
+    session_bus: &'a [hw_contract::catalog::ProviderId],
 }
 
 /// A usage run on the providers (037a).
 fn provider_run(
     inputs: &RunInputs<'_>,
     http_allow: &hw_net::HttpAllow,
-    refresh: &[hw_contract::catalog::ProviderId],
+    opt: &OptIns<'_>,
     schema3: bool,
     providers: Option<&[hw_contract::catalog::ProviderId]>,
 ) -> Outcome {
@@ -121,7 +130,9 @@ fn provider_run(
         dirs: &dirs,
         keyring: inputs.keyring,
         now: inputs.now,
-        refresh: refresh.to_vec(),
+        refresh: opt.refresh.to_vec(),
+        session_bus: opt.session_bus.to_vec(),
+        bus_address: inputs.bus_address.clone(),
         http_allow,
         owner: hw_core::storage::Owner::current(),
         version: env!("CARGO_PKG_VERSION"),
@@ -159,7 +170,7 @@ fn provider_run(
 /// A real usage run: the system clock, the login shell, `secret-tool`, https.
 fn live_run(
     http_allow: &hw_net::HttpAllow,
-    refresh: &[hw_contract::catalog::ProviderId],
+    opt: &OptIns<'_>,
     schema3: bool,
     providers: Option<&[hw_contract::catalog::ProviderId]>,
 ) -> Outcome {
@@ -175,13 +186,20 @@ fn live_run(
         None => &hw_core::keyring::NoKeyring,
     };
     let transport = hw_net::HttpsTransport::new();
+    // 037 decision 19: the bus address only for an opted-in provider; checked there.
+    let bus_address = if opt.session_bus.is_empty() {
+        None
+    } else {
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").ok()
+    };
     let inputs = RunInputs {
         transport: &transport,
         env: &env,
         keyring,
         now,
+        bus_address,
     };
-    provider_run(&inputs, http_allow, refresh, schema3, providers)
+    provider_run(&inputs, http_allow, opt, schema3, providers)
 }
 
 /// A recorded usage run (`--test-fixtures DIR` without synthetic data).
@@ -190,7 +208,7 @@ fn fixture_run(
     dir: &std::path::Path,
     now: Timestamp,
     http_allow: &hw_net::HttpAllow,
-    refresh: &[hw_contract::catalog::ProviderId],
+    opt: &OptIns<'_>,
     schema3: bool,
     providers: Option<&[hw_contract::catalog::ProviderId]>,
 ) -> Outcome {
@@ -204,8 +222,9 @@ fn fixture_run(
         env: &env,
         keyring: &hw_core::keyring::NoKeyring,
         now,
+        bus_address: None,
     };
-    provider_run(&inputs, http_allow, refresh, schema3, providers)
+    provider_run(&inputs, http_allow, opt, schema3, providers)
 }
 
 fn run(args: &[std::ffi::OsString]) -> Outcome {
@@ -234,6 +253,10 @@ fn run(args: &[std::ffi::OsString]) -> Outcome {
         debug_assert!(args.fixtures.is_none());
         None
     };
+    let opt = OptIns {
+        refresh: &args.refresh,
+        session_bus: &args.session_bus,
+    };
     match args.command {
         cli::Command::NotYet => Outcome::Fail(NOT_YET, 2),
         #[cfg(feature = "test-transport")]
@@ -255,15 +278,13 @@ fn run(args: &[std::ffi::OsString]) -> Outcome {
                     Some(snapshot) => usage_run(snapshot, schema3, providers),
                     #[cfg(feature = "test-transport")]
                     None => match args.fixtures.as_deref() {
-                        Some(dir) => {
-                            fixture_run(dir, s.now, &http_allow, &args.refresh, schema3, providers)
-                        }
+                        Some(dir) => fixture_run(dir, s.now, &http_allow, &opt, schema3, providers),
                         None => Outcome::Fail(BAD_FIXTURES, 2),
                     },
                     #[cfg(not(feature = "test-transport"))]
                     None => Outcome::Fail(NOT_YET, 2),
                 },
-                None => live_run(&http_allow, &args.refresh, schema3, providers),
+                None => live_run(&http_allow, &opt, schema3, providers),
             }
         }
     }

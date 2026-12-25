@@ -11,15 +11,21 @@
 //!   scratch folder and nothing runs. A folder a killed helper left (its drop never ran)
 //!   is removed by the next `create` of the same tag, once its pid is gone (review L4).
 //! - `run`: an argv list (no shell), an exact environment (`env::apply_child_env`:
-//!   nothing inherited, `HEARTHWIRE_*` dropped), stdin from /dev/null, stderr dropped,
-//!   spawned through `hw_sys::spawn::spawn_supervised` (a new session and so a new
-//!   process group: no controlling terminal, PDEATHSIG, a cleared signal mask). stdout is
-//!   read (non-blocking, every 10 ms) up to `max_bytes`, into one buffer that never
-//!   grows. At the deadline, and also at a normal exit, the whole process group (pgid ==
-//!   pid after setsid) gets SIGKILL before the child is reaped. After the exit only what
-//!   is in the pipe is read, for `DRAIN_GRACE` (200 ms): a process that left the session
-//!   and holds the pipe cannot turn an answer into a timeout (037c review M1). The output
-//!   is a `Secret`: it may hold account data and is never printed.
+//!   nothing inherited, `HEARTHWIRE_*` dropped), stdin from /dev/null, spawned through
+//!   `hw_sys::spawn::spawn_supervised` (a new session and so a new process group: no
+//!   controlling terminal, PDEATHSIG, a cleared signal mask). stdout is read
+//!   (non-blocking, every 10 ms) up to `max_bytes`, into one buffer that never grows;
+//!   stderr (037d) the same way into its own buffer of `STDERR_MAX_BYTES`, which is only
+//!   looked at for the stop text and never handed out. At the deadline, and also at a
+//!   normal exit, the whole process group (pgid == pid after setsid) gets SIGKILL before
+//!   the child is reaped. After the exit only what is in the pipes is read, for
+//!   `DRAIN_GRACE` (200 ms): a process that left the session and holds a pipe cannot
+//!   turn an answer into a timeout (037c review M1). Both buffers are `Secret`s: they may
+//!   hold account data and are never printed.
+//! - The stop text (037d, vm-agy finding 1): a program that writes `stop_on` (ASCII, any
+//!   case) on either stream is not waited for: its group is killed at once, as at the
+//!   deadline, and the run is `Ran::Stopped` (a not-signed-in `agy` asks for a sign-in on
+//!   stderr and then waits 60 s for a pasted code).
 //! - Cleanup (review M1): with `adopt_orphans` on (the helper, for a usage run), every
 //!   process of the run whose parent died becomes the helper's child. After each run,
 //!   on the deadline and on a normal exit, those known to be the run's (in its group,
@@ -246,6 +252,50 @@ pub fn find(name: &str, search_path: &str) -> Option<PathBuf> {
     })
 }
 
+/// The user's own session bus for a run that is allowed it (037d, decision 19): the
+/// helper's `DBUS_SESSION_BUS_ADDRESS` (`address`), only when it is exactly
+/// `unix:path=<P>` with `P` absolute, of plain characters (letters, digits, `-`, `_`,
+/// `.`, `/`), without `.` or `..` parts, below `runtime` (the checked runtime folder), with
+/// no link on the way, and `P` a socket of `owner` (looked at without following it).
+/// Anything else (an abstract socket, `unix:dir=`, `tcp:`, several addresses, a
+/// `guid`, an escape) is refused: `None`, and the run gets no bus. The address handed on
+/// is rebuilt from `P`.
+pub fn session_bus(address: &str, runtime: &Path, owner: Owner) -> Option<OsString> {
+    use std::path::Component;
+    let text = address.strip_prefix("unix:path=")?;
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/');
+    if !text.bytes().all(plain) {
+        return None;
+    }
+    let path = Path::new(text);
+    let mut rebuilt = PathBuf::from("/");
+    let mut parts = path.components();
+    if parts.next() != Some(Component::RootDir) {
+        return None;
+    }
+    for c in parts {
+        let Component::Normal(n) = c else {
+            return None;
+        };
+        rebuilt.push(n);
+    }
+    // No `//`, no trailing `/`: the text is exactly the rebuilt path.
+    if rebuilt.as_os_str() != path.as_os_str()
+        || !rebuilt.starts_with(runtime)
+        || rebuilt == runtime
+    {
+        return None;
+    }
+    // No link between the runtime folder and the socket.
+    let parent = rebuilt.parent()?;
+    if std::fs::canonicalize(parent).ok()? != parent {
+        return None;
+    }
+    let st = rustix::fs::lstat(&rebuilt).ok()?;
+    let socket = rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::Socket;
+    (socket && st.st_uid == owner.0).then(|| OsString::from(format!("unix:path={text}")))
+}
+
 /// What one run gave.
 #[derive(Debug)]
 pub enum Ran {
@@ -261,6 +311,10 @@ pub enum Ran {
     TimedOut,
     /// It could not be started.
     NotStarted,
+    /// It wrote the stop text (`run`'s `stop_on`) on stdout or stderr: the whole group was
+    /// killed at once, without waiting for its end or the deadline. Nothing it wrote is
+    /// kept.
+    Stopped,
 }
 
 /// How long the pipe is still read after the program exited (037c review M1). What it
@@ -270,6 +324,8 @@ pub enum Ran {
 pub const DRAIN_GRACE: Duration = Duration::from_millis(200);
 /// How often the pipe and the exit are looked at.
 const POLL: Duration = Duration::from_millis(10);
+/// The most of stderr read (037d): it is only looked at for `run`'s stop text.
+pub const STDERR_MAX_BYTES: usize = 64 * 1024;
 /// The longest a cleanup (`contain`, `reap_adopted`) goes on.
 const CLEANUP_LIMIT: Duration = Duration::from_secs(1);
 /// The most of a process's environment read to know it (`carries`).
@@ -488,7 +544,21 @@ fn read_available(pipe: &mut Option<OwnedFd>, out: &mut [u8], len: &mut usize, m
     }
 }
 
-/// Runs `exe` with `args` (module docs). `env` is the child's whole environment.
+/// Whether `text` holds `needle` (ASCII, any case) in a part that ends after `from`: only
+/// what came since the last look is searched, plus the bytes a split needle needs.
+fn holds(text: &[u8], from: usize, needle: &[u8]) -> bool {
+    if needle.is_empty() || text.len() < needle.len() {
+        return false;
+    }
+    let start = from.saturating_sub(needle.len() - 1);
+    text[start..]
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
+/// Runs `exe` with `args` (module docs). `env` is the child's whole environment. When
+/// `stop_on` is not empty and the program writes it (ASCII, any case) on stdout or stderr,
+/// the run ends at once (`Ran::Stopped`).
 pub fn run(
     exe: &Path,
     args: &[&str],
@@ -496,13 +566,14 @@ pub fn run(
     cwd: &Path,
     timeout: Duration,
     max_bytes: usize,
+    stop_on: &[u8],
 ) -> Ran {
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     crate::env::apply_child_env(&mut cmd, env.iter().cloned());
     // Not `process_group(0)`: setsid in hw-sys makes the child its own group leader.
     let Ok(mut child) = hw_sys::spawn::spawn_supervised(cmd, None) else {
@@ -512,27 +583,44 @@ pub fn run(
     let marker = home_marker(env);
     let deadline = Instant::now() + timeout;
     let mut pipe = child.stdout.take().map(OwnedFd::from);
-    if pipe
-        .as_ref()
-        .is_none_or(|fd| rustix::io::ioctl_fionbio(fd, true).is_err())
-    {
+    let mut err_pipe = child.stderr.take().map(OwnedFd::from);
+    let nonblocking = |p: &Option<OwnedFd>| {
+        p.as_ref()
+            .is_some_and(|fd| rustix::io::ioctl_fionbio(fd, true).is_ok())
+    };
+    if !nonblocking(&pipe) || !nonblocking(&err_pipe) {
         kill_group(pid);
         let _ = child.kill();
         let _ = child.wait();
         contain(pid, marker.as_deref());
         return Ran::NotStarted;
     }
-    // The whole buffer up front: it never grows, so no copy of the output is left behind
-    // in freed memory (the `Secret` zeroizes this one buffer).
+    // The whole buffers up front: they never grow, so no copy of the output is left
+    // behind in freed memory (each `Secret` zeroizes its one buffer).
     let mut out = Secret::new(vec![0u8; max_bytes.saturating_add(1)]);
-    let mut len = 0;
+    let mut err = Secret::new(vec![0u8; STDERR_MAX_BYTES + 1]);
+    let (mut len, mut err_len) = (0, 0);
     let mut exited = false;
+    let mut stopped = false;
     let mut drain_until = deadline;
     loop {
+        let (seen, err_seen) = (len, err_len);
         read_available(&mut pipe, out.expose_mut(), &mut len, max_bytes);
+        read_available(
+            &mut err_pipe,
+            err.expose_mut(),
+            &mut err_len,
+            STDERR_MAX_BYTES,
+        );
+        if holds(&out.expose()[..len], seen, stop_on)
+            || holds(&err.expose()[..err_len], err_seen, stop_on)
+        {
+            stopped = true;
+            break;
+        }
         let now = Instant::now();
         if exited {
-            if pipe.is_none() || now >= drain_until {
+            if (pipe.is_none() && err_pipe.is_none()) || now >= drain_until {
                 break;
             }
         } else {
@@ -546,7 +634,7 @@ pub fn run(
                     exited = true;
                     // Whatever it left in its group goes now, before the reap.
                     kill_group(pid);
-                    // Then only what is in the pipe already, for a short grace.
+                    // Then only what is in the pipes already, for a short grace.
                     drain_until = (now + DRAIN_GRACE).min(deadline);
                     continue;
                 }
@@ -558,13 +646,19 @@ pub fn run(
         std::thread::sleep(POLL);
     }
     drop(pipe);
+    drop(err_pipe);
     if !exited {
-        // The deadline: the whole group, before the reap.
+        // The deadline or the stop text: the whole group, before the reap.
         kill_group(pid);
     }
     let status = child.wait();
     // What it left outside its group (a detached helper, a server): killed and reaped.
     contain(pid, marker.as_deref());
+    // stderr is only looked at, never handed out (it is zeroized here).
+    drop(err);
+    if stopped {
+        return Ran::Stopped;
+    }
     if !exited {
         return Ran::TimedOut;
     }
@@ -637,12 +731,18 @@ mod tests {
         let stub = sc.bin().join("xdg-open");
         assert_eq!(std::fs::read(&stub).unwrap(), STUB);
         assert_eq!(std::fs::metadata(&stub).unwrap().mode() & 0o777, 0o700);
-        assert!(
-            std::process::Command::new(&stub)
-                .status()
-                .unwrap()
-                .success()
-        );
+        // Another test thread's fork can hold the stub's write descriptor for a moment
+        // (until its exec): ETXTBSY then, and only then, is retried.
+        let ran = (0..50)
+            .find_map(|_| match std::process::Command::new(&stub).status() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    None
+                }
+                r => Some(r),
+            })
+            .expect("the stub stayed busy");
+        assert!(ran.unwrap().success());
         // Never over another file, never a relative target or a bad name.
         assert_eq!(sc.stub("xdg-open"), Err(StorageError::Conflict));
         assert_eq!(
@@ -680,6 +780,7 @@ mod tests {
             &s,
             Duration::from_secs(10),
             1024,
+            b"",
         );
         let Ran::Exited {
             success,
@@ -703,7 +804,15 @@ mod tests {
         );
         assert!(!s.join("tool.stdin").exists(), "stdin was open");
         assert!(matches!(
-            run(&s.join("missing"), &[], &[], &s, Duration::from_secs(1), 10),
+            run(
+                &s.join("missing"),
+                &[],
+                &[],
+                &s,
+                Duration::from_secs(1),
+                10,
+                b""
+            ),
             Ran::NotStarted
         ));
     }
@@ -717,7 +826,7 @@ mod tests {
             "loud",
             "i=0\nwhile [ $i -lt 300 ]; do printf 'xxxxxxxxxx'; i=$((i+1)); done\n",
         );
-        match run(&exe, &[], &[], &s, Duration::from_secs(10), 1000) {
+        match run(&exe, &[], &[], &s, Duration::from_secs(10), 1000, b"") {
             Ran::Exited { out, over_cap, .. } => {
                 assert!(over_cap);
                 assert_eq!(out.expose().len(), 1000);
@@ -737,7 +846,7 @@ mod tests {
             "flood",
             "i=0\nwhile [ $i -lt 20000 ]; do printf 'xxxxxxxxxx'; i=$((i+1)); done\n",
         );
-        match run(&exe, &[], &[], &s, Duration::from_secs(20), 1000) {
+        match run(&exe, &[], &[], &s, Duration::from_secs(20), 1000, b"") {
             Ran::Exited { out, over_cap, .. } => {
                 assert!(over_cap);
                 assert_eq!(out.expose().len(), 1000);
@@ -756,7 +865,7 @@ mod tests {
         let slow = script(&s, "slow", "sleep 30 &\necho $! > \"$0.child\"\nsleep 30\n");
         let t0 = Instant::now();
         assert!(matches!(
-            run(&slow, &[], &env, &s, Duration::from_millis(500), 100),
+            run(&slow, &[], &env, &s, Duration::from_millis(500), 100, b""),
             Ran::TimedOut
         ));
         assert!(
@@ -793,7 +902,7 @@ mod tests {
             "leaves",
             "sleep 30 > /dev/null &\necho $! > \"$0.child\"\nprintf done\n",
         );
-        match run(&leaves, &[], &env, &s, Duration::from_secs(10), 100) {
+        match run(&leaves, &[], &env, &s, Duration::from_secs(10), 100, b"") {
             Ran::Exited { success, out, .. } => {
                 assert!(success);
                 assert_eq!(out.expose(), b"done");
@@ -807,10 +916,167 @@ mod tests {
         // The group goes at the exit, before the drain: a late write of a process it
         // left in its group is never read as part of the answer.
         let late = script(&s, "late", "(sleep 0.1; printf LATE) &\nprintf done\n");
-        match run(&late, &[], &env, &s, Duration::from_secs(10), 100) {
+        match run(&late, &[], &env, &s, Duration::from_secs(10), 100, b"") {
             Ran::Exited { out, .. } => assert_eq!(out.expose(), b"done"),
             r => panic!("{r:?}"),
         }
+    }
+
+    /// The four stderr lines of a real `agy` 1.6.0 that is not signed in (vm-agy.md A13,
+    /// the URL replaced), after which it waits 60 s for a pasted code.
+    const AUTH_PROMPT: &str = "Authentication required. Please visit the URL to log in:\n  \
+        https://example.invalid/sign-in\nWaiting for authentication (timeout 60s)...\n\
+        Or, paste the authorization code here and press Enter:\n";
+
+    /// 037d (vm-agy finding 1): the stop text on stderr (or stdout), in any case, ends the
+    /// run at once: `Stopped`, the whole group killed (the waiting program and what it
+    /// started), long before the deadline. Without a stop text the run waits as before.
+    #[test]
+    fn the_stop_text_ends_the_run_at_once() {
+        let s = scratch("prog-stop");
+        let env = vec![(OsString::from("PATH"), OsString::from(SYS_PATH))];
+        let cases = [
+            ("err", format!("printf '%s' '{AUTH_PROMPT}' >&2")),
+            ("out", format!("printf '%s' '{AUTH_PROMPT}'")),
+            (
+                "upper",
+                "printf 'AUTHENTICATION REQUIRED.\\n' >&2".to_owned(),
+            ),
+            // Split over two writes: the text is still found.
+            (
+                "split",
+                "printf 'Authentica' >&2; sleep 0.3; printf 'tion required\\n' >&2".to_owned(),
+            ),
+        ];
+        let mut pids = Vec::new();
+        for (name, write) in &cases {
+            let exe = script(
+                &s,
+                name,
+                &format!("sleep 30 &\necho $! > \"$0.child\"\n{write}\nsleep 30\n"),
+            );
+            pids.push(s.join(format!("{name}.child")));
+            let _cleanup = KillNamed(vec![s.join(format!("{name}.child"))]);
+            let t0 = Instant::now();
+            let r = run(
+                &exe,
+                &[],
+                &env,
+                &s,
+                Duration::from_secs(20),
+                1024,
+                b"authentication required",
+            );
+            let took = t0.elapsed();
+            assert!(matches!(r, Ran::Stopped), "{name}: {r:?} after {took:?}");
+            assert!(took < Duration::from_secs(3), "{name}: it waited {took:?}");
+            let child = pid_in(&s.join(format!("{name}.child"))).unwrap();
+            assert!(reaped(child), "{name}: a process of the group survived");
+        }
+        // No stop text given: the same program runs to the deadline.
+        let exe = script(
+            &s,
+            "nostop",
+            &format!("printf '%s' '{AUTH_PROMPT}' >&2\nexec sleep 30\n"),
+        );
+        let r = run(&exe, &[], &env, &s, Duration::from_millis(600), 1024, b"");
+        assert!(matches!(r, Ran::TimedOut), "{r:?}");
+        // A text that only looks alike does not stop it.
+        let exe = script(
+            &s,
+            "near",
+            "printf 'authentication not required\\n' >&2\nprintf '{\"ok\":1}'\n",
+        );
+        match run(
+            &exe,
+            &[],
+            &env,
+            &s,
+            Duration::from_secs(10),
+            1024,
+            b"authentication required",
+        ) {
+            Ran::Exited { success, out, .. } => {
+                assert!(success);
+                assert_eq!(out.expose(), b"{\"ok\":1}");
+            }
+            r => panic!("{r:?}"),
+        }
+    }
+
+    /// 037d: stderr is read into its own capped buffer, never mixed into stdout; far more
+    /// stderr than the cap neither hangs the run nor reaches the output.
+    #[test]
+    fn stderr_is_read_apart_and_capped() {
+        let s = scratch("prog-stderr");
+        let env = vec![(OsString::from("PATH"), OsString::from(SYS_PATH))];
+        let exe = script(
+            &s,
+            "both",
+            "printf 'on stderr\\n' >&2\nprintf '{\"ok\":1}'\nprintf 'more stderr\\n' >&2\n",
+        );
+        match run(
+            &exe,
+            &[],
+            &env,
+            &s,
+            Duration::from_secs(10),
+            1024,
+            b"x-never",
+        ) {
+            Ran::Exited { success, out, .. } => {
+                assert!(success);
+                assert_eq!(out.expose(), b"{\"ok\":1}");
+            }
+            r => panic!("{r:?}"),
+        }
+        // 200 KiB on stderr (more than a pipe holds and more than the cap).
+        let flood = script(
+            &s,
+            "flood",
+            "i=0\nwhile [ $i -lt 20000 ]; do printf 'xxxxxxxxxx' >&2; i=$((i+1)); done\nprintf done\n",
+        );
+        let t0 = Instant::now();
+        let r = run(
+            &flood,
+            &[],
+            &env,
+            &s,
+            Duration::from_secs(20),
+            1024,
+            b"x-never",
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "{r:?} after {:?}",
+            t0.elapsed()
+        );
+        assert!(matches!(r, Ran::Exited { .. }), "{r:?}");
+        const { assert!(STDERR_MAX_BYTES >= 4096 && STDERR_MAX_BYTES <= 64 * 1024) };
+        // An endless flood: past the cap the pipe is closed, so the writer gets EPIPE
+        // (SIGPIPE) and the run ends long before its deadline; stderr is never read
+        // without bound.
+        let endless = script(
+            &s,
+            "endless",
+            "while :; do printf 'xxxxxxxxxxxxxxxx' >&2; done\n",
+        );
+        let t0 = Instant::now();
+        let r = run(
+            &endless,
+            &[],
+            &env,
+            &s,
+            Duration::from_secs(30),
+            1024,
+            b"x-never",
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "{r:?} after {:?}",
+            t0.elapsed()
+        );
+        assert!(matches!(r, Ran::Exited { success: false, .. }), "{r:?}");
     }
 
     /// 037c review L4: a scratch folder left by a helper that was killed (its drop never
@@ -948,7 +1214,7 @@ mod tests {
             (OsString::from("HOME"), s.clone().into_os_string()),
         ];
         let t0 = Instant::now();
-        let r = run(&exe, &[], &env, &s, Duration::from_secs(5), 100);
+        let r = run(&exe, &[], &env, &s, Duration::from_secs(5), 100, b"");
         let took = t0.elapsed();
         match r {
             Ran::Exited {
@@ -992,7 +1258,7 @@ mod tests {
              while [ ! -s \"$0.a\" ] || [ ! -s \"$0.b\" ] || [ ! -s \"$0.f\" ]; do :; done\n\
              printf done\n",
         );
-        let r = run(&leaves, &[], &env, &s, Duration::from_secs(10), 100);
+        let r = run(&leaves, &[], &env, &s, Duration::from_secs(10), 100, b"");
         let exited = matches!(r, Ran::Exited { success: true, .. });
         let state = |f: &str, want_gone: bool| {
             let pid = pid_in(&s.join(f)).unwrap();
@@ -1017,7 +1283,7 @@ mod tests {
              while [ ! -s \"$0.a\" ]; do :; done\n\
              sleep 30\n",
         );
-        let r = run(&hangs, &[], &env, &s, Duration::from_millis(800), 100);
+        let r = run(&hangs, &[], &env, &s, Duration::from_millis(800), 100, b"");
         let timed_out = matches!(r, Ran::TimedOut);
         let t = state("hangs.a", true);
         let other_alive = other.try_wait().unwrap().is_none();
@@ -1136,6 +1402,81 @@ mod tests {
             };
             assert!(!upto.contains("kill"), "a kill after child.wait()");
         }
+    }
+
+    /// A socket inode at `path` (mknod: no bind, no listener).
+    fn socket_at(path: &Path) {
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            path,
+            rustix::fs::FileType::Socket,
+            Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+    }
+
+    /// 037d (decision 19): only `unix:path=` of a socket of ours below the runtime folder
+    /// is passed on; every other form, place or file is refused.
+    #[test]
+    fn only_a_bus_socket_of_ours_in_the_runtime_folder_is_passed_on() {
+        let s = scratch("prog-bus");
+        let rt = s.join("rt");
+        std::fs::create_dir_all(rt.join("sub")).unwrap();
+        std::fs::create_dir_all(s.join("elsewhere")).unwrap();
+        socket_at(&rt.join("bus"));
+        socket_at(&rt.join("sub/bus"));
+        socket_at(&s.join("elsewhere/bus"));
+        std::fs::write(rt.join("file"), b"").unwrap();
+        std::os::unix::fs::symlink(rt.join("bus"), rt.join("link")).unwrap();
+        std::os::unix::fs::symlink(s.join("elsewhere"), rt.join("dirlink")).unwrap();
+        let me = Owner::current();
+        let r = rt.display().to_string();
+        let ok = |a: &str| session_bus(a, &rt, me).map(|v| v.into_string().unwrap());
+        assert_eq!(
+            ok(&format!("unix:path={r}/bus")),
+            Some(format!("unix:path={r}/bus"))
+        );
+        assert_eq!(
+            ok(&format!("unix:path={r}/sub/bus")),
+            Some(format!("unix:path={r}/sub/bus"))
+        );
+        for bad in [
+            String::new(),
+            "disabled:".to_owned(),
+            format!("unix:path={r}/bus,guid=0123456789abcdef0123456789abcdef"),
+            format!("unix:path={r}/bus;unix:path={r}/bus"),
+            format!("unix:abstract={r}/bus"),
+            format!("unix:dir={r}"),
+            format!("unix:tmpdir={r}"),
+            "tcp:host=localhost,port=1234".to_owned(),
+            format!("unix:path=//{}/bus", r.trim_start_matches('/')),
+            format!("unix:path={r}/./bus"),
+            format!("unix:path={r}/sub/../bus"),
+            format!("unix:path={r}/bus/"),
+            format!("unix:path={r}/b%75s"),
+            format!("unix:path={r}"),
+            format!("unix:path={r}/missing"),
+            format!("unix:path={r}/file"),
+            format!("unix:path={r}/link"),
+            format!("unix:path={r}/dirlink/bus"),
+            format!("unix:path={}/elsewhere/bus", s.display()),
+            format!("unix:path={r}x/bus"),
+            "unix:path=relative/bus".to_owned(),
+            format!(" unix:path={r}/bus"),
+            format!("UNIX:path={r}/bus"),
+        ] {
+            assert_eq!(ok(&bad), None, "{bad}");
+        }
+        // Another owner's socket is refused.
+        assert_eq!(
+            session_bus(
+                &format!("unix:path={r}/bus"),
+                &rt,
+                Owner(me.0.wrapping_add(1))
+            ),
+            None
+        );
     }
 
     /// Only absolute folders count; the first executable regular file wins; a folder,

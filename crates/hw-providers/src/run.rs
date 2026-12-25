@@ -11,26 +11,29 @@
 //! 2. The default home (`~/.claude`, `~/.codex`, ...): `source: default`, `primary`.
 //!    Listed when it (or one of its sign-in files) exists, or when no other account was
 //!    found (so a provider with nothing signed in still shows its one "Not logged in").
-//! 3. Omarchy's registry (`registry.rs`; Claude, Codex, Grok and Antigravity's `agy`):
+//! 3. Omarchy's registry (`registry.rs`; Claude, Codex and Grok only, vm-agy Part B):
 //!    `source: omarchy`, read-only, labels and folders only, never a token. A registry
-//!    Claude account's sign-in is read at its `login`, not at `home`.
+//!    entry with an empty `home` is Omarchy's primary, `~/.<provider>`: `primary`. A
+//!    registry Claude account's sign-in is read at its `login`, not at `home`.
 //!
 //! An env home that is the default folder (review L1) is the default account: `default`
 //! and `primary`, never an `env` account beside it.
 //!
-//! The same folder found twice (its `account.key`, over the canonical folder) is one
-//! account: a registry entry for a home already listed marks it `source: omarchy` and
-//! `omarchy` (its `<home>.lock` is then taken before a refresh, so `--refresh=codex|grok`
-//! can refresh it, 037b open question 5), gives it the registry's label, and keeps its
-//! place and `primary`. Claude (review L2): two accounts whose sign-in file is in the same
-//! folder are one account too; a registry entry joined that way gives the listed one its
-//! label, `omarchy`, and its own `home` (the folder Omarchy's `<home>.lock` is about).
+//! Joins, in two passes (037d: the registry's order does not matter):
+//! 1. The same folder found twice (its `account.key`, over the canonical folder) is one
+//!    account: a registry entry for a home already listed marks it `source: omarchy`,
+//!    gives it the registry's label (so the default card carries the primary's label),
+//!    makes it `primary` when the entry is the primary, and keeps its place. Claude: its
+//!    sign-in is then read at the registry's `login` (an unseated primary's login is
+//!    `accounts/claude/.primary`, while `~/.claude` holds the seated account's; the
+//!    seated account's card reads `~/.claude` under its own key, so the two stay two
+//!    cards, each keyed by its registry `home`).
+//! 2. Claude (review L2): an account whose sign-in file is in the same folder as one
+//!    listed before it is that account; a registry entry joined that way gives an unmarked
+//!    card its label and `source: omarchy`. The card keeps its own folder.
 //!
-//! PROVISIONAL (review M4): what the registry's `home` and `login` mean is read from our
-//! own Omarchy notes, not yet from Omarchy's installed `omarchy-agent-account-state` and
-//! `omarchy-agent-usage-agy`. Above all an `agy.json` `home` is taken as agy's own folder
-//! (`~/.gemini/antigravity-cli`), not as a HOME-like folder holding it. A lab VM look
-//! (build-fix2-c.md) confirms or corrects this before 038 relies on it.
+//! A v2 run reads one account per provider, the first of the env and default accounts,
+//! and no registry (`first_account`: 1.x parity).
 //!
 //! Per provider:
 //! - Claude: `<dir>/.credentials.json`.
@@ -47,8 +50,8 @@
 //! - Devin (037c): `<data>/devin` as the account folder; its sign-ins
 //!   `<data>/devin/credentials.toml`, then the editor's
 //!   `<config>/Devin/User/globalStorage/state.vscdb` and `<config>/devin/...` (1.x).
-//! - Antigravity (037c): the `agy` CLI's own folder `~/.gemini/antigravity-cli` (a
-//!   registry account: its `home`); no file is read here, `agy` reads it itself
+//! - Antigravity (037c): the `agy` CLI's own folder `~/.gemini/antigravity-cli`, the one
+//!   account (no registry, no `$AGY_DIR`); no file is read here, `agy` reads it itself
 //!   (`antigravity.rs`).
 //! - `<config>` is `$XDG_CONFIG_HOME` (absolute only), else `~/.config`; `<data>` is
 //!   `$XDG_DATA_HOME` (absolute only), else `~/.local/share`.
@@ -127,6 +130,7 @@ struct Found {
     source: AccountSource,
     files: Vec<PathBuf>,
     label: Option<Label>,
+    primary: bool,
 }
 
 /// The sign-in files of a Claude, Codex or Grok folder (an env or registry home).
@@ -218,6 +222,33 @@ pub fn accounts(
     env: &dyn EnvValues,
     home: Option<&Path>,
 ) -> Vec<AccountHome> {
+    accounts_with(
+        provider,
+        env,
+        home,
+        crate::registry::entries(provider, env, home),
+    )
+}
+
+/// The one account a v2 run reads (037c review M2): the first of the env and default
+/// accounts, without Omarchy's registry (1.x read no registry; 037d: the registry's
+/// primary would move v2's Claude read to `.primary`).
+pub fn first_account(
+    provider: ProviderId,
+    env: &dyn EnvValues,
+    home: Option<&Path>,
+) -> Vec<AccountHome> {
+    let mut v = accounts_with(provider, env, home, Vec::new());
+    v.truncate(1);
+    v
+}
+
+fn accounts_with(
+    provider: ProviderId,
+    env: &dyn EnvValues,
+    home: Option<&Path>,
+    registry: Vec<crate::registry::Entry>,
+) -> Vec<AccountHome> {
     let mut found: Vec<Found> = Vec::new();
     let default = home.and_then(|h| default_account(provider, env, h));
     let env_home = env_name(provider).and_then(|n| env_dir(env, n, home));
@@ -232,9 +263,9 @@ pub fn accounts(
             dir,
             source: AccountSource::Env,
             label: None,
+            primary: false,
         });
     }
-    let registry = crate::registry::entries(provider, env, home);
     if let Some((dir, files)) = default {
         let exists = dir.exists() || files.iter().any(|f| f.exists());
         if exists || env_is_default || (found.is_empty() && registry.is_empty()) {
@@ -243,6 +274,7 @@ pub fn accounts(
                 source: AccountSource::Default,
                 files,
                 label: None,
+                primary: true,
             });
         }
     }
@@ -256,36 +288,24 @@ pub fn accounts(
             source: AccountSource::Omarchy,
             files,
             label: e.label,
+            primary: e.primary,
         });
     }
+    let joined = join_by_folder(provider, found);
+    join_by_sign_in(provider, joined)
+}
+
+/// The first pass (module docs): the same folder (its key) found twice is one account; a
+/// registry entry marks the one listed (its label, `omarchy`, primary when it is the
+/// registry's primary; Claude: its sign-in at the registry's `login`).
+fn join_by_folder(provider: ProviderId, found: Vec<Found>) -> Vec<AccountHome> {
     let mut out: Vec<AccountHome> = Vec::new();
     for f in found {
         let key = key_of(&f.dir);
-        // 037c review L2 (provisional, review M4): a Claude account whose sign-in is in
-        // the folder of one listed already is that account (one card, one request).
-        let sign_in = claude_sign_in(provider, &f.files);
-        let same_sign_in =
-            |a: &AccountHome| sign_in.is_some() && claude_sign_in(provider, &a.files) == sign_in;
-        if let Some(seen) = out
-            .iter_mut()
-            .find(|a| a.account.key != key && same_sign_in(a))
-        {
-            if f.source == AccountSource::Omarchy && !seen.omarchy {
-                // Omarchy's lock is about the registry's home: taken before a refresh.
-                seen.home = f.dir;
-                seen.omarchy = true;
-                seen.account.source = AccountSource::Omarchy;
-                if let Some(l) = f.label {
-                    seen.account.label = l;
-                }
-            }
-            continue;
-        }
         if let Some(seen) = out.iter_mut().find(|a| a.account.key == key) {
-            // The same folder again: a registry entry marks the one listed (docs).
             if f.source == AccountSource::Omarchy {
                 seen.account.source = AccountSource::Omarchy;
-                seen.omarchy = true;
+                seen.account.primary |= f.primary;
                 if let Some(l) = f.label {
                     seen.account.label = l;
                 }
@@ -305,12 +325,38 @@ pub fn accounts(
                 key,
                 label,
                 source: f.source,
-                primary: f.source == AccountSource::Default,
+                primary: f.primary,
             },
             home: f.dir,
             files: f.files,
-            omarchy: f.source == AccountSource::Omarchy,
         });
+    }
+    out
+}
+
+/// The second pass, Claude only (037c review L2): an account whose sign-in is in the
+/// folder of one listed before it is that account (one card, one request); a registry
+/// account joined that way gives an unmarked card its label and `omarchy`. After the
+/// first pass, so the registry's order does not matter.
+fn join_by_sign_in(provider: ProviderId, accounts: Vec<AccountHome>) -> Vec<AccountHome> {
+    let mut out: Vec<AccountHome> = Vec::new();
+    for a in accounts {
+        let sign_in = claude_sign_in(provider, &a.files);
+        let seen = sign_in.as_ref().and_then(|s| {
+            out.iter_mut()
+                .find(|o| claude_sign_in(provider, &o.files).as_ref() == Some(s))
+        });
+        let Some(seen) = seen else {
+            out.push(a);
+            continue;
+        };
+        seen.account.primary |= a.account.primary;
+        if a.account.source == AccountSource::Omarchy
+            && seen.account.source != AccountSource::Omarchy
+        {
+            seen.account.source = AccountSource::Omarchy;
+            seen.account.label = a.account.label;
+        }
     }
     out
 }
@@ -430,11 +476,12 @@ fn reports_with(
     }
     let mut jobs = Vec::new();
     for &p in providers {
-        let mut homes = accounts(p, env, home);
-        if first_only {
-            // 037c review M2: v2 prints only the first account, so only it is read.
-            homes.truncate(1);
-        }
+        // 037c review M2: v2 prints only the first account, so only it is read.
+        let homes = if first_only {
+            first_account(p, env, home)
+        } else {
+            accounts(p, env, home)
+        };
         if homes.is_empty() {
             jobs.push(Job::NoHome(p, no_home_account(p, home)));
         }
@@ -593,14 +640,13 @@ mod tests {
         std::fs::write(p, text).unwrap();
     }
 
-    fn summary(a: &[AccountHome]) -> Vec<(String, AccountSource, bool, bool)> {
+    fn summary(a: &[AccountHome]) -> Vec<(String, AccountSource, bool)> {
         a.iter()
             .map(|h| {
                 (
                     h.account.label.as_str().to_owned(),
                     h.account.source,
                     h.account.primary,
-                    h.omarchy,
                 )
             })
             .collect()
@@ -642,10 +688,10 @@ mod tests {
         assert_eq!(
             summary(&c),
             vec![
-                ("env-claude".to_owned(), AccountSource::Env, false, false),
+                ("env-claude".to_owned(), AccountSource::Env, false),
                 // The default home, marked by the registry; its email label is dropped.
-                ("Default".to_owned(), AccountSource::Omarchy, true, true),
-                ("Work".to_owned(), AccountSource::Omarchy, false, true),
+                ("Default".to_owned(), AccountSource::Omarchy, true),
+                ("Work".to_owned(), AccountSource::Omarchy, false),
             ]
         );
         assert_eq!(c[2].home, work);
@@ -667,30 +713,30 @@ mod tests {
         assert_eq!(
             summary(&g),
             vec![
-                ("grok-a".to_owned(), AccountSource::Env, false, false),
-                ("B".to_owned(), AccountSource::Omarchy, false, true),
+                ("grok-a".to_owned(), AccountSource::Env, false),
+                ("B".to_owned(), AccountSource::Omarchy, false),
             ]
         );
         assert_eq!(g[1].files, vec![gh.join("auth.json")]);
-        // Antigravity (Omarchy's agy.json): the registry home is agy's folder.
-        let agy = s.join("agy-b");
+        // 037d (vm-agy Part B 1): Omarchy keeps no agy accounts; an `agy.json` is not read.
         write(
             &reg.join("agy.json"),
-            &serde_json::json!({"accounts": [{"label": "Other", "home": agy.to_str().unwrap()}]})
+            &serde_json::json!({"accounts": [{"label": "Other", "home": s.join("agy-b").to_str().unwrap()}]})
                 .to_string(),
         );
         let a = accounts(ProviderId::Antigravity, &env, Some(&home));
         assert_eq!(
             summary(&a),
-            vec![("Other".to_owned(), AccountSource::Omarchy, false, true)]
+            vec![("Default".to_owned(), AccountSource::Default, true)]
         );
+        assert_eq!(a[0].home, home.join(".gemini/antigravity-cli"));
         assert!(a[0].files.is_empty());
         // Nothing found at all: the one default account (so "Not logged in" shows).
         let none = Env(BTreeMap::new());
         let d = accounts(ProviderId::Devin, &none, Some(&home));
         assert_eq!(
             summary(&d),
-            vec![("Default".to_owned(), AccountSource::Default, true, false)]
+            vec![("Default".to_owned(), AccountSource::Default, true)]
         );
         assert_eq!(d[0].home, home.join(".local/share/devin"));
         // No primary is made up: with only env and registry accounts there is none.
@@ -715,10 +761,11 @@ mod tests {
             ]})
             .to_string(),
         );
-        let env = Env(BTreeMap::from([(
-            "XDG_STATE_HOME",
-            state.display().to_string(),
-        )]));
+        // 037d: an env home beside the default (two accounts even without the registry).
+        let env = Env(BTreeMap::from([
+            ("XDG_STATE_HOME", state.display().to_string()),
+            ("CODEX_HOME", s.join("codex-env").display().to_string()),
+        ]));
         let dirs = dirs_in(&s);
         let t = Script::default();
         let now = ts("2027-01-15T00:00:00Z");
@@ -738,7 +785,7 @@ mod tests {
         assert_eq!(
             seen,
             vec![
-                (ProviderId::Codex, "Default".to_owned()),
+                (ProviderId::Codex, "codex-env".to_owned()),
                 (ProviderId::Devin, "Default".to_owned()),
             ]
         );
@@ -749,8 +796,8 @@ mod tests {
         );
         reads.store(0, Ordering::SeqCst);
         let got = reports_with(&ctx, &env, Some(&home), &providers, true, false, &read);
-        assert_eq!(got.len(), 3);
-        assert_eq!(reads.load(Ordering::SeqCst), 3);
+        assert_eq!(got.len(), 4);
+        assert_eq!(reads.load(Ordering::SeqCst), 4);
         assert!(t.calls().is_empty());
     }
 
@@ -786,7 +833,7 @@ mod tests {
             let c = accounts(ProviderId::Claude, &env, Some(&home));
             assert_eq!(
                 summary(&c),
-                vec![("Default".to_owned(), AccountSource::Default, true, false)],
+                vec![("Default".to_owned(), AccountSource::Default, true)],
                 "{v}"
             );
         }
@@ -800,7 +847,7 @@ mod tests {
             let x = accounts(ProviderId::Codex, &env, Some(&home));
             assert_eq!(
                 summary(&x),
-                vec![("Default".to_owned(), AccountSource::Default, true, false)],
+                vec![("Default".to_owned(), AccountSource::Default, true)],
                 "{v}"
             );
             // The default's 1.x file order.
@@ -808,11 +855,11 @@ mod tests {
         }
     }
 
-    /// 037c review L2 (provisional, review M4): two Claude accounts whose sign-in is in
-    /// the same folder are one card. The registry account whose `login` is the default
-    /// folder marks the default (its label, `omarchy`, and its `home` for Omarchy's lock);
-    /// the default keeps its key and stays primary. Two registry accounts on one login
-    /// are one card too (the first).
+    /// 037c review L2 (037d: the second join pass): two Claude accounts whose sign-in is
+    /// in the same folder are one card. The registry account whose `login` is the
+    /// default folder marks the default (its label, `omarchy`); the default keeps its
+    /// key, its folder and stays primary. Two registry accounts on one login are one
+    /// card too (the first).
     #[test]
     fn claude_accounts_on_one_sign_in_are_one_card() {
         use crate::testkit::scratch;
@@ -842,8 +889,8 @@ mod tests {
         assert_eq!(
             summary(&c),
             vec![
-                ("Work".to_owned(), AccountSource::Omarchy, true, true),
-                ("A".to_owned(), AccountSource::Omarchy, false, true),
+                ("Work".to_owned(), AccountSource::Omarchy, true),
+                ("A".to_owned(), AccountSource::Omarchy, false),
             ]
         );
         assert_eq!(
@@ -856,8 +903,115 @@ mod tests {
             )
             .unwrap()
         );
-        assert_eq!(c[0].home, work);
+        // 037d: the card keeps its own folder (Claude Code's `<X>.lock` is about the
+        // folder holding the login, not the registry `home`).
+        assert_eq!(c[0].home, home.join(".claude"));
         assert_eq!(c[0].files, vec![home.join(".claude/.credentials.json")]);
         assert_eq!(c[1].home, other);
+    }
+
+    /// 037d (vm-agy Part B 2-4): Omarchy's registry after a switch to "Work": the primary
+    /// "Main" has an empty `home` (`~/.claude`) and its login in `accounts/claude/.primary`;
+    /// the seated "Work" has its own `home` and its login in `~/.claude`. Two cards, in any
+    /// registry order: the default card is Main's (its label, primary, its sign-in read at
+    /// `.primary`), and Work's card reads `~/.claude`. Codex's and Grok's primary (an empty
+    /// `home`) is the default card with its label.
+    #[test]
+    fn the_registry_primary_is_the_default_card() {
+        use crate::testkit::scratch;
+        let s = scratch("run-primary");
+        let home = s.join("home");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let state = s.join("state");
+        let reg = state.join("omarchy/agents/accounts");
+        let work = reg.join("claude/work");
+        let primary_login = reg.join("claude/.primary");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&primary_login).unwrap();
+        let main = serde_json::json!({"id": "main", "label": "Main", "home": "", "primary": true,
+            "login": primary_login.to_str().unwrap()});
+        let seated = serde_json::json!({"id": "work", "label": "Work",
+            "home": work.to_str().unwrap(), "login": home.join(".claude").to_str().unwrap()});
+        let env = Env(BTreeMap::from([(
+            "XDG_STATE_HOME",
+            state.display().to_string(),
+        )]));
+        for order in [[&main, &seated], [&seated, &main]] {
+            write(
+                &reg.join("claude.json"),
+                &serde_json::json!({"active": "work", "seated": "work", "accounts": order})
+                    .to_string(),
+            );
+            let c = accounts(ProviderId::Claude, &env, Some(&home));
+            assert_eq!(
+                summary(&c),
+                vec![
+                    ("Main".to_owned(), AccountSource::Omarchy, true),
+                    ("Work".to_owned(), AccountSource::Omarchy, false),
+                ],
+                "{order:?}"
+            );
+            assert_eq!(c[0].home, home.join(".claude"));
+            assert_eq!(c[0].files, vec![primary_login.join(".credentials.json")]);
+            assert_eq!(c[1].home, work);
+            assert_eq!(c[1].files, vec![home.join(".claude/.credentials.json")]);
+            assert_eq!(c[0].account.key, key_of(&home.join(".claude")));
+            assert_eq!(c[1].account.key, key_of(&work));
+        }
+        // Not seated any more (Main is back in `~/.claude`): still two cards, same keys.
+        let main_back = serde_json::json!({"label": "Main", "home": "",
+            "login": home.join(".claude").to_str().unwrap()});
+        let work_away = serde_json::json!({"label": "Work", "home": work.to_str().unwrap(),
+            "login": work.to_str().unwrap()});
+        write(
+            &reg.join("claude.json"),
+            &serde_json::json!({"accounts": [work_away, main_back]}).to_string(),
+        );
+        let c = accounts(ProviderId::Claude, &env, Some(&home));
+        assert_eq!(
+            summary(&c),
+            vec![
+                ("Main".to_owned(), AccountSource::Omarchy, true),
+                ("Work".to_owned(), AccountSource::Omarchy, false),
+            ]
+        );
+        assert_eq!(c[0].files, vec![home.join(".claude/.credentials.json")]);
+        assert_eq!(c[1].files, vec![work.join(".credentials.json")]);
+        // Codex: the primary is the default card; its 1.x file order is kept.
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        write(
+            &reg.join("codex.json"),
+            &serde_json::json!({"accounts": [
+                {"label": "Personal", "home": ""},
+                {"label": "Job", "home": s.join("codex-job").to_str().unwrap()},
+            ]})
+            .to_string(),
+        );
+        let x = accounts(ProviderId::Codex, &env, Some(&home));
+        assert_eq!(
+            summary(&x),
+            vec![
+                ("Personal".to_owned(), AccountSource::Omarchy, true),
+                ("Job".to_owned(), AccountSource::Omarchy, false),
+            ]
+        );
+        assert_eq!(x[0].files[0], home.join(".config/codex/auth.json"));
+        // The primary listed even when `~/.codex` does not exist yet.
+        std::fs::remove_dir(home.join(".codex")).unwrap();
+        let x = accounts(ProviderId::Codex, &env, Some(&home));
+        assert_eq!(
+            summary(&x),
+            vec![
+                ("Personal".to_owned(), AccountSource::Omarchy, true),
+                ("Job".to_owned(), AccountSource::Omarchy, false),
+            ]
+        );
+        // v2 (1.x) reads no registry: the default card only, read where 1.x read it.
+        let v2 = first_account(ProviderId::Claude, &env, Some(&home));
+        assert_eq!(
+            summary(&v2),
+            vec![("Default".to_owned(), AccountSource::Default, true)]
+        );
+        assert_eq!(v2[0].files, vec![home.join(".claude/.credentials.json")]);
     }
 }

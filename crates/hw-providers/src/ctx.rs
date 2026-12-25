@@ -44,6 +44,12 @@ pub struct Context<'a> {
     pub now: Timestamp,
     /// The providers with credential refresh opted in (`--refresh=IDS`, plan Q4).
     pub refresh: Vec<ProviderId>,
+    /// The providers whose program may use the user's session bus (`--session-bus=IDS`,
+    /// 037 decision 19; only Antigravity's `agy`). Empty by default.
+    pub session_bus: Vec<ProviderId>,
+    /// The helper's own `DBUS_SESSION_BUS_ADDRESS` as given, read only when a provider is
+    /// opted in, and checked by hw-core's `session_bus` before any use (`antigravity.rs`).
+    pub bus_address: Option<String>,
     /// The user's plain-http allowlist (design-http-allowlist.md). 037a: Claude and Codex
     /// have no endpoint override, so neither uses it; the providers of 037b/c that have
     /// an http-capable override take it from here.
@@ -66,6 +72,7 @@ impl std::fmt::Debug for Context<'_> {
         f.debug_struct("Context")
             .field("now", &self.now)
             .field("refresh", &self.refresh)
+            .field("session_bus", &self.session_bus)
             .finish_non_exhaustive()
     }
 }
@@ -74,6 +81,11 @@ impl Context<'_> {
     /// Whether the user opted in to refreshing `provider`'s credential.
     pub fn refresh_on(&self, provider: ProviderId) -> bool {
         self.refresh.contains(&provider)
+    }
+
+    /// Whether the user let `provider`'s program use the session bus (037 decision 19).
+    pub fn session_bus_on(&self, provider: ProviderId) -> bool {
+        self.session_bus.contains(&provider)
     }
 }
 
@@ -87,7 +99,4 @@ pub struct AccountHome {
     /// The credential files, in the order 1.x tried them.
     pub files: Vec<PathBuf>,
     pub account: Account,
-    /// Omarchy's registry lists this home: its `<home>.lock` is taken first (037c: set
-    /// for every home of `registry.rs`, so `--refresh=codex|grok` can refresh it).
-    pub omarchy: bool,
 }

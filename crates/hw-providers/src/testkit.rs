@@ -180,6 +180,8 @@ pub fn context<'a>(
         keyring: &NoKeyring,
         now,
         refresh: refresh.to_vec(),
+        session_bus: Vec::new(),
+        bus_address: None,
         http_allow: &ALLOW,
         owner: Owner::current(),
         version: "0.0.0",

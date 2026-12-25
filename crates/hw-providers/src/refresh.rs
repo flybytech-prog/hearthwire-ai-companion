@@ -1,15 +1,18 @@
 //! Credential refresh (plan §2.5, 028 R5), only when the user turned it on for a provider
 //! (`--refresh=IDS`, plan Q4). The rules every provider's `RotatingRefresh` follows:
 //!
-//! 1. **The tool's own lock, or no refresh** (037 decision 3, fail closed). The locks of
-//!    one refresh are taken in one fixed order (036 audit I-a): Omarchy's account lock
-//!    `<home>.lock` when its registry lists the home, outside; the tool's own lock inside
-//!    (Claude Code: `<home>/.oauth_refresh.lock`). A tool without a known lock (Codex) is
-//!    refreshed only under Omarchy's lock. No lock, or a lock that cannot be taken safely
-//!    (a link, a foreign folder, no birth time, no private runtime folder), or a sign-in
-//!    that cannot be written back (a Codex keyring sign-in): the refresh is skipped
-//!    (`Stop::Skipped`) and the read-only rule applies, as with refresh off (037
-//!    decision 5): a token whose expiry has not passed is still sent for the usage
+//! 1. **The tool's own lock, or no refresh** (037 decision 3, fail closed). Only Claude
+//!    is refreshed: Codex and Grok have no lock of their own, and Omarchy takes none for
+//!    them either (vm-agy Part B 5), so they are never refreshed (037 decision 14, the
+//!    read-only rule below). Claude's locks are taken in one fixed order (036 audit I-a),
+//!    both about the folder that holds the sign-in (`<login>`: the account folder, or a
+//!    registry account's `login`; never the registry `home`): Claude Code's
+//!    `<login resolved>.lock` (the canonical folder plus `.lock`, as Claude Code and
+//!    Omarchy's account switch take it) outside, `<login>/.oauth_refresh.lock` inside.
+//!    No lock, or a lock that cannot be taken safely (a link, a foreign folder, no birth
+//!    time, no private runtime folder): the refresh is skipped (`Stop::Skipped`) and the
+//!    read-only rule applies, as with refresh off (037 decision 5): a token whose expiry
+//!    has not passed is still sent for the usage
 //!    request; an expired or refused token is `paused` (the last good numbers shown as
 //!    stale). Refresh on is never worse than refresh off. A lock held too long by
 //!    another process: the 1.x "is being refreshed by another process" error.
@@ -88,23 +91,22 @@ impl Stop {
     }
 }
 
-/// The locks a refresh of `home` takes, outer first (module rule 1).
+/// The locks a refresh of `home` takes, outer first (module rule 1). Claude only: Codex
+/// and Grok are never refreshed (037 decision 14).
 pub fn tool_locks(home: &AccountHome) -> Vec<ToolLock> {
-    let mut v = Vec::new();
-    if home.omarchy
-        && let Some(l) = ToolLock::omarchy_home(&home.home)
-    {
-        v.push(l);
+    if home.provider != ProviderId::Claude {
+        return Vec::new();
     }
-    if home.provider == ProviderId::Claude {
-        // Claude Code's lock is in the folder that holds the sign-in: `home` for the
-        // default and env accounts, a registry account's `login` (037c).
-        match home.files.first().and_then(|f| f.parent()) {
-            Some(dir) => v.push(ToolLock::claude_refresh(dir)),
-            None => return Vec::new(),
-        }
-    }
-    v
+    // Both are about the folder that holds the sign-in: `home` for the default and env
+    // accounts, a registry account's `login` (037d, vm-agy Part B 5).
+    let Some(login) = home.files.first().and_then(|f| f.parent()) else {
+        return Vec::new();
+    };
+    let resolved = std::fs::canonicalize(login).unwrap_or_else(|_| login.to_path_buf());
+    let Some(outer) = ToolLock::omarchy_home(&resolved) else {
+        return Vec::new();
+    };
+    vec![outer, ToolLock::claude_refresh(login)]
 }
 
 /// Takes every lock of `home` in order, or none.
@@ -137,7 +139,8 @@ pub enum Posted {
     NotSent(NetError),
 }
 
-/// Sends a refresh POST (`Request::refresh_post`, the 20 s cap) with `headers`.
+/// Sends a refresh POST (`Request::refresh_post`, the 20 s cap) with `headers` (Claude's;
+/// 037d: Codex's and Grok's form-encoded refreshes are gone with decision 14).
 pub fn post(
     ctx: &Context<'_>,
     hosts: &HostSet,
@@ -145,22 +148,8 @@ pub fn post(
     body: Secret<Vec<u8>>,
     headers: Vec<(&'static str, Secret<String>)>,
 ) -> Posted {
-    post_keeping(ctx, hosts, url, body, headers, &[])
-}
-
-/// `post`, keeping the reply headers `keep` (037b: Grok's refresh 429 carries a
-/// `Retry-After`, as 1.x read it).
-pub fn post_keeping(
-    ctx: &Context<'_>,
-    hosts: &HostSet,
-    url: &str,
-    body: Secret<Vec<u8>>,
-    headers: Vec<(&'static str, Secret<String>)>,
-    keep: &'static [&'static str],
-) -> Posted {
     let mut req = Request::refresh_post(Target::Declared(url.to_owned()), body, REFRESH_TIMEOUT);
     req.headers = headers;
-    req.keep_headers = keep;
     match ctx.transport.send(hosts, &req) {
         Ok(r) => Posted::Reply(r),
         Err(NetError::Redirect(status)) => Posted::Reply(Reply {
@@ -175,38 +164,13 @@ pub fn post_keeping(
     }
 }
 
-/// `application/x-www-form-urlencoded` of `pairs` (Python `urllib.parse.urlencode`:
-/// `quote_plus`, safe `_.-~`).
-pub fn form(pairs: &[(&str, &str)]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for (i, (k, v)) in pairs.iter().enumerate() {
-        if i > 0 {
-            out.push(b'&');
-        }
-        quote_plus(k, &mut out);
-        out.push(b'=');
-        quote_plus(v, &mut out);
-    }
-    out
-}
-
-fn quote_plus(s: &str, out: &mut Vec<u8>) {
-    for &b in s.as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => out.push(b),
-            b' ' => out.push(b'+'),
-            _ => out.extend_from_slice(format!("%{b:02X}").as_bytes()),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testkit::{RULES, Script, context, dirs_in, scratch, ts};
     use hw_contract::model::{Account, AccountKey, AccountSource, Label};
 
-    fn home(provider: ProviderId, dir: &std::path::Path, omarchy: bool) -> AccountHome {
+    fn home(provider: ProviderId, dir: &std::path::Path) -> AccountHome {
         AccountHome {
             provider,
             home: dir.to_path_buf(),
@@ -217,67 +181,79 @@ mod tests {
                 source: AccountSource::Default,
                 primary: true,
             },
-            omarchy,
         }
     }
 
-    #[test]
-    fn form_encoding_is_quote_plus() {
-        assert_eq!(
-            form(&[("a b", "x/y+z"), ("k", "~_.-é")]),
-            b"a+b=x%2Fy%2Bz&k=~_.-%C3%A9"
-        );
-    }
-
-    /// 037c: a registry Claude account whose sign-in is at its `login` takes Claude
-    /// Code's lock there (where Claude Code run on that login takes it) and Omarchy's
-    /// lock at its `home`; an account with no sign-in file takes none (fail closed).
+    /// 037d (vm-agy Part B 5): Claude's locks are about the folder that holds the
+    /// sign-in, never the registry `home`: Claude Code's `<login resolved>.lock` outside
+    /// (the canonical folder plus `.lock`, as Claude Code and Omarchy's switch take it),
+    /// `<login>/.oauth_refresh.lock` inside; an account with no sign-in file takes none
+    /// (fail closed).
     #[test]
     fn a_claude_login_elsewhere_is_locked_where_it_is() {
         let s = scratch("rf-login");
         let h = s.join("accounts/work");
         let login = s.join("home/.claude");
-        let mut a = home(ProviderId::Claude, &h, true);
+        std::fs::create_dir_all(&login).unwrap();
+        let mut a = home(ProviderId::Claude, &h);
         a.files = vec![login.join(crate::claude::CREDENTIALS_FILE)];
+        let canon = std::fs::canonicalize(&login).unwrap();
         assert_eq!(
             tool_locks(&a),
             vec![
-                ToolLock::omarchy_home(&h).unwrap(),
+                ToolLock::omarchy_home(&canon).unwrap(),
                 ToolLock::claude_refresh(&login)
             ]
+        );
+        // The login through a link: the outer lock is the resolved folder's.
+        std::os::unix::fs::symlink(&login, s.join("login-link")).unwrap();
+        a.files = vec![s.join("login-link").join(crate::claude::CREDENTIALS_FILE)];
+        assert_eq!(
+            tool_locks(&a),
+            vec![
+                ToolLock::omarchy_home(&canon).unwrap(),
+                ToolLock::claude_refresh(&s.join("login-link"))
+            ]
+        );
+        // Omarchy's unseated primary: `.primary.lock` next to it, not `~/.claude.lock`.
+        let primary = s.join("state/accounts/claude/.primary");
+        a.home = s.join("home/.claude");
+        a.files = vec![primary.join(crate::claude::CREDENTIALS_FILE)];
+        assert_eq!(
+            tool_locks(&a)[0].path,
+            s.join("state/accounts/claude/.primary.lock")
         );
         a.files.clear();
         assert!(tool_locks(&a).is_empty());
     }
 
-    /// The fixed lock order, and fail closed: Codex has no tool lock of its own.
+    /// The fixed lock order, and fail closed: Codex and Grok take none (037 decision 14:
+    /// they are never refreshed).
     #[test]
     fn lock_order_and_fail_closed() {
         let s = scratch("rf-order");
         let h = s.join("home/.claude");
         std::fs::create_dir_all(&h).unwrap();
-        let claude = tool_locks(&home(ProviderId::Claude, &h, true));
+        let canon = std::fs::canonicalize(&h).unwrap();
         assert_eq!(
-            claude,
+            tool_locks(&home(ProviderId::Claude, &h)),
             vec![
-                ToolLock::omarchy_home(&h).unwrap(),
+                ToolLock::omarchy_home(&canon).unwrap(),
                 ToolLock::claude_refresh(&h)
             ]
         );
-        assert_eq!(
-            tool_locks(&home(ProviderId::Claude, &h, false)),
-            vec![ToolLock::claude_refresh(&h)]
-        );
-        assert!(tool_locks(&home(ProviderId::Codex, &h, false)).is_empty());
+        for p in [ProviderId::Codex, ProviderId::Grok] {
+            assert!(tool_locks(&home(p, &h)).is_empty());
+        }
         let d = dirs_in(&s);
         let t = Script::default();
         let ctx = context(&t, &d, ts("2027-01-15T00:00:00Z"), &[ProviderId::Codex]);
         assert_eq!(
-            take(&ctx, &home(ProviderId::Codex, &h, false)).err(),
+            take(&ctx, &home(ProviderId::Codex, &h)).err(),
             Some(LockFail::Unsafe)
         );
         // Both locks held, both removed again when dropped.
-        let held = take(&ctx, &home(ProviderId::Claude, &h, true)).unwrap();
+        let held = take(&ctx, &home(ProviderId::Claude, &h)).unwrap();
         assert!(held.still_held());
         assert!(h.join(".oauth_refresh.lock").is_dir());
         assert!(s.join("home/.claude.lock").is_dir());
@@ -297,7 +273,7 @@ mod tests {
         let t = Script::default();
         let ctx = context(&t, &d, ts("2027-01-15T00:00:00Z"), &[ProviderId::Claude]);
         assert_eq!(
-            take(&ctx, &home(ProviderId::Claude, &h, false)).err(),
+            take(&ctx, &home(ProviderId::Claude, &h)).err(),
             Some(LockFail::Unsafe)
         );
         std::fs::remove_file(h.join(".oauth_refresh.lock")).unwrap();
@@ -315,7 +291,7 @@ mod tests {
             &[ProviderId::Claude],
         );
         assert_eq!(
-            take(&ctx, &home(ProviderId::Claude, &h, false)).err(),
+            take(&ctx, &home(ProviderId::Claude, &h)).err(),
             Some(LockFail::Unsafe)
         );
         // A fresh lock held by another process: busy after the timeout.
@@ -327,7 +303,7 @@ mod tests {
             ..RULES
         };
         assert_eq!(
-            take(&ctx, &home(ProviderId::Claude, &h, false)).err(),
+            take(&ctx, &home(ProviderId::Claude, &h)).err(),
             Some(LockFail::Busy)
         );
         assert!(h.join(".oauth_refresh.lock").is_dir(), "never removed");

@@ -1,14 +1,16 @@
 //! Codex tests: the 1.x cases (tests/test_codex_provider.py, test_auth.py) and the 2.0
-//! rules (read-only default, fail closed without a lock, keyring read only).
+//! rules (read-only always, 037 decision 14; keyring read only).
 use super::*;
-use crate::testkit::{Answer, RULES, Script, context, dirs_in, json_reply, jwt, scratch, ts};
+use crate::testkit::{Answer, Script, context, dirs_in, json_reply, jwt, scratch, ts};
+use hw_contract::catalog::ProviderId;
 use hw_contract::vocab::PAUSED;
 use hw_core::discovery::EnvValues;
 use hw_core::keyring::KeyringLookup;
 use hw_core::storage::XdgDirs;
-use hw_core::transport::{Method, NetError};
+use hw_core::transport::Method;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 const NOW: &str = "2027-01-15T00:00:00Z";
@@ -46,14 +48,12 @@ struct Fx {
     path: PathBuf,
 }
 
-/// `~/.codex/auth.json` (the second default candidate); `omarchy`: a home Omarchy lists
-/// (its `<home>.lock` makes a refresh possible).
-fn fx(tag: &str, text: &str, omarchy: bool) -> Fx {
+/// `~/.codex/auth.json` (the second default candidate).
+fn fx(tag: &str, text: &str) -> Fx {
     let s = scratch(tag);
     let h = s.join("home");
     std::fs::create_dir_all(h.join(".codex")).unwrap();
-    let mut home = crate::run::accounts(ProviderId::Codex, &NoEnv, Some(&h)).remove(0);
-    home.omarchy = omarchy;
+    let home = crate::run::accounts(ProviderId::Codex, &NoEnv, Some(&h)).remove(0);
     let path = h.join(".codex/auth.json");
     write(&path, text);
     Fx {
@@ -68,38 +68,14 @@ fn write(path: &Path, text: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-fn saved(path: &Path) -> (String, String) {
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    (
-        v["tokens"]["access_token"].as_str().unwrap().to_owned(),
-        v["tokens"]["refresh_token"].as_str().unwrap().to_owned(),
-    )
-}
-
-/// The reading of a refresh that was not skipped.
-fn shown(s: Stop) -> Reading {
-    match s {
-        Stop::Shown(r) => *r,
-        Stop::Skipped => panic!("the refresh was skipped"),
-    }
-}
-
 fn msg_of(r: &Reading) -> &str {
     r.message.as_ref().map_or("", |m| m.as_str())
-}
-
-fn form_value(body: &[u8], name: &str) -> Option<String> {
-    let text = std::str::from_utf8(body).ok()?;
-    text.split('&').find_map(|kv| {
-        let (k, v) = kv.split_once('=')?;
-        (k == name).then(|| v.to_owned())
-    })
 }
 
 /// 1.x test_codex_fetch_maps_windows_plan_and_flex_balance (+ the golden numbers).
 #[test]
 fn maps_windows_plan_and_flex_balance() {
-    let f = fx("cx-map", &doc("cx-acc-1", "cx-ref-1", None), false);
+    let f = fx("cx-map", &doc("cx-acc-1", "cx-ref-1", None));
     let t = Script::default().on(Method::Get, USAGE_URL, vec![ok_usage()]);
     let r = fetch(&context(&t, &f.dirs, ts(NOW), &[]), &f.home);
     assert_eq!(r.status, Status::Ok);
@@ -156,7 +132,7 @@ fn maps_windows_plan_and_flex_balance() {
 /// 1.x test_codex_sets_account_header and test_codex_identifies_as_hearthwire.
 #[test]
 fn sets_account_header_and_user_agent() {
-    let f = fx("cx-hdr", &doc("cx-acc-1", "cx-ref-1", None), false);
+    let f = fx("cx-hdr", &doc("cx-acc-1", "cx-ref-1", None));
     let t = Script::default().on(Method::Get, USAGE_URL, vec![ok_usage()]);
     fetch(&context(&t, &f.dirs, ts(NOW), &[]), &f.home);
     let c = &t.calls()[0];
@@ -170,7 +146,7 @@ fn sets_account_header_and_user_agent() {
 /// test_codex_clamps_header_percent_below_zero.
 #[test]
 fn header_percents() {
-    let f = fx("cx-hdrpct", &doc("cx-acc-1", "cx-ref-1", None), false);
+    let f = fx("cx-hdrpct", &doc("cx-acc-1", "cx-ref-1", None));
     let body = serde_json::to_vec(&json!({"rate_limit": {"primary_window": {"limit_window_seconds": 18000}, "secondary_window": {"limit_window_seconds": 604_800}}})).unwrap();
     let t = Script::default().on(
         Method::Get,
@@ -189,7 +165,7 @@ fn header_percents() {
         r.windows.iter().map(|w| w.used_percent).collect::<Vec<_>>(),
         [Number::Float(17.25), Number::Float(68.0)]
     );
-    let f = fx("cx-hdrclamp", &doc("cx-acc-1", "cx-ref-1", None), false);
+    let f = fx("cx-hdrclamp", &doc("cx-acc-1", "cx-ref-1", None));
     let t = Script::default().on(
         Method::Get,
         USAGE_URL,
@@ -222,7 +198,7 @@ fn header_percents() {
 /// test_codex_api_key_only_document_is_detected.
 #[test]
 fn an_api_key_only_sign_in_sends_nothing() {
-    let f = fx("cx-key", r#"{"OPENAI_API_KEY":"sk-test"}"#, false);
+    let f = fx("cx-key", r#"{"OPENAI_API_KEY":"sk-test"}"#);
     let t = Script::default();
     let r = fetch(&context(&t, &f.dirs, ts(NOW), &[]), &f.home);
     assert_eq!(r.status, Status::Unauthenticated);
@@ -234,7 +210,7 @@ fn an_api_key_only_sign_in_sends_nothing() {
 /// Codex: both runs read).
 #[test]
 fn a_429_reports_its_retry_and_keeps_no_cooldown() {
-    let f = fx("cx-429", &doc("cx-acc-1", "cx-ref-1", None), false);
+    let f = fx("cx-429", &doc("cx-acc-1", "cx-ref-1", None));
     let t = Script::default().on(
         Method::Get,
         USAGE_URL,
@@ -257,7 +233,7 @@ fn a_429_reports_its_retry_and_keeps_no_cooldown() {
 /// test_codex_non_utf8_first_path_still_loads_second.
 #[test]
 fn candidates_in_order() {
-    let f = fx("cx-cand", &doc("cx-acc-1", "cx-ref-1", None), false);
+    let f = fx("cx-cand", &doc("cx-acc-1", "cx-ref-1", None));
     let first = f.home.files[0].clone();
     std::fs::create_dir_all(first.parent().unwrap()).unwrap();
     std::fs::write(&first, b"\xff\xfe{\"tokens\":{\"access_token\":\"x\"}}").unwrap();
@@ -277,521 +253,113 @@ fn candidates_in_order() {
     assert!(t.calls().is_empty());
 }
 
-/// 1.x test_load_codex_credentials_reads_nested_tokens, test_codex_jwt_expiration_wins
-/// _over_old_last_refresh, and the last_refresh age rule.
+/// 1.x test_load_codex_credentials_reads_nested_tokens: the nested tokens; `Debug` shows
+/// none of them.
 #[test]
-fn loads_tokens_and_needs_refresh() {
-    let c = Creds::parse(
-        Secret::new(doc("cx-acc-1", "cx-ref-1", Some("2026-05-30T10:00:00Z")).into_bytes()),
-        Source::File("/x".into()),
-    )
+fn loads_tokens() {
+    let c = Creds::parse(&Secret::new(
+        doc("cx-acc-1", "cx-ref-1", Some("2026-05-30T10:00:00Z")).into_bytes(),
+    ))
     .unwrap();
     assert_eq!(c.access.expose(), "cx-acc-1");
+    assert_eq!(c.refresh.expose(), "cx-ref-1");
     assert_eq!(c.account_id.expose(), "acct-uuid-1");
-    assert_eq!(c.last_refresh.as_deref(), Some("2026-05-30T10:00:00Z"));
-    assert!(!format!("{c:?}").contains("cx-acc-1"));
-    let now = ts(NOW);
-    assert!(c.needs_refresh(now), "an old last_refresh without a JWT");
-    let mk = |access: String, last: Option<&str>| {
-        Creds::parse(
-            Secret::new(doc(&access, "r", last).into_bytes()),
-            Source::File("/x".into()),
-        )
-        .unwrap()
-    };
-    assert!(!mk(jwt(NOW_S + 3600), Some("2020-01-01T00:00:00Z")).needs_refresh(now));
-    assert!(mk(jwt(NOW_S + 60), None).needs_refresh(now));
-    assert!(!mk("opaque".into(), Some("2027-01-14T00:00:00Z")).needs_refresh(now));
-    assert!(!mk("opaque".into(), None).needs_refresh(now));
+    for shown in [format!("{c:?}"), format!("{c:#?}")] {
+        for secret in ["cx-acc-1", "cx-ref-1", "acct-uuid-1"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+    }
+    assert!(Creds::parse(&Secret::new(b"{}".to_vec())).is_none());
 }
 
-/// 037 decision 3 + plan Q4: without a lock of Codex's own and outside Omarchy's
-/// registry, no refresh even with `--refresh=codex`: paused, nothing sent, the file
-/// untouched. A token past its expiry is paused with no request at all.
+/// 037 decision 14 (vm-agy Part B 5: no lock for Codex anywhere): Codex is never
+/// refreshed, with or without `--refresh=codex`, in or out of Omarchy's registry, from a
+/// file or the keyring. The read-only rule (decision 5) in every case: a token whose
+/// expiry has not passed (also one inside 1.x's 5-minute refresh window, or one with a
+/// month-old `last_refresh`) is sent for the one usage GET and reads `ok`; an expired one
+/// is paused with no request at all; a refused one is paused after its one GET (with no
+/// refresh token: "Token expired"). Only GETs to the usage URL, ever; the file and
+/// Omarchy's `<home>.lock` path untouched; the refresh host is not in `HOSTS`.
 #[test]
-fn without_a_lock_codex_never_refreshes() {
+fn codex_is_never_refreshed() {
+    assert_eq!(HOSTS.hosts, ["chatgpt.com"]);
+    let only_usage_gets = |t: &Script, n: usize| {
+        let calls = t.calls();
+        assert_eq!(calls.len(), n, "{calls:?}");
+        assert!(
+            calls
+                .iter()
+                .all(|c| c.method == Method::Get && c.url == USAGE_URL),
+            "{calls:?}"
+        );
+    };
     for refresh in [&[][..], &[ProviderId::Codex]] {
-        let f = fx(
-            "cx-closed",
-            &doc(&jwt(NOW_S - 60), "old-refresh", None),
-            false,
-        );
-        let before = std::fs::read(&f.path).unwrap();
-        let t = Script::default();
-        let r = fetch(&context(&t, &f.dirs, ts(NOW), refresh), &f.home);
-        assert_eq!((r.status, msg_of(&r)), (Status::Paused, PAUSED));
-        assert_eq!(r.failure_kind, Some(FailureKind::Authentication));
-        assert!(t.calls().is_empty());
-        assert_eq!(std::fs::read(&f.path).unwrap(), before);
-        // A refused token: paused, the refresh token never sent.
-        let f = fx(
-            "cx-closed401",
-            &doc(&jwt(NOW_S + 3600), "old-refresh", None),
-            false,
-        );
-        let t = Script::default().on(Method::Get, USAGE_URL, vec![json_reply(401, &json!({}))]);
-        let r = fetch(&context(&t, &f.dirs, ts(NOW), refresh), &f.home);
-        assert_eq!(r.status, Status::Paused);
-        assert_eq!(t.count(Method::Post, REFRESH_URL), 0);
-    }
-}
-
-/// How a skipped refresh comes about (037 decision 5): each is one skip branch.
-#[derive(Debug, Clone, Copy)]
-enum Skip {
-    /// A home outside Omarchy's registry: Codex has no lock of its own.
-    NotInRegistry,
-    /// A home Omarchy lists, but a link is planted at its `<home>.lock`.
-    UnsafeLock,
-    /// A keyring sign-in (never refreshed: 2.0 does not write the keyring).
-    Keyring,
-}
-
-/// One `fetch` with `--refresh=codex`, an access token expiring at `exp` and the usage
-/// answer `usage`, where the refresh is skipped as `skip` says. Nothing is ever posted,
-/// written or locked.
-fn skipped_refresh(skip: Skip, exp: i64, usage: Answer) -> (Reading, Script) {
-    let text = doc(&jwt(exp), "old-refresh", None);
-    let f = match skip {
-        Skip::Keyring => fx("cx-skip-kr", "", true),
-        Skip::NotInRegistry => fx("cx-skip-reg", &text, false),
-        Skip::UnsafeLock => fx("cx-skip-lock", &text, true),
-    };
-    let lock = hw_core::lock::omarchy_home_lock(&f.home.home).unwrap();
-    let elsewhere = f.home.home.with_file_name("elsewhere");
-    if matches!(skip, Skip::UnsafeLock) {
-        std::os::unix::fs::symlink(&elsewhere, &lock).unwrap();
-    }
-    let keys = Keys(Mutex::new(vec![]), Mutex::new(vec![]));
-    if matches!(skip, Skip::Keyring) {
-        std::fs::remove_file(&f.path).unwrap();
-        keys.0.lock().unwrap().push(Some(text.into_bytes()));
-    }
-    let before = std::fs::read(&f.path).ok();
-    let t = Script::default().on(Method::Get, USAGE_URL, vec![usage]);
-    let mut ctx = context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]);
-    ctx.keyring = &keys;
-    let r = fetch(&ctx, &f.home);
-    assert_eq!(
-        t.count(Method::Post, REFRESH_URL),
-        0,
-        "{skip:?}: no refresh POST"
-    );
-    assert_eq!(
-        std::fs::read(&f.path).ok(),
-        before,
-        "{skip:?}: file untouched"
-    );
-    let at_lock = std::fs::symlink_metadata(&lock);
-    match skip {
-        Skip::UnsafeLock => assert!(at_lock.unwrap().file_type().is_symlink()),
-        _ => assert!(at_lock.is_err(), "{skip:?}: no lock folder"),
-    }
-    assert!(
-        !elsewhere.exists(),
-        "{skip:?}: nothing made through the link"
-    );
-    if matches!(skip, Skip::Keyring) {
-        assert_eq!(keys.1.lock().unwrap().len(), 1, "no second keyring lookup");
-    }
-    (r, t)
-}
-
-const SKIPS: [Skip; 3] = [Skip::NotInRegistry, Skip::UnsafeLock, Skip::Keyring];
-
-/// 037 decision 5 (review M1): a skipped refresh falls back to the read-only rule. With
-/// `--refresh=codex` and a JWT still valid for 60 s (inside the refresh window), each
-/// skip branch sends one usage GET with that token and reads `ok`. Refresh on is never
-/// worse than refresh off.
-#[test]
-fn a_skipped_refresh_still_uses_a_valid_token() {
-    for skip in SKIPS {
-        let (r, t) = skipped_refresh(skip, NOW_S + 60, ok_usage());
-        assert_eq!(r.status, Status::Ok, "{skip:?}");
-        assert_eq!(t.count(Method::Get, USAGE_URL), 1, "{skip:?}");
-        let sent = t.calls()[0].header("Authorization").unwrap().to_owned();
-        assert_eq!(sent, format!("Bearer {}", jwt(NOW_S + 60)), "{skip:?}");
-    }
-}
-
-/// The other half: an expired JWT is paused with no request at all; a valid token the
-/// server refuses is paused, its refresh token never sent.
-#[test]
-fn a_skipped_refresh_pauses_only_a_lapsed_token() {
-    for skip in SKIPS {
-        let (r, t) = skipped_refresh(skip, NOW_S - 1, ok_usage());
-        assert_eq!((r.status, msg_of(&r)), (Status::Paused, PAUSED), "{skip:?}");
-        assert_eq!(r.failure_kind, Some(FailureKind::Authentication));
-        assert!(t.calls().is_empty(), "{skip:?}");
-        let (r, t) = skipped_refresh(skip, NOW_S + 3600, json_reply(401, &json!({})));
-        assert_eq!((r.status, msg_of(&r)), (Status::Paused, PAUSED), "{skip:?}");
-        assert_eq!(t.count(Method::Get, USAGE_URL), 1, "{skip:?}");
-    }
-}
-
-/// Read-only default (plan Q4) where a lock exists: a home in Omarchy's registry with
-/// refresh off is never refreshed: an expired token pauses, a refused one too, and the
-/// refresh token is never sent.
-#[test]
-fn with_a_lock_but_refresh_off_codex_never_refreshes() {
-    let f = fx(
-        "cx-ro-exp",
-        &doc(&jwt(NOW_S - 60), "old-refresh", None),
-        true,
-    );
-    let before = std::fs::read(&f.path).unwrap();
-    let t = Script::default();
-    let r = fetch(&context(&t, &f.dirs, ts(NOW), &[]), &f.home);
-    assert_eq!((r.status, msg_of(&r)), (Status::Paused, PAUSED));
-    assert!(t.calls().is_empty());
-    assert_eq!(std::fs::read(&f.path).unwrap(), before);
-    let f = fx(
-        "cx-ro-401",
-        &doc(&jwt(NOW_S + 3600), "old-refresh", None),
-        true,
-    );
-    let t = Script::default().on(Method::Get, USAGE_URL, vec![json_reply(401, &json!({}))]);
-    let r = fetch(&context(&t, &f.dirs, ts(NOW), &[]), &f.home);
-    assert_eq!(r.status, Status::Paused);
-    assert_eq!(t.count(Method::Post, REFRESH_URL), 0);
-}
-
-/// 2.0 (036 audit N2, 037 rule 5): Omarchy's lock taken over during the POST (another
-/// folder at `<home>.lock`) means nothing is written, even though the file did not change.
-#[test]
-fn a_lost_lock_writes_nothing() {
-    let f = fx("cx-lost", &doc(&jwt(NOW_S - 60), "old-refresh", None), true);
-    let before = std::fs::read(&f.path).unwrap();
-    let lock = f.home.home.with_file_name(".codex.lock");
-    let t = Script::default().on(
-        Method::Post,
-        REFRESH_URL,
-        vec![json_reply(
-            200,
-            &json!({"access_token": "new-access", "refresh_token": "new-refresh"}),
-        )],
-    );
-    *t.before.lock().unwrap() = Some(Box::new(move |s: &crate::testkit::Seen| {
-        if s.method == Method::Post {
-            std::fs::remove_dir(&lock).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            std::fs::create_dir(&lock).unwrap();
+        for keyring in [false, true] {
+            let case = |tag: &str, text: String, usage: Option<Answer>| {
+                let f = fx(tag, &text);
+                let keys = Keys(Mutex::new(vec![]), Mutex::new(vec![]));
+                if keyring {
+                    std::fs::remove_file(&f.path).unwrap();
+                    keys.0.lock().unwrap().push(Some(text.into_bytes()));
+                }
+                let before = std::fs::read(&f.path).ok();
+                let t = match usage {
+                    Some(a) => Script::default().on(Method::Get, USAGE_URL, vec![a]),
+                    None => Script::default(),
+                };
+                let r = {
+                    let mut ctx = context(&t, &f.dirs, ts(NOW), refresh);
+                    ctx.keyring = &keys;
+                    fetch(&ctx, &f.home)
+                };
+                assert_eq!(std::fs::read(&f.path).ok(), before, "{tag}: written");
+                let lock = hw_core::lock::omarchy_home_lock(&f.home.home).unwrap();
+                assert!(std::fs::symlink_metadata(&lock).is_err(), "{tag}: a lock");
+                assert!(!f.home.home.join(".oauth_refresh.lock").exists());
+                (r, t)
+            };
+            let why = format!("refresh {refresh:?}, keyring {keyring}");
+            for (tag, access, last) in [
+                ("cx-ro-valid", jwt(NOW_S + 3600), None),
+                ("cx-ro-window", jwt(NOW_S + 60), None),
+                (
+                    "cx-ro-old",
+                    "opaque".to_owned(),
+                    Some("2026-01-01T00:00:00Z"),
+                ),
+            ] {
+                let (r, t) = case(tag, doc(&access, "old-refresh", last), Some(ok_usage()));
+                assert_eq!(r.status, Status::Ok, "{tag} {why}");
+                only_usage_gets(&t, 1);
+                assert_eq!(
+                    t.calls()[0].header("Authorization"),
+                    Some(format!("Bearer {access}").as_str()),
+                    "{tag} {why}"
+                );
+            }
+            let (r, t) = case("cx-ro-exp", doc(&jwt(NOW_S - 1), "old-refresh", None), None);
+            assert_eq!((r.status, msg_of(&r)), (Status::Paused, PAUSED), "{why}");
+            assert_eq!(r.failure_kind, Some(FailureKind::Authentication));
+            only_usage_gets(&t, 0);
+            let (r, t) = case(
+                "cx-ro-401",
+                doc(&jwt(NOW_S + 3600), "old-refresh", None),
+                Some(json_reply(401, &json!({}))),
+            );
+            assert_eq!((r.status, msg_of(&r)), (Status::Paused, PAUSED), "{why}");
+            only_usage_gets(&t, 1);
+            let (r, t) = case(
+                "cx-ro-401-none",
+                doc(&jwt(NOW_S + 3600), "", None),
+                Some(json_reply(403, &json!({}))),
+            );
+            assert_eq!(
+                (r.status, msg_of(&r)),
+                (Status::Unauthenticated, TOKEN_EXPIRED),
+                "{why}"
+            );
+            only_usage_gets(&t, 1);
         }
-    }));
-    let r = fetch(
-        &context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]),
-        &f.home,
-    );
-    assert_eq!(r.failure_kind, Some(FailureKind::Storage));
-    assert_eq!(std::fs::read(&f.path).unwrap(), before);
-    assert_eq!(t.count(Method::Get, USAGE_URL), 0);
-    // The successor's folder is not ours: left alone.
-    assert!(f.home.home.with_file_name(".codex.lock").is_dir());
-}
-
-/// 1.x test_codex_proactive_refresh_uses_exact_source_and_persists, under Omarchy's lock:
-/// the form body (quote_plus), the account header, the saved file (sorted keys, indent 2).
-#[test]
-fn a_proactive_refresh_under_the_omarchy_lock() {
-    let f = fx("cx-pro", &doc(&jwt(NOW_S + 60), "refresh +&", None), true);
-    let t = Script::default()
-        .on(Method::Post, REFRESH_URL, vec![json_reply(200, &json!({"access_token": "new-access", "refresh_token": "new-refresh", "id_token": "new-id"}))])
-        .on(Method::Get, USAGE_URL, vec![ok_usage()]);
-    let r = fetch(
-        &context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]),
-        &f.home,
-    );
-    assert_eq!(r.status, Status::Ok);
-    let c = t.calls();
-    assert_eq!(c[0].url, REFRESH_URL);
-    assert_eq!(
-        form_value(&c[0].body, "client_id").as_deref(),
-        Some(CLIENT_ID)
-    );
-    assert_eq!(
-        form_value(&c[0].body, "refresh_token").as_deref(),
-        Some("refresh+%2B%26")
-    );
-    assert_eq!(
-        form_value(&c[0].body, "grant_type").as_deref(),
-        Some("refresh_token")
-    );
-    assert_eq!(
-        c[0].header("Content-Type"),
-        Some("application/x-www-form-urlencoded")
-    );
-    assert_eq!(c[1].header("ChatGPT-Account-Id"), Some("acct-uuid-1"));
-    assert_eq!(c[1].header("Authorization"), Some("Bearer new-access"));
-    let text = std::fs::read_to_string(&f.path).unwrap();
-    assert_eq!(
-        text,
-        "{\n  \"OPENAI_API_KEY\": null,\n  \"auth_mode\": \"chatgpt\",\n  \"last_refresh\": \"2027-01-15T00:00:00Z\",\n  \"tokens\": {\n    \"access_token\": \"new-access\",\n    \"account_id\": \"acct-uuid-1\",\n    \"id_token\": \"new-id\",\n    \"refresh_token\": \"new-refresh\"\n  }\n}"
-    );
-    assert_eq!(
-        std::fs::metadata(&f.path).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    assert!(!f.home.home.with_file_name(".codex.lock").exists());
-}
-
-/// 1.x test_codex_known_refresh_failure_is_authentication_error (three codes).
-#[test]
-fn known_refresh_failures() {
-    for (body, sentence) in [
-        (
-            json!({"error": {"code": "refresh_token_reused"}}),
-            TOKEN_CONFLICT,
-        ),
-        (json!({"error": "refresh_token_expired"}), SESSION_EXPIRED),
-        (json!({"code": "refresh_token_invalidated"}), TOKEN_REVOKED),
-    ] {
-        let f = fx("cx-known", &doc(&jwt(NOW_S + 60), "r", None), true);
-        let t = Script::default().on(Method::Post, REFRESH_URL, vec![json_reply(400, &body)]);
-        let r = fetch(
-            &context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]),
-            &f.home,
-        );
-        assert_eq!(r.status, Status::Unauthenticated);
-        assert_eq!(msg_of(&r), sentence);
-    }
-    let f = fx("cx-known2", &doc(&jwt(NOW_S + 60), "r", None), true);
-    let t = Script::default().on(
-        Method::Post,
-        REFRESH_URL,
-        vec![json_reply(401, &json!({"error": "other"}))],
-    );
-    let r = fetch(
-        &context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]),
-        &f.home,
-    );
-    assert_eq!(msg_of(&r), "Codex token refresh failed (401).");
-}
-
-/// 1.x test_codex_concurrent_instances_send_one_refresh.
-#[test]
-fn concurrent_runs_send_one_refresh() {
-    let rotated = jwt(NOW_S + 7200);
-    let f = fx("cx-conc", &doc(&jwt(NOW_S + 60), "old-refresh", None), true);
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
-    let tx = Mutex::new(tx);
-    let t = Script::default()
-        .on(Method::Get, USAGE_URL, vec![ok_usage()])
-        .on(
-            Method::Post,
-            REFRESH_URL,
-            vec![json_reply(
-                200,
-                &json!({"access_token": rotated, "refresh_token": "new-refresh"}),
-            )],
-        );
-    *t.before.lock().unwrap() = Some(Box::new(move |s: &crate::testkit::Seen| {
-        if s.method == Method::Post {
-            let _ = tx.lock().unwrap().send(());
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-    }));
-    let (a, b) = std::thread::scope(|sc| {
-        let a = sc.spawn(|| {
-            fetch(
-                &context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]),
-                &f.home,
-            )
-        });
-        rx.recv().unwrap();
-        let b = sc.spawn(|| {
-            fetch(
-                &context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]),
-                &f.home,
-            )
-        });
-        (a.join().unwrap(), b.join().unwrap())
-    });
-    assert_eq!((a.status, b.status), (Status::Ok, Status::Ok));
-    let calls = t.calls();
-    assert_eq!(calls.iter().filter(|c| c.method == Method::Post).count(), 1);
-    let bearers: Vec<_> = calls
-        .iter()
-        .filter(|c| c.method == Method::Get)
-        .map(|c| c.header("Authorization").unwrap().to_owned())
-        .collect();
-    assert_eq!(
-        bearers,
-        [format!("Bearer {rotated}"), format!("Bearer {rotated}")]
-    );
-    assert_eq!(saved(&f.path), (rotated, "new-refresh".into()));
-}
-
-/// 1.x test_codex_uses_tokens_rotated_before_lock_without_posting.
-#[test]
-fn tokens_rotated_before_the_lock_are_used() {
-    let f = fx("cx-rot", &doc(&jwt(NOW_S + 60), "old-refresh", None), true);
-    let t = Script::default();
-    let ctx = context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]);
-    let old = load_file(&f.path, &ctx).unwrap();
-    let fresh = jwt(NOW_S + 3600);
-    write(&f.path, &doc(&fresh, "cli-refresh", None));
-    let live = refresh(&ctx, &f.home, &old, false).unwrap();
-    assert_eq!(live.access.expose(), &fresh);
-    assert!(t.calls().is_empty());
-}
-
-/// 1.x test_codex_failed_save_is_storage_error_after_one_post.
-#[test]
-fn compare_before_write_keeps_the_other_writer() {
-    let expiring = jwt(NOW_S + 60);
-    let f = fx("cx-cbw", &doc(&expiring, "old-refresh", None), true);
-    let path = f.path.clone();
-    let e2 = expiring.clone();
-    let t = Script::default().on(
-        Method::Post,
-        REFRESH_URL,
-        vec![json_reply(
-            200,
-            &json!({"access_token": jwt(NOW_S + 7200), "refresh_token": "new-refresh"}),
-        )],
-    );
-    *t.before.lock().unwrap() = Some(Box::new(move |s: &crate::testkit::Seen| {
-        if s.method == Method::Post {
-            write(&path, &doc(&e2, "cli-refresh", None));
-        }
-    }));
-    let r = fetch(
-        &context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]),
-        &f.home,
-    );
-    assert_eq!(
-        (r.status, r.failure_kind),
-        (Status::Error, Some(FailureKind::Storage))
-    );
-    assert_eq!(msg_of(&r), NOT_UPDATED);
-    assert_eq!(t.count(Method::Post, REFRESH_URL), 1);
-    assert_eq!(t.count(Method::Get, USAGE_URL), 0);
-    assert_eq!(saved(&f.path), (expiring, "cli-refresh".into()));
-}
-
-/// 1.x test_codex_lock_timeout_is_transient_without_posting (Omarchy holds its lock).
-/// 037a review L1 (1.x kept): a refresh POST answered with a 3xx is 1.x's "Codex token
-/// refresh failed (302).", the file untouched, the refresh token not sent again.
-#[test]
-fn a_redirected_refresh_is_a_failed_refresh() {
-    let f = fx("cx-302", &doc(&jwt(NOW_S - 60), "old-refresh", None), true);
-    let before = std::fs::read(&f.path).unwrap();
-    let t = Script::default().on(
-        Method::Post,
-        REFRESH_URL,
-        vec![Answer::Reply(302, vec![], vec![])],
-    );
-    let ctx = context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]);
-    let r = fetch(&ctx, &f.home);
-    assert_eq!(
-        (r.status, r.failure_kind, msg_of(&r)),
-        (
-            Status::Error,
-            Some(FailureKind::Transient),
-            "Codex token refresh failed (302)."
-        )
-    );
-    assert_eq!(std::fs::read(&f.path).unwrap(), before);
-    assert_eq!(fetch(&ctx, &f.home).status, Status::Unauthenticated);
-    assert_eq!(t.count(Method::Post, REFRESH_URL), 1);
-    assert_eq!(t.count(Method::Get, USAGE_URL), 0);
-}
-
-#[test]
-fn a_held_lock_is_transient_without_posting() {
-    let f = fx("cx-busy", &doc(&jwt(NOW_S + 60), "old-refresh", None), true);
-    std::fs::create_dir(f.home.home.with_file_name(".codex.lock")).unwrap();
-    let t = Script::default();
-    let mut ctx = context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]);
-    ctx.lock_rules = hw_core::lock::MkdirRules {
-        stale: std::time::Duration::from_secs(60),
-        ..RULES
-    };
-    let r = fetch(&ctx, &f.home);
-    assert_eq!(
-        (r.status, r.failure_kind),
-        (Status::Error, Some(FailureKind::Transient))
-    );
-    assert_eq!(msg_of(&r), BEING_REFRESHED);
-    assert!(t.calls().is_empty());
-}
-
-/// 1.x test_codex_never_sends_the_same_refresh_token_twice (the same login reachable
-/// through both candidate files).
-#[test]
-fn never_sends_the_same_refresh_token_twice() {
-    let f = fx(
-        "cx-twice",
-        &doc(&jwt(NOW_S + 3600), "old-refresh", None),
-        true,
-    );
-    let first = f.home.files[0].clone();
-    std::fs::create_dir_all(first.parent().unwrap()).unwrap();
-    std::fs::copy(&f.path, &first).unwrap();
-    let t = Script::default()
-        .on(Method::Get, USAGE_URL, vec![json_reply(401, &json!({}))])
-        .on(Method::Post, REFRESH_URL, vec![json_reply(503, &json!({}))]);
-    let ctx = context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]);
-    let a = fetch(&ctx, &f.home);
-    let b = fetch(&ctx, &f.home);
-    assert_eq!(a.failure_kind, Some(FailureKind::Transient));
-    assert_eq!(b.status, Status::Unauthenticated);
-    assert_eq!(t.count(Method::Post, REFRESH_URL), 1);
-}
-
-/// 1.x logout / unreadable / switch to an API key at the re-read.
-#[test]
-fn the_reread_under_the_lock() {
-    type Case<'a> = (
-        &'a str,
-        Option<&'a [u8]>,
-        Status,
-        Option<FailureKind>,
-        &'a str,
-    );
-    let cases: [Case<'_>; 3] = [
-        (
-            "gone",
-            None,
-            Status::Unauthenticated,
-            Some(FailureKind::Authentication),
-            NOT_LOGGED_IN,
-        ),
-        (
-            "bad",
-            Some(b"\xff\xfe not utf-8"),
-            Status::Error,
-            Some(FailureKind::Storage),
-            NOT_UPDATED,
-        ),
-        (
-            "key",
-            Some(br#"{"OPENAI_API_KEY":"sk-test"}"#),
-            Status::Unauthenticated,
-            Some(FailureKind::Authentication),
-            API_KEY,
-        ),
-    ];
-    for (tag, after, status, kind, sentence) in cases {
-        let f = fx(
-            &format!("cx-reread-{tag}"),
-            &doc(&jwt(NOW_S + 60), "old-refresh", None),
-            true,
-        );
-        let t = Script::default();
-        let ctx = context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]);
-        let old = load_file(&f.path, &ctx).unwrap();
-        match after {
-            None => std::fs::remove_file(&f.path).unwrap(),
-            Some(b) => std::fs::write(&f.path, b).unwrap(),
-        }
-        let r = shown(refresh(&ctx, &f.home, &old, false).unwrap_err());
-        assert_eq!(
-            (r.status, r.failure_kind, msg_of(&r)),
-            (status, kind, sentence),
-            "{tag}"
-        );
-        assert!(t.calls().is_empty());
     }
 }
 
@@ -817,8 +385,7 @@ impl KeyringLookup for Keys {
 }
 
 /// 1.x test_secret_tool_uses_codex_service_account_and_stdin (the lookup half: 2.0 never
-/// stores) and test_codex_keyring_lookup_failure_at_reread_is_storage_error (2.0: a
-/// keyring sign-in is never refreshed, so the second lookup never happens).
+/// stores; a keyring sign-in is never refreshed, so one lookup per run).
 #[test]
 fn the_keyring_is_read_only() {
     let s = scratch("cx-keyring");
@@ -839,50 +406,20 @@ fn the_keyring_is_read_only() {
     assert_eq!(looked[0][1].0, "username");
     assert!(looked[0][1].1.starts_with("cli|") && looked[0][1].1.len() == 4 + 16);
     assert_eq!(looked[0][1].1, keyring_username(&home.home));
-    // An expired keyring sign-in with refresh on (and a lock): never refreshed, paused
-    // (an expiring one is still read: `a_skipped_refresh_still_uses_a_valid_token`).
+    // An expired keyring sign-in with refresh on: never refreshed, paused, one lookup.
     let keys = Keys(
         Mutex::new(vec![Some(
             doc(&jwt(NOW_S - 60), "cx-ref-1", None).into_bytes(),
         )]),
         Mutex::new(vec![]),
     );
-    let mut h2 = home;
-    h2.omarchy = true;
     let t = Script::default();
     let mut ctx = context(&t, &dirs, ts(NOW), &[ProviderId::Codex]);
     ctx.keyring = &keys;
-    let r = fetch(&ctx, &h2);
+    let r = fetch(&ctx, &home);
     assert_eq!(r.status, Status::Paused);
     assert!(t.calls().is_empty());
     assert_eq!(keys.1.lock().unwrap().len(), 1);
-}
-
-/// 036 decision (maybe used) for Codex: no answer, nothing new in the file: transient,
-/// the token never sent again.
-#[test]
-fn a_refresh_without_an_answer_is_maybe_used() {
-    let f = fx(
-        "cx-maybe",
-        &doc(&jwt(NOW_S + 60), "old-refresh", None),
-        true,
-    );
-    let before = std::fs::read(&f.path).unwrap();
-    let t = Script::default().on(
-        Method::Post,
-        REFRESH_URL,
-        vec![Answer::Fail(NetError::CutShort)],
-    );
-    let ctx = context(&t, &f.dirs, ts(NOW), &[ProviderId::Codex]);
-    let r = fetch(&ctx, &f.home);
-    assert_eq!(
-        (r.status, r.failure_kind),
-        (Status::Error, Some(FailureKind::Transient))
-    );
-    assert_eq!(msg_of(&r), WORDS.unreachable);
-    assert_eq!(std::fs::read(&f.path).unwrap(), before);
-    assert_eq!(fetch(&ctx, &f.home).status, Status::Unauthenticated);
-    assert_eq!(t.count(Method::Post, REFRESH_URL), 1);
 }
 
 #[test]

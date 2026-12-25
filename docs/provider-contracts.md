@@ -186,29 +186,40 @@ Accounts (2.0). Each provider lists, in this order:
    listed when it or one of its sign-in files exists, or when nothing else
    was found (so "Not logged in" still shows).
 3. Omarchy's registry,
-   `$XDG_STATE_HOME/omarchy/agents/accounts/<claude|codex|grok|agy>.json`
-   (else `~/.local/state/...`): `source: omarchy`. It is read only, as a
-   regular file of the current user, and only `home`, `label` and Claude's
-   `login` are taken. Tokens, emails and plans are never read. At most 16
-   accounts per file. A Claude account's sign-in is read at its `login`, not
-   at its `home`.
+   `$XDG_STATE_HOME/omarchy/agents/accounts/<claude|codex|grok>.json`
+   (else `~/.local/state/...`; Omarchy keeps no agy accounts): `source:
+   omarchy`. It is read only, as a regular file of the current user, and only
+   `home`, `label` and Claude's `login` are taken. Tokens, emails and plans
+   are never read. At most 16 accounts per file. `home` is the tool's own
+   folder; an empty `home` is Omarchy's primary account, `~/.claude`,
+   `~/.codex` or `~/.grok`, and marks that card `primary`. A Claude account's
+   sign-in is read at its `login` (where Omarchy keeps it now: `~/.claude` for
+   the seated account, `accounts/claude/.primary` for an unseated primary),
+   not at its `home`. Claude's registry is read under Omarchy's registry lock
+   `accounts/.claude.lock`, a shared `flock` as Omarchy's own usage collector
+   takes it: while an account switch holds it the read waits up to 5 seconds,
+   then the run lists no registry accounts. A lock file that is not a regular
+   file of the current user means no registry accounts too; no lock file at
+   all is read without one. Codex and Grok registries are read without a lock
+   (Omarchy's readers take none).
 
-The same folder found twice is one account. A registry entry for a folder
-already listed gives it the registry label and `source: omarchy`. It keeps
-its place and its `primary`. Omarchy's `<home>.lock` is then taken before a
-refresh. Two Claude accounts whose sign-in file is in the same folder are
-one account too: a registry entry joined that way gives the listed account
-its label, `source: omarchy` and its own `home` (the one Omarchy's lock is
-about). v3 lists and reads every account. v2 lists one entry per provider:
-the first, which is the account 1.x read, and reads only that one, so no
-other account's token is sent and no other `agy` is started.
+Joins, in two passes, so the registry's order does not matter:
 
-Provisional (037c review M4): what Omarchy's registry `home` and `login`
-mean comes from our own notes on Omarchy, not yet from Omarchy's installed
-`omarchy-agent-account-state` and `omarchy-agent-usage-agy`. Above all, an
-`agy.json` `home` is taken as agy's own folder (`~/.gemini/antigravity-cli`),
-not as a HOME-like folder that holds it. A read-only look at those scripts
-in an Omarchy lab VM confirms or corrects this before task 038 relies on it.
+1. The same folder found twice is one account. A registry entry for a folder
+   already listed gives it the registry label and `source: omarchy` (so the
+   default card carries the primary's label), makes it `primary` when the
+   entry is the primary, and keeps its place. For Claude the card's sign-in
+   is then read at the entry's `login`. So after a switch the primary's card
+   (keyed by `~/.claude`) reads `accounts/claude/.primary`, and the seated
+   account's card (keyed by its own `home`) reads `~/.claude`: two cards.
+2. Two Claude accounts whose sign-in file is in the same folder are one
+   account: a registry entry joined that way gives an unmarked card its
+   label and `source: omarchy`. The card keeps its own folder.
+
+v3 lists and reads every account. v2 lists one entry per provider, the
+account 1.x read (the env or the default folder, without the registry), and
+reads only that one, so no other account's token is sent and no other `agy`
+is started.
 
 `providers[].windows[]`:
 
@@ -462,6 +473,13 @@ Not logged in. Run `grok login`.
 Grok is being refreshed by another process. Try again shortly.
 ```
 
+The 2.0 helper never refreshes Codex or Grok, so it never shows their
+refresh sentences: Codex's "Session expired", "Token conflict", "Token
+revoked", "credentials could not be updated" and "is being refreshed", and
+Grok's "could not refresh its session", "credentials could not be updated",
+"session expired" and "is being refreshed". They stay in the list for the 1.x
+helper.
+
 Antigravity:
 
 ```text
@@ -473,6 +491,7 @@ Antigravity returned unreadable usage data.
 Antigravity session expired. Sign in again.
 Install Antigravity's CLI.
 Not logged in. Sign in through Antigravity.
+Not logged in. Sign in through Antigravity. A sign-in kept in the desktop keyring needs the setting "Let Antigravity use the session bus".
 ```
 
 The five "returned unreadable usage data" sentences of Copilot, Cursor,
@@ -481,7 +500,8 @@ Devin, Grok and Antigravity, and "Install Antigravity's CLI.", are new in
 reply) reports `invalid_response` with the unreadable sentence; the
 provider's "response changed" sentence stays for an answer that was read
 but has the wrong shape. "Install Antigravity's CLI." is an `error` with no
-failure kind.
+failure kind. The keyring hint (new in 2.0) is the `unauthenticated` sentence
+of an agy that ran without the session bus and asked for a sign-in.
 
 Any provider, when its check fails unexpectedly (`transient`):
 
@@ -580,30 +600,36 @@ OAuth sign-ins, so its usage can't be read. Signing in again won't change
 this." The refresh token is not spent and the sign-in is left as it is.
 Any other `401`/`403` still tries one refresh.
 
+The 2.0 helper refreshes Claude only with `--refresh=claude` (read-only
+otherwise), and only under Claude Code's own locks, both about the folder that
+holds the sign-in (the account folder, or a registry account's `login`; never
+the registry `home`): `<folder resolved>.lock` (the canonical folder plus
+`.lock`, as Claude Code and Omarchy's account switch take it) outside,
+`<folder>/.oauth_refresh.lock` inside. A lock that cannot be taken safely
+skips the refresh and the read-only rule applies.
+
 ## Codex
 
 - Auth: `$CODEX_HOME/auth.json` exclusively when set; otherwise
   `~/.config/codex/auth.json`, `~/.codex/auth.json`, then Secret Service
   `Codex Auth`
 - Usage: `GET https://chatgpt.com/backend-api/wham/usage`
-- Refresh: `POST https://auth.openai.com/oauth/token`
+- Refresh (1.x only): `POST https://auth.openai.com/oauth/token`
 - Metrics: Session, Weekly, Spark, Spark Weekly, Credits
 
 API-key-only documents are detected but cannot read ChatGPT subscription
 usage.
 
-The 2.0 helper reads Codex read-only by default: an access token whose JWT
-expiry has passed is reported `paused` with no request, and so is a token the
-usage request refuses. It refreshes only with `--refresh=codex`, and only
-under a lock that is safe to take. Codex has no lock of its own, so that is
-Omarchy's account lock for the Codex home, taken only when Omarchy's registry
-lists that home. Otherwise, and always for a Secret Service sign-in (its new
-tokens could not be stored), the refresh is skipped and the read-only rule
-applies: a token that has not expired is still used. The 1.x `flock` rule
-described under Grok is not used by 2.0. Under the lock the refresh follows
-the rest of that rule: the source is re-read, at most one `POST` is sent per
-refresh token, and the result is written back with compare-before-write,
-only while the lock is still its own.
+The 2.0 helper never refreshes Codex. Codex has no lock of its own, and
+Omarchy takes none for it either, so nothing could keep a refresh from racing
+the `codex` CLI over a rotating refresh token. `--refresh=codex` is accepted
+and changes nothing. The read-only rule applies in every mode: an access token
+whose JWT expiry has not passed is sent for the usage request; one past it is
+reported `paused` with no request; a token the usage request refuses is
+`paused` too ("Token expired. Run `codex` to log in again." when there is no
+refresh token at all). The refresh token is never sent and the sign-in is
+never written, from a file or the Secret Service. The 2.0 helper's Codex hosts
+are the usage host only.
 
 ## Cursor
 
@@ -676,56 +702,98 @@ is missing; `0` means already expired).
 
 The derived access-token cache is documented in [Privacy](privacy.md).
 
-The 2.0 helper reads Antigravity only through its official CLI. It reads
-no Antigravity token, takes no client secret from the editor, sends
-nothing itself, and keeps no token cache. It runs
+The 2.0 helper reads Antigravity only through its official CLI (checked
+against a real `agy` 1.6.0 in an Omarchy lab VM, task 037). It reads no
+Antigravity token, takes no client secret from the editor, sends nothing
+itself, and keeps no token cache. It runs
 `agy -p /usage --output-format json --log-file /dev/null` (argv only, no
 shell), found on the user's search path (absolute folders only). Without it
-the provider reports "Install Antigravity's CLI." The account folder is
-agy's own `~/.gemini/antigravity-cli` (a registry account: its `home`). It
-must be a folder of the current user, otherwise "Not logged in. Sign in
-through Antigravity." The isolation:
+the provider reports "Install Antigravity's CLI." The one account folder is
+agy's own `~/.gemini/antigravity-cli` (Omarchy keeps no agy accounts and
+`$AGY_DIR` is not read). It must be a folder of the current user, otherwise
+"Not logged in. Sign in through Antigravity." and agy does not run. The
+isolation:
 
 - HOME is a new private scratch folder
   (`$XDG_RUNTIME_DIR/hearthwire/agy-<pid>-<n>/home`, 0700), removed after
   the run.
-- Its only link is `.gemini/antigravity-cli`, pointing to the account
-  folder. agy reads its own sign-in through the link. The helper never
-  opens or copies a file there.
+- It holds a link `.gemini/antigravity-cli` to the account folder. agy reads
+  its own sign-in through the link and writes there as it does when you run
+  it yourself (see [Privacy](privacy.md)). The helper never opens or copies a
+  file there.
 - The environment holds only `HOME`, `TMPDIR` and the four `XDG_*_HOME`
   (inside the scratch folder), `PATH` (first a folder with an `xdg-open`
   that does nothing, then the search path), `BROWSER` (that stub) and
   `DBUS_SESSION_BUS_ADDRESS=disabled:`. There is no display, no runtime
   folder and no SSH agent.
-- stdin is closed and stderr dropped. The run gets a new session and 30
-  seconds; then its whole process group is killed. At most 1 MiB of output
-  is read, and it is never printed or stored.
+- The session bus, opt-in: the setting "Let Antigravity use the session bus"
+  (`--session-bus=antigravity`; off by default, only `antigravity` is
+  accepted). A sign-in made on a desktop is kept in the keyring (Secret
+  Service `service=gemini`), and agy reads it only over the session bus and
+  only with its marker `~/.gemini/antigravity-unified-session` in its HOME.
+  With the setting on, `DBUS_SESSION_BUS_ADDRESS` is the helper's own when it
+  is exactly `unix:path=<socket>`, the socket is the current user's, below
+  `$XDG_RUNTIME_DIR` (no `..`, no link in its folder), else the run is as with
+  the setting off. Then the scratch HOME also holds a link
+  `.gemini/antigravity-unified-session` to that marker, when the marker is a
+  regular file of the current user (looked at without following a link; a
+  missing marker is not linked). The helper never opens the marker. With the
+  bus, agy can talk to desktop services; that is why it is off by default.
+- stdin is closed. stdout (at most 1 MiB) and stderr (at most 64 KiB) are
+  read into separate buffers; neither is ever printed or stored. The run gets
+  a new session and 30 seconds; then its whole process group is killed.
+- Not signed in, agy writes "Authentication required" on stderr and waits 60
+  seconds for a pasted code. That text (any case, either stream) ends the run
+  at once, with "Not logged in. Sign in through Antigravity. A sign-in kept in
+  the desktop keyring needs the setting "Let Antigravity use the session bus"."
+  without the bus, or "Not logged in. Sign in through Antigravity." with it.
 - When agy exits, its process group is killed and only what is already in
-  the pipe is read, for 200 ms: a process that left agy's session and keeps
-  the pipe open cannot turn an answer into a timeout.
+  the pipes is read, for 200 ms: a process that left agy's session and keeps
+  a pipe open cannot turn an answer into a timeout.
 - A usage run makes the helper adopt orphans (`PR_SET_CHILD_SUBREAPER`).
-  After every agy run, on a normal exit and at the deadline, what agy left
-  outside its group (a detached helper or server: in a group one of them
-  leads, or started with the run's own `HOME`) is killed and reaped. Other
-  children of the helper are left. At the end of the usage run, every child
-  still left is killed and reaped.
+  After every agy run, on a normal exit, at the deadline and after the
+  sign-in text, what agy left outside its group (a detached helper or
+  server: in a group one of them leads, or started with the run's own
+  `HOME`) is killed and reaped. Other children of the helper are left. At the
+  end of the usage run, every child still left is killed and reaped.
 - At most two agy runs go on at once; the other accounts wait for a slot.
-  Each agy is a whole JavaScript runtime, and up to 17 accounts (16 registry
-  ones and the default) would otherwise start at once.
+- At most one agy run every 5 minutes, whatever the widget's interval: each
+  run writes into agy's own folder. In between, every helper run returns the
+  last run's reading as it was (a good one with its `last_updated`, a
+  failure as it was; v3 keeps the last good numbers past a failure as
+  stale). A rate limit waits its `retryDelay` or 5 minutes, whichever is
+  later, doubling with each `429` in a row up to an hour. Turning the
+  session-bus setting on or off ends the wait. The pace is kept as Claude's
+  is (`antigravity-<key>-pacing.json`, see [Privacy](privacy.md)).
 - A scratch folder that a killed helper left behind (`agy-<pid>-<n>` of a
   pid that is gone, a folder of the current user) is removed by the next
   agy run. A link inside is removed as a link; its target is never entered.
 
-The answer goes through the 1.x mappers above: the summary buckets, else
-the models, and the plan from the paid or current tier. A Google error
-object reports a sign-in problem (401, 403), a rate limit (429 with its
-`retryDelay`) or `transient`. Every 2.0 usage run, whether or not it reads
-Antigravity, removes 1.x's `antigravity-auth.json` cache and its temporary
-files from `$XDG_CACHE_HOME/hearthwire/`, by exact name only.
+The answer (the shape a real signed-in `agy` printed): one JSON object,
+`{"status": "SUCCESS", "command": {"name": "usage", "data": {"groups":
+[{"name", "buckets": [{"id", "name", "window", "remaining_fraction",
+"reset_time"}]}]}}, "response": <text>, ...}`.
 
-agy's own output is not known yet; the mapping follows the Cloud Code
-answers agy is a client of, and stays provisional until a lab check records
-what agy prints.
+- A `status` other than `SUCCESS`, a nonzero exit, or an `error` key is a
+  failure. An `error` object in Google's API shape is a refused sign-in (401,
+  403, `UNAUTHENTICATED`, `PERMISSION_DENIED`: "Antigravity session expired.
+  Sign in again."), a rate limit (429, `RESOURCE_EXHAUSTED`, with its
+  `retryDelay`) or `transient`; any other failure is `transient`. No failure
+  answer has been recorded yet; the Google shape is the one agy is a client
+  of.
+- No `status` at all, or no usable bucket: "Antigravity quota response
+  changed."
+- Each bucket: used = 1 - `remaining_fraction` (in percent, clamped to 0-100,
+  rounded half to even as 1.x), `window` `5h` (Session) or `weekly`
+  (Weekly), `reset_time` (RFC 3339). A group whose `name` holds "Gemini"
+  (any case) is the Gemini pool; any other group is the partner models' pool
+  (`claude_pool`, `claude_pool_weekly`, as 1.x). The first bucket of each
+  kind wins; other windows are skipped.
+- No plan: agy's answer names none (1.x read it from `loadCodeAssist`).
+
+Every 2.0 usage run, whether or not it reads Antigravity, removes 1.x's
+`antigravity-auth.json` cache and its temporary files from
+`$XDG_CACHE_HOME/hearthwire/`, by exact name only.
 
 ## GitHub Copilot
 
@@ -768,7 +836,7 @@ not an https URL uses the default server, as in 1.x.
 ## Grok
 
 - Auth: `~/.grok/auth.json`
-- Refresh: `POST https://auth.x.ai/oauth2/token`
+- Refresh (1.x only): `POST https://auth.x.ai/oauth2/token`
 - Usage: `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits`
 - Plan: `GET https://cli-chat-proxy.grok.com/v1/settings`
 - Metric: Weekly
@@ -807,17 +875,14 @@ refresh. The usage request
 itself never runs under the lock. Provider CLIs do not take this lock;
 compare-before-write still catches their concurrent writes.
 
-The 2.0 helper reads Grok read-only by default: a token within five minutes
-of its expiry is still used while it has not expired, and an expired or
-refused token is reported `paused` with no refresh. It refreshes only with
-`--refresh=grok`, and never under the 1.x `flock`. The Grok CLI has no known
-lock of its own, so a refresh runs only under Omarchy's account lock for the
-Grok home, taken only when Omarchy's registry lists that home. Otherwise the
-refresh is skipped and the read-only rule applies. If that lock stays busy,
-a token that has not expired is still used; an expired one reports a
-`transient` failure. Under the lock the helper re-reads `auth.json`, sends at
-most one refresh `POST` per refresh token, and writes the result back with
-compare-before-write, only while the lock is still its own.
+The 2.0 helper never refreshes Grok, for the same reason as Codex: the Grok
+CLI has no known lock of its own and Omarchy takes none for it.
+`--refresh=grok` is accepted and changes nothing. The read-only rule applies in
+every mode: a token whose expiry has not passed is used (also within five
+minutes of it); an expired or refused token is reported `paused` and the next
+account entry is tried. The refresh token is never read or sent and
+`auth.json` is never written. The 2.0 helper's Grok hosts are the usage host
+only.
 
 ## Chat tab
 
