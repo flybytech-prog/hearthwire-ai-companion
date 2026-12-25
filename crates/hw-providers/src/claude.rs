@@ -75,6 +75,7 @@ pub const PACING: pacing::Rules = pacing::Rules {
     interval_us: 15 * 60 * 1_000_000,
     first_backoff_us: 5 * 60 * 1_000_000,
     max_backoff_us: crate::parse::MAX_RETRY_DELAY_US,
+    every_outcome: false,
 };
 
 /// A Claude Code sign-in (1.x `ClaudeCredentials`). Tokens and the file bytes are

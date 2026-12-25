@@ -1,5 +1,6 @@
 //! Usage-read pacing that every helper run shares (1.x `core/readpacing.py`, task 030;
-//! from burakgon/ai-usage-kde-widget #5, MIT). Used by Claude.
+//! from burakgon/ai-usage-kde-widget #5, MIT). Used by Claude, and by Antigravity for its
+//! 5-minute floor (037 decision 18).
 //!
 //! - One small private file per provider account in `$XDG_RUNTIME_DIR/hearthwire/`
 //!   (`<provider>-<key>-pacing.json`, 0600 in a 0700 folder, `PrivateDir` rules), and one
@@ -12,7 +13,9 @@
 //! - After a rate limit the wait is the provider's (capped) retry time or the backoff,
 //!   whichever is later: `first_backoff` doubling with each consecutive limit up to
 //!   `max_backoff`. Until then each run gets the same rate-limited reply.
-//! - Any other outcome starts no wait (a strike count is kept).
+//! - Any other outcome starts no wait (a strike count is kept), unless the rules say
+//!   `every_outcome` (037d, Antigravity's 5-minute floor): then every outcome is given
+//!   back until `interval` ends.
 //! - A changed sign-in (another file stamp) ends any wait.
 //! - The file holds the reading field by field, the wait end, the strike count and the
 //!   login stamp (inode:mtime:size). Never a token, a raw response, a path or a name.
@@ -44,6 +47,10 @@ pub struct Rules {
     pub interval_us: i64,
     pub first_backoff_us: i64,
     pub max_backoff_us: i64,
+    /// Every outcome starts the wait, not only a good read or a rate limit (037d,
+    /// Antigravity's 5-minute floor: each `agy` run writes into the user's agy folder,
+    /// whatever it gives). Claude: `false` (1.x).
+    pub every_outcome: bool,
 }
 
 impl Rules {
@@ -174,7 +181,7 @@ impl Turn {
         ) else {
             return;
         };
-        if !matches!(reply.status, Status::Ok | Status::RateLimited) {
+        if !self.rules.every_outcome && !matches!(reply.status, Status::Ok | Status::RateLimited) {
             return;
         }
         let latest = add_micros(self.now, longest);
@@ -239,6 +246,12 @@ impl Turn {
             self.save(stamp, strikes, Some((until, &limited)));
             return limited;
         }
+        if self.rules.every_outcome {
+            if let Some(until) = add_micros(now, self.rules.interval_us) {
+                self.save(stamp, self.strikes, Some((until, &reading)));
+            }
+            return reading;
+        }
         if self.strikes > 0 {
             self.save(stamp, self.strikes, None);
         }
@@ -262,6 +275,7 @@ mod tests {
         interval_us: 15 * 60 * 1_000_000,
         first_backoff_us: 5 * 60 * 1_000_000,
         max_backoff_us: 3600 * 1_000_000,
+        every_outcome: false,
     };
 
     fn key() -> AccountKey {
@@ -383,6 +397,71 @@ mod tests {
         let t = start(&d, &after, "a");
         let r = t.settle(limited(&after, &after), false, || None);
         assert_eq!(between(ts(&after), r.retry_at.unwrap()), 5 * 60 * 1_000_000);
+    }
+
+    /// 037d: with `every_outcome` a failed read (here a sign-in prompt) is given back as
+    /// it was until the interval ends, as a good one is; another stamp ends the wait. A
+    /// rate limit still backs off. Without the flag (Claude) a failure starts no wait.
+    #[test]
+    fn every_outcome_waits_the_interval_when_asked() {
+        let rules = Rules {
+            interval_us: 5 * 60 * 1_000_000,
+            every_outcome: true,
+            ..R
+        };
+        let s = scratch("pace-every");
+        let d = dirs_in(&s);
+        let begin = |at: &str, stamp: &str, rules: Rules| {
+            let l = stamp.to_owned();
+            turn(
+                &d,
+                Owner::current(),
+                (ProviderId::Antigravity, &key()),
+                rules,
+                Duration::from_secs(1),
+                move || Some(l.clone()),
+                ts(at),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let failed = Reading::unauthenticated("Not logged in. Sign in through Antigravity.");
+        let t = begin("2027-01-15T00:00:00Z", "no-bus", rules);
+        assert!(t.paced().is_none());
+        let r = t.settle(failed.clone(), false, || None);
+        assert_eq!(r, failed);
+        drop(t);
+        let t = begin("2027-01-15T00:04:59Z", "no-bus", rules);
+        assert_eq!(t.paced(), Some(&failed));
+        drop(t);
+        assert!(
+            begin("2027-01-15T00:05:00Z", "no-bus", rules)
+                .paced()
+                .is_none()
+        );
+        assert!(
+            begin("2027-01-15T00:01:00Z", "bus", rules)
+                .paced()
+                .is_none()
+        );
+        // Without the flag a failure is read again at once.
+        let plain = Rules {
+            interval_us: 5 * 60 * 1_000_000,
+            ..R
+        };
+        let t = begin("2027-01-15T01:00:00Z", "no-bus", plain);
+        t.settle(failed, false, || None);
+        drop(t);
+        assert!(
+            begin("2027-01-15T01:01:00Z", "no-bus", plain)
+                .paced()
+                .is_none()
+        );
+        assert!(
+            begin("2027-01-15T01:01:00Z", "no-bus", rules)
+                .paced()
+                .is_none()
+        );
     }
 
     /// The file holds no token, no path, no login text other than the stamp; a bad,

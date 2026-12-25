@@ -6,8 +6,9 @@
 //!    30 s default, poll 0.1 s); a timeout is the fixed `LockError::Timeout`. The lock
 //!    ends when the guard drops (closing the descriptor releases the flock).
 //! 2. `MkdirLock`: other tools' directory locks, taken before Hearthwire refreshes a
-//!    credential (plan §2.5): Claude Code's `<home>/.oauth_refresh.lock` and Omarchy's
-//!    `<home>.lock`. `mkdir` is the atomic take. A symlink, a non-folder or a folder of
+//!    credential (plan §2.5): Claude Code's `<home>/.oauth_refresh.lock` and its
+//!    `<home resolved>.lock` (proper-lockfile's, which Omarchy's account switch takes too;
+//!    `ToolLock::omarchy_home` makes it, 037d). `mkdir` is the atomic take. A symlink, a non-folder or a folder of
 //!    another uid at the lock path is refused, never removed. 1.x had no mkdir lock.
 //!    - Hearthwire's own takers are serialised: a `FileLock` (flock) in the runtime folder
 //!      (`guard`) is held from before the first `mkdir` until the `MkdirLock` drops. A
@@ -34,8 +35,12 @@
 //!      path, `guard_name`; 037 review-a I2: one guard per home, so two accounts refresh
 //!      side by side) and the locks of one refresh are taken in one fixed order (audit
 //!      I-a): use `ToolLock::claude_refresh` and `ToolLock::omarchy_home` (each pairs the
-//!      lock path with its guard), Omarchy's account lock outside, the tool's own lock
-//!      inside (`hw_providers::refresh`).
+//!      lock path with its guard), the `<home resolved>.lock` outside, the
+//!      `.oauth_refresh.lock` inside (`hw_providers::refresh`).
+//! 3. `SharedFlock`: a shared `flock` on another tool's existing lock file (037d:
+//!    Omarchy's `accounts/.claude.lock`, taken shared by its readers and exclusive by its
+//!    writers). Read-only, never created, no link followed, a regular file of the session
+//!    user; polled every 100 ms until the timeout.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -147,6 +152,61 @@ impl FileLock {
     }
 }
 
+/// A held shared `flock` on another tool's lock file (037d: Omarchy's registry lock
+/// `accounts/.claude.lock`, which its readers take shared). Dropping it releases it.
+#[derive(Debug)]
+pub struct SharedFlock {
+    _file: File,
+}
+
+impl SharedFlock {
+    /// Takes `path` shared, waiting up to `timeout` while another process holds it
+    /// exclusively. `Ok(None)`: there is no such file (nobody to agree with). The file is
+    /// opened read-only, never created, never through a link (`O_NOFOLLOW`), without
+    /// blocking (a FIFO never hangs), and must be a regular file of `owner`; else
+    /// `Unavailable`. A timeout is `Timeout`.
+    pub fn acquire_foreign(
+        path: &Path,
+        owner: Owner,
+        timeout: Duration,
+    ) -> Result<Option<Self>, LockError> {
+        let fd = match rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(e) => return Err(unavailable(e)),
+        };
+        let st = rustix::fs::fstat(&fd).map_err(unavailable)?;
+        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+            return Err(LockError::Unavailable(StorageError::WrongType));
+        }
+        if st.st_uid != owner.0 {
+            return Err(LockError::Unavailable(StorageError::NotOwned));
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            match rustix::fs::flock(&fd, FlockOperation::NonBlockingLockShared) {
+                Ok(()) => {
+                    return Ok(Some(Self {
+                        _file: File::from(fd),
+                    }));
+                }
+                Err(e) if e == Errno::WOULDBLOCK || e == Errno::AGAIN => {}
+                Err(e) => return Err(unavailable(e)),
+            }
+            // A writer holds it: poll until the wait is over.
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(LockError::Timeout);
+            }
+            std::thread::sleep(POLL.min(left));
+        }
+    }
+}
+
 /// The stale and wait rules of a mkdir lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MkdirRules {
@@ -210,7 +270,10 @@ pub fn claude_refresh_lock(home: &Path) -> PathBuf {
     home.join(".oauth_refresh.lock")
 }
 
-/// Omarchy's account lock for `home`: the folder path plus `.lock` (`~/.claude.lock`).
+/// The `<folder>.lock` next to `home`: the folder path plus `.lock` (`~/.claude.lock`).
+/// Claude Code (proper-lockfile) and Omarchy's account switch take it for the resolved
+/// folder that holds a Claude login (037d, vm-agy Part B 5; the name is from 036, when it
+/// was taken for Omarchy's registry homes).
 pub fn omarchy_home_lock(home: &Path) -> Option<PathBuf> {
     let name = home.file_name()?;
     let mut n = name.to_os_string();
@@ -1123,6 +1186,96 @@ mod tests {
         for g in [&o.guard, &c.guard] {
             assert!(plain_name(g).is_ok() && g.len() < 64, "{g}");
         }
+    }
+
+    /// 037d: a shared flock on another tool's lock file. Readers share it; an exclusive
+    /// holder (a writer) makes it wait, then time out; a missing file is no lock; a link,
+    /// a folder, a FIFO or another owner's file is refused; the file is never created or
+    /// written.
+    #[test]
+    fn a_shared_flock_on_a_foreign_file() {
+        let s = scratch("shared-flock");
+        let f = s.join(".claude.lock");
+        std::fs::write(&f, b"").unwrap();
+        let me = Owner::current();
+        let short = Duration::from_millis(300);
+        let a = SharedFlock::acquire_foreign(&f, me, short)
+            .unwrap()
+            .unwrap();
+        // Another reader shares it at once.
+        let t0 = Instant::now();
+        let b = SharedFlock::acquire_foreign(&f, me, short)
+            .unwrap()
+            .unwrap();
+        assert!(t0.elapsed() < short);
+        // A writer cannot take it while readers hold it.
+        let w = File::open(&f).unwrap();
+        assert_eq!(
+            rustix::fs::flock(&w, FlockOperation::NonBlockingLockExclusive),
+            Err(Errno::WOULDBLOCK)
+        );
+        drop((a, b));
+        rustix::fs::flock(&w, FlockOperation::NonBlockingLockExclusive).unwrap();
+        // A writer holds it: the reader waits, then times out (a wait that never ends
+        // fails here, it does not hang the test).
+        let t0 = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = f.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(SharedFlock::acquire_foreign(&path, me, short).err());
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Ok(Some(LockError::Timeout)),
+            "the wait must end at its timeout"
+        );
+        assert!(t0.elapsed() >= short);
+        // Released meanwhile: taken.
+        let w2 = File::open(&f).unwrap();
+        drop(w);
+        let h = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(w2);
+        });
+        assert!(
+            SharedFlock::acquire_foreign(&f, me, Duration::from_secs(5))
+                .unwrap()
+                .is_some()
+        );
+        h.join().unwrap();
+        // No file: no lock, and none is made.
+        let missing = s.join("missing.lock");
+        assert!(
+            SharedFlock::acquire_foreign(&missing, me, short)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!missing.exists());
+        // Refused: a link, a folder, a FIFO, another owner.
+        std::os::unix::fs::symlink(&f, s.join("link.lock")).unwrap();
+        std::fs::create_dir(s.join("dir.lock")).unwrap();
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            s.join("fifo.lock"),
+            FileType::Fifo,
+            Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        for bad in ["link.lock", "dir.lock", "fifo.lock"] {
+            assert!(
+                matches!(
+                    SharedFlock::acquire_foreign(&s.join(bad), me, short),
+                    Err(LockError::Unavailable(_))
+                ),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            SharedFlock::acquire_foreign(&f, Owner(me.0.wrapping_add(1)), short),
+            Err(LockError::Unavailable(_))
+        ));
+        assert_eq!(std::fs::read(&f).unwrap(), b"");
     }
 
     /// The guard: a second Hearthwire taker waits on the flock while the lock is held.

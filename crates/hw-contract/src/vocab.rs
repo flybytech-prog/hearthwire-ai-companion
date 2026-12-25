@@ -5,7 +5,8 @@
 //! (src/hearthwire/providers/*.py, core/snapshot.py) are kept word for word so the v2
 //! output stays byte-exact; the two templates carry only an HTTP status number. New in
 //! 2.0: `PAUSED`, the one message of a `paused` provider (037 decision 6); `INSTALL_AGY`
-//! and five "<Name> returned unreadable usage data." sentences (037 decision 11).
+//! and five "<Name> returned unreadable usage data." sentences (037 decision 11);
+//! `AGY_KEYRING_HINT`, which names the `AGY_BUS_SETTING` opt-in (037 decisions 16, 19).
 
 use std::fmt;
 
@@ -67,6 +68,16 @@ pub const PAUSED: &str = "Limits paused. Run the CLI once to renew the sign-in."
 /// Antigravity without its official CLI (`agy`, plan Q5): 2.0 reads Antigravity only
 /// through `agy`, so without it there is nothing to read (037 decision 11).
 pub const INSTALL_AGY: &str = "Install Antigravity's CLI.";
+
+/// The name of the per-provider opt-in that gives `agy` the user's session bus (037
+/// decision 19; `--session-bus=antigravity`). The frontends show it with this name.
+pub const AGY_BUS_SETTING: &str = "Let Antigravity use the session bus";
+
+/// Antigravity's "Not logged in" when `agy` ran without the session bus (the default):
+/// a sign-in kept in the desktop keyring cannot be read then, so the sentence names the
+/// opt-in setting (037 decisions 16 and 19).
+pub const AGY_KEYRING_HINT: &str = "Not logged in. Sign in through Antigravity. A sign-in kept \
+     in the desktop keyring needs the setting \"Let Antigravity use the session bus\".";
 
 /// The 1.x fixed sentences, word for word (and the per-provider forms of
 /// core/snapshot.py's two f-strings, expanded for the seven display names), plus
@@ -149,6 +160,8 @@ pub const SENTENCES: &[&str] = &[
     INSTALL_AGY,
     "Antigravity session expired. Sign in again.",
     "Not logged in. Sign in through Antigravity.",
+    // 2.0: agy without the session bus cannot read a keyring sign-in (037 decision 16).
+    AGY_KEYRING_HINT,
     // core/snapshot.py: "{display_name} could not be refreshed." per catalog name
     "Claude Code could not be refreshed.",
     "Codex could not be refreshed.",
@@ -264,7 +277,7 @@ impl<'de> Deserialize<'de> for Message {
 
 #[cfg(test)]
 mod tests {
-    use super::{INSTALL_AGY, Message, PAUSED, SENTENCES};
+    use super::{AGY_BUS_SETTING, AGY_KEYRING_HINT, INSTALL_AGY, Message, PAUSED, SENTENCES};
 
     /// 037 decision 6: one fixed `paused` sentence, in the vocabulary, provider-neutral.
     #[test]
@@ -315,6 +328,35 @@ mod tests {
         );
         assert!(Message::fixed("Install Antigravity's CLI").is_none());
         assert!(Message::fixed("Gemini returned unreadable usage data.").is_none());
+    }
+
+    /// 037 decisions 16 and 19: agy run without the session bus cannot read a sign-in
+    /// kept in the desktop keyring, so its "Not logged in" carries a hint that names the
+    /// opt-in setting. One sentence, a vocabulary sentence, the setting named exactly.
+    #[test]
+    fn the_agy_keyring_hint_is_a_vocabulary_sentence() {
+        assert_eq!(
+            AGY_KEYRING_HINT,
+            "Not logged in. Sign in through Antigravity. A sign-in kept in the desktop \
+             keyring needs the setting \"Let Antigravity use the session bus\"."
+        );
+        assert!(AGY_KEYRING_HINT.starts_with("Not logged in. Sign in through Antigravity."));
+        assert!(AGY_KEYRING_HINT.contains(&format!("\"{AGY_BUS_SETTING}\"")));
+        assert_eq!(AGY_BUS_SETTING, "Let Antigravity use the session bus");
+        assert_eq!(
+            Message::fixed(AGY_KEYRING_HINT).map(|m| m.as_str().to_owned()),
+            Some(AGY_KEYRING_HINT.to_owned())
+        );
+        assert_eq!(
+            Message::parse(AGY_KEYRING_HINT).map(|m| m.as_str().to_owned()),
+            Some(AGY_KEYRING_HINT.to_owned())
+        );
+        assert_eq!(
+            SENTENCES.iter().filter(|s| s.contains("keyring")).count(),
+            1
+        );
+        // The plain sentence stays (agy run with the bus, or without its folder).
+        assert!(Message::fixed("Not logged in. Sign in through Antigravity.").is_some());
     }
 
     #[test]

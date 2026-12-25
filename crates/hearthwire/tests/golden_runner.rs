@@ -306,6 +306,43 @@ fn check(scenario: &str, golden: &str) {
 
 #[cfg(feature = "test-transport")]
 fn check_with(scenario: &str, golden: &str, extra: &[&str]) {
+    check_changed(scenario, golden, extra, &[]);
+}
+
+/// A documented, intentional change from a 1.x golden in one field of its one report:
+/// `key` holds `v2[0]` (`v3[0]`), which becomes `v2[1]` (`v3[1]`); JSON texts. The
+/// goldens stay the 1.x record (hw-contract's own test keeps v2 and v3 in step).
+#[cfg(feature = "test-transport")]
+#[derive(Clone, Copy)]
+struct Change {
+    key: &'static str,
+    v2: [&'static str; 2],
+    v3: [&'static str; 2],
+}
+
+/// 037d: a real `agy` names no plan (vm-agy "Signed-in run"); 1.x read it from
+/// `loadCodeAssist`.
+#[cfg(feature = "test-transport")]
+const NO_PLAN: Change = Change {
+    key: "plan",
+    v2: ["\"Pro\"", "null"],
+    v3: ["\"Pro\"", "null"],
+};
+
+/// 037 decision 18: agy runs at most every 5 minutes, so a rate limit's retry is never
+/// before the floor (`pacing::settle`): agy's `retryDelay` of 120 s shows as 5 minutes.
+#[cfg(feature = "test-transport")]
+const PACED_RETRY: Change = Change {
+    key: "retry_at",
+    v2: [
+        "\"2027-01-15T00:02:00+00:00\"",
+        "\"2027-01-15T00:05:00+00:00\"",
+    ],
+    v3: ["\"2027-01-15T00:02:00Z\"", "\"2027-01-15T00:05:00Z\""],
+};
+
+#[cfg(feature = "test-transport")]
+fn check_changed(scenario: &str, golden: &str, extra: &[&str], changes: &[Change]) {
     let mut v2 = vec!["--json"];
     v2.extend_from_slice(extra);
     let ran = run_scenario_in(scenario, &v2);
@@ -317,7 +354,15 @@ fn check_with(scenario: &str, golden: &str, extra: &[&str]) {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(out.stderr.is_empty(), "{scenario}: stderr");
-    let want = fs::read(repo().join(format!("tests/fixtures/golden/{golden}.json"))).unwrap();
+    let mut want = fs::read(repo().join(format!("tests/fixtures/golden/{golden}.json"))).unwrap();
+    for c in changes {
+        let text = String::from_utf8(want).unwrap();
+        let from = format!("\"{}\":{}", c.key, c.v2[0]);
+        assert_eq!(text.matches(&from).count(), 1, "{golden}: one {from}");
+        want = text
+            .replace(&from, &format!("\"{}\":{}", c.key, c.v2[1]))
+            .into_bytes();
+    }
     assert!(
         out.stdout == want,
         "{scenario}: v2 bytes differ from golden/{golden}.json\n got: {}",
@@ -340,10 +385,17 @@ fn check_with(scenario: &str, golden: &str, extra: &[&str]) {
         JsonValue::String(env!("CARGO_PKG_VERSION").to_owned()),
         "{scenario}: helper_version is the binary's version"
     );
-    let want = parse_json_value(
+    let mut want = parse_json_value(
         &fs::read(repo().join(format!("tests/fixtures/golden-v3/{golden}.json"))).unwrap(),
     )
     .unwrap();
+    for c in changes {
+        let n = want["providers"].as_array().map_or(0, Vec::len);
+        assert_eq!(n, 1, "{golden}: one report");
+        let [from, to] = c.v3.map(|v| parse_json_value(v.as_bytes()).unwrap());
+        assert_eq!(want["providers"][0][c.key], from, "{golden}: {}", c.key);
+        want["providers"][0][c.key] = to;
+    }
     // The v3 goldens hold the plan's "2.0.0"; the version was checked above.
     got["helper_version"] = want["helper_version"].clone();
     if !scenario.starts_with("synthetic_") {
@@ -532,9 +584,10 @@ mod with_test_transport {
         check("codex_server_error", "codex_server_error");
     }
 
-    /// Intentionally changed from 1.x (build-a.md): Codex has no lock of its own, so
-    /// even with `--refresh=codex` a home outside Omarchy's registry is never refreshed
-    /// (037 decision 3, fail closed). golden/codex_refresh_ok.json stays the 1.x record.
+    /// Intentionally changed from 1.x (build-a.md, 037 decision 14): Codex has no lock of
+    /// its own and Omarchy takes none for it, so it is never refreshed, also with
+    /// `--refresh=codex`; the refused token is paused (decision 5).
+    /// golden/codex_refresh_ok.json stays the 1.x record.
     #[test]
     fn codex_refresh_ok_fails_closed() {
         paused_check("codex_refresh_ok", "codex", &[]);
@@ -568,9 +621,9 @@ mod with_test_transport {
         check("grok_missing_percent", "grok_missing_percent");
     }
 
-    /// Intentionally changed from 1.x (build-b.md): Grok has no lock of its own, so even
-    /// with `--refresh=grok` a home outside Omarchy's registry is never refreshed (037
-    /// decision 3, fail closed); the refused token is paused (decision 5).
+    /// Intentionally changed from 1.x (build-b.md, 037 decision 14): Grok has no lock of
+    /// its own and Omarchy takes none for it, so it is never refreshed, also with
+    /// `--refresh=grok`; the refused token is paused (decision 5).
     /// golden/grok_refresh_ok.json stays the 1.x record.
     #[test]
     fn grok_refresh_ok_fails_closed() {
@@ -799,19 +852,26 @@ mod with_test_transport {
     }
 
     /// Antigravity through a fake `agy` (a `/bin/sh` script in the fixture home's
-    /// `~/.local/bin`). 1.x scraped and refreshed tokens itself; `agy` does its own sign-in,
-    /// so `antigravity_refresh_ok` is the same answer as `antigravity_ok` and the scraping
-    /// tests are gone on purpose (plan Q5). The v3 goldens' `account.key` is now over
-    /// agy's own folder `~/.gemini/antigravity-cli` (1.x had no account folder).
+    /// `~/.local/bin`) that prints the recorded answer shape of a real `agy` 1.6.0 (037d,
+    /// values replaced). 1.x scraped and refreshed tokens itself; `agy` does its own
+    /// sign-in, so `antigravity_refresh_ok` is the same answer as `antigravity_ok` and the
+    /// scraping tests are gone on purpose (plan Q5). The v3 goldens' `account.key` is now
+    /// over agy's own folder `~/.gemini/antigravity-cli` (1.x had no account folder).
+    /// Intentionally changed from 1.x (037d): `agy` names no plan, so the two good
+    /// readings have `plan: null` where 1.x showed "Pro" (`NO_PLAN`); the rate limit's
+    /// retry is the 5-minute floor, not agy's 2 minutes (`PACED_RETRY`).
     #[test]
     fn antigravity_goldens() {
-        for name in [
-            "antigravity_ok",
+        for name in ["antigravity_ok", "antigravity_refresh_ok"] {
+            check_changed(name, name, &[], &[NO_PLAN]);
+        }
+        check_changed(
             "antigravity_rate_limited",
-            "antigravity_refresh_ok",
-            "antigravity_schema_changed",
-            "antigravity_server_error",
-        ] {
+            "antigravity_rate_limited",
+            &[],
+            &[PACED_RETRY],
+        );
+        for name in ["antigravity_schema_changed", "antigravity_server_error"] {
             check(name, name);
         }
     }
@@ -836,6 +896,50 @@ mod with_test_transport {
             v["providers"][0]["error_message"],
             hw_contract::vocab::INSTALL_AGY
         );
+    }
+
+    /// 037d (vm-agy A13): a real not-signed-in `agy` asks for a sign-in on stderr and
+    /// waits 60 s. Through the CLI, with the real 30 s limit, the run ends at once:
+    /// "Not logged in" with the keyring hint (no bus), v2 and v3, nothing on stderr, the
+    /// waiting agy gone. `--session-bus=antigravity` is accepted; a fixture run never
+    /// passes a bus, so the hint stays.
+    #[test]
+    fn a_not_signed_in_agy_is_not_logged_in_at_once() {
+        for extra in [
+            &["--json", "--schema=3"][..],
+            &["--json", "--schema=3", "--session-bus=antigravity"],
+            &["--json"],
+        ] {
+            let t0 = std::time::Instant::now();
+            let ran = run_scenario_in("antigravity_not_signed_in", extra);
+            let took = t0.elapsed();
+            let pid: i32 =
+                fs::read_to_string(ran.scratch.home().join(".gemini/antigravity-cli/agy.pid"))
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+            let _cleanup = KillLeft(vec![pid]);
+            assert!(
+                took < std::time::Duration::from_secs(10),
+                "{extra:?}: {took:?}"
+            );
+            assert_eq!(ran.out.status.code(), Some(0), "{extra:?}");
+            assert!(ran.out.stderr.is_empty(), "{extra:?}: stderr");
+            assert!(!still_runs(pid), "{extra:?}: the waiting agy still runs");
+            let v = parse_json_value(&ran.out.stdout).unwrap();
+            let p = &v["providers"][0];
+            if extra.contains(&"--schema=3") {
+                assert_eq!(p["id"], "antigravity");
+                assert_eq!(p["status"], "unauthenticated");
+                assert_eq!(p["failure_kind"], "authentication");
+                assert_eq!(p["message"], hw_contract::vocab::AGY_KEYRING_HINT);
+            } else {
+                assert_eq!(p["provider_id"], "antigravity");
+                assert_eq!(p["status"], "unauthenticated");
+                assert_eq!(p["error_message"], hw_contract::vocab::AGY_KEYRING_HINT);
+            }
+        }
     }
 
     /// The pids an `antigravity_escapee` run noted, for the checks and the cleanup.
@@ -910,8 +1014,9 @@ mod with_test_transport {
         }
     }
 
-    /// 037c multi-account (plan M): the default Codex home (which Omarchy's registry
-    /// also lists, as "Main") and a registry account "Work" (its email is never shown).
+    /// 037c multi-account (plan M): the default Codex home (Omarchy's registry primary
+    /// "Main", with the empty `home` Omarchy writes for it, 037d) and a registry account
+    /// "Work" (its email is never shown).
     /// v3 lists both, one primary; v2 keeps one entry per provider, the first (1.x).
     /// Both runs are scanned (no email, no token in any output or file).
     #[test]
@@ -1037,9 +1142,10 @@ mod with_test_transport {
 }
 
 /// Every golden (`with_test_transport`), with the ones 2.0 changed on purpose
-/// (`codex_refresh_ok`, `grok_refresh_ok`: fail closed; `cursor_refresh_ok`: no
-/// write-back in any mode; see their `*_fails_closed` / `*_in_every_mode` tests;
-/// `antigravity_refresh_ok`: `agy` signs in itself).
+/// (`codex_refresh_ok`, `grok_refresh_ok`: never refreshed, 037 decision 14;
+/// `cursor_refresh_ok`: no write-back in any mode; see their `*_fails_closed` /
+/// `*_in_every_mode` tests; `antigravity_refresh_ok`: `agy` signs in itself; Antigravity:
+/// no plan, a paced retry, `NO_PLAN` and `PACED_RETRY`).
 const RUN: &[&str] = &[
     "antigravity_ok",
     "antigravity_rate_limited",

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Hearthwire golden fixture: a fake `agy` (shell builtins only). It prints a
-# recorded `agy -p /usage --output-format json` answer.
-printf '%s\n' '{"response":{"groups":[{"buckets":[{"bucketId":"unknown"}]}]}}'
+# Hearthwire golden fixture: a fake `agy` (shell builtins only). It prints an answer of
+# the shape a real `agy` 1.6.0 gave for `agy -p /usage --output-format json` (037 vm-agy
+# "Signed-in run", a throwaway account), every value replaced: fake ids, names and text.
+printf '%s\n' '{"conversation_id":"fixture-conversation-1","status":"SUCCESS","response":"Fixture text line one.\nFixture text line two.","duration_seconds":3,"num_turns":1,"usage":{"input_tokens":1,"output_tokens":2,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":3},"command":{"name":"usage","data":{"description":"Fixture description.","groups":[{"name":"Gemini (fixture group)","buckets":[{"id":"fixture-bucket-x","window":"unknown"}]}]}}}'
 exit 0

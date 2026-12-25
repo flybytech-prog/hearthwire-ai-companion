@@ -33,6 +33,9 @@ pub struct Args {
     /// `--refresh=IDS` (plan Q4, 037): the providers whose credential Hearthwire may
     /// refresh, each once. Empty = read only (the default).
     pub refresh: Vec<hw_contract::catalog::ProviderId>,
+    /// `--session-bus=IDS` (037 decision 19): the providers whose program may use the
+    /// user's session bus; only `antigravity`. Empty = none (the default).
+    pub session_bus: Vec<hw_contract::catalog::ProviderId>,
 }
 
 /// The arguments are unknown, repeated, malformed or combined in a way 2.0 refuses.
@@ -105,6 +108,7 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
     let mut providers: Option<String> = None;
     let mut http_allow: Option<String> = None;
     let mut refresh: Option<String> = None;
+    let mut session_bus: Option<String> = None;
     #[cfg(feature = "test-transport")]
     let mut fixtures: Option<std::path::PathBuf> = None;
     #[cfg(not(feature = "test-transport"))]
@@ -125,6 +129,7 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
                 fixtures: None,
                 http_allow: None,
                 refresh: Vec::new(),
+                session_bus: Vec::new(),
             });
         }
         // A value option: `--name=VALUE` or `--name VALUE` (VALUE not an option).
@@ -154,6 +159,7 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
             "--schema" if schema.is_none() => schema = Some(value(inline)?),
             "--providers" if providers.is_none() => providers = Some(value(inline)?),
             "--refresh" if refresh.is_none() => refresh = Some(value(inline)?),
+            "--session-bus" if session_bus.is_none() => session_bus = Some(value(inline)?),
             "--http-allow" if http_allow.is_none() => {
                 let v = value(inline)?;
                 if v.is_empty() {
@@ -184,6 +190,7 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
             || fixtures.is_some()
             || http_allow.is_some()
             || refresh.is_some()
+            || session_bus.is_some()
         {
             return Err(ArgError::Invalid);
         }
@@ -192,6 +199,7 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
             fixtures: None,
             http_allow: None,
             refresh: Vec::new(),
+            session_bus: Vec::new(),
         });
     }
     let refresh = refresh
@@ -199,6 +207,18 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
         .map(provider_ids)
         .transpose()?
         .unwrap_or_default();
+    let session_bus = session_bus
+        .as_deref()
+        .map(provider_ids)
+        .transpose()?
+        .unwrap_or_default();
+    // Only a provider that runs a program of its own may get the bus (037 decision 19).
+    if session_bus
+        .iter()
+        .any(|p| *p != hw_contract::catalog::ProviderId::Antigravity)
+    {
+        return Err(ArgError::Invalid);
+    }
     let command = if catalog {
         if schema3 {
             return Err(ArgError::SchemaWithCatalog);
@@ -215,6 +235,7 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
         fixtures,
         http_allow,
         refresh,
+        session_bus,
     })
 }
 
@@ -322,6 +343,41 @@ mod tests {
             Err(ArgError::Invalid)
         );
         assert_eq!(r(&["--refresh"]), Err(ArgError::Invalid));
+    }
+
+    /// 037d (decision 19): `--session-bus=IDS`, given once; only `antigravity` (the one
+    /// provider that runs a program of its own) may get the user's session bus; default
+    /// none.
+    #[test]
+    fn session_bus_option() {
+        let r = |args: &[&str]| {
+            let v: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            parse(&v).map(|a| a.session_bus)
+        };
+        assert_eq!(r(&["--json"]), Ok(vec![]));
+        assert_eq!(
+            r(&["--session-bus=antigravity", "--json"]),
+            Ok(vec![ProviderId::Antigravity])
+        );
+        assert_eq!(
+            r(&["--session-bus", "antigravity,antigravity"]),
+            Ok(vec![ProviderId::Antigravity])
+        );
+        assert_eq!(r(&["--session-bus="]), Ok(vec![]));
+        for bad in [
+            &["--session-bus=claude"][..],
+            &["--session-bus=antigravity,codex"],
+            &["--session-bus=nope"],
+            &["--session-bus=antigravity", "--session-bus=antigravity"],
+            &["--session-bus"],
+        ] {
+            assert_eq!(r(bad), Err(ArgError::Invalid), "{bad:?}");
+        }
+        // Parsed for a catalog run too (ignored there), like `--refresh`.
+        assert_eq!(
+            r(&["--catalog", "--session-bus=antigravity"]),
+            Ok(vec![ProviderId::Antigravity])
+        );
     }
 
     #[test]

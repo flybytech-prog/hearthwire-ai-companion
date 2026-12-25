@@ -1,64 +1,95 @@
-//! Antigravity, only through its official CLI `agy` (plan Q5, 037c). 1.x scraped an OAuth
-//! client secret out of the installed editor and sent the user's refresh token to
-//! Google's internal endpoints; all of that is gone. Hearthwire reads no Antigravity
-//! token, keeps no token cache and sends nothing itself: `agy` reads its own sign-in.
+//! Antigravity, only through its official CLI `agy` (plan Q5, 037c; the facts of a real
+//! `agy` 1.6.0 in a lab VM, vm-agy.md, 037d). 1.x scraped an OAuth client secret out of
+//! the installed editor and sent the user's refresh token to Google's internal endpoints;
+//! all of that is gone. Hearthwire reads no Antigravity token, keeps no token cache and
+//! sends nothing itself: `agy` reads its own sign-in.
 //!
 //! The run (`hw_core::program`):
 //! - `agy` is the first executable `agy` on the user's search path (`ctx.search_path`,
 //!   absolute folders only). Without it: "Install Antigravity's CLI." (`error`, no
 //!   failure kind: nothing failed, there is nothing to read).
-//! - The account folder is `agy`'s own `~/.gemini/antigravity-cli` (a registry account:
-//!   its `home`; PROVISIONAL until the lab VM look at Omarchy's own scripts, `run.rs`
-//!   module docs, review M4). It must be a folder of the session user; otherwise "Not
-//!   logged in".
+//! - The account folder is `agy`'s own `~/.gemini/antigravity-cli`, the only one (Omarchy
+//!   keeps no agy accounts, vm-agy.md Part B; `$AGY_DIR` is not read, 037c). It must be a
+//!   folder of the session user; otherwise "Not logged in" and nothing runs.
 //! - A new private scratch folder (`program::Scratch`, `$XDG_RUNTIME_DIR/hearthwire/
-//!   agy-<pid>-<n>/`, 0700) is the child's HOME. Its only link is
+//!   agy-<pid>-<n>/`, 0700) is the child's HOME. Its link
 //!   `home/.gemini/antigravity-cli` -> the account folder (canonical path): `agy` reads
-//!   its sign-in through it, as it does in the user's own HOME (it may renew its own
-//!   files there, as it does in normal use); Hearthwire never opens, reads or copies a
-//!   file in it. The scratch folder (with the link, never its target) is removed after
-//!   the run.
-//! - argv `agy -p /usage --output-format json --log-file /dev/null` (no shell).
+//!   its sign-in through it, as it does in the user's own HOME, and writes there as in
+//!   normal use (vm-agy A11: one ~270 B `implicit/<uuid>.pb` per run, its conversation
+//!   database). Hearthwire never opens, reads or copies a file in it. The scratch folder
+//!   (with its links, never their targets) is removed after the run.
+//! - argv `agy -p /usage --output-format json --log-file /dev/null` (no shell; 037
+//!   decision 20: no `--no-server`).
 //! - The whole environment (nothing else is inherited): `HOME`, `TMPDIR` and the four
 //!   `XDG_*_HOME` inside the scratch folder; `PATH` = the scratch `bin/` (an `xdg-open`
 //!   stub that does nothing) and then the search path's absolute folders; `BROWSER` =
 //!   that stub; `DBUS_SESSION_BUS_ADDRESS=disabled:` (no session bus, so no keyring and
 //!   no portal). No `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` or `SSH_AUTH_SOCK`.
-//! - stdin /dev/null, stderr dropped, a new session (no terminal), 30 s, then the whole
-//!   process group is killed; stdout up to 1 MiB, never printed or stored. After agy's
-//!   exit only what is in the pipe is read (200 ms), and what agy left behind outside
-//!   its group (a detached helper or server) is killed and reaped (`hw_core::program`,
-//!   review M1).
+//! - The session bus, opt-in (037 decision 19, `--session-bus=antigravity`, the setting
+//!   `AGY_BUS_SETTING`; off by default). A sign-in made on a desktop lives in the keyring
+//!   (Secret Service `service=gemini`), which `agy` reads only over the session bus and
+//!   only with agy's marker `~/.gemini/antigravity-unified-session` in its HOME (vm-agy
+//!   "Signed-in run"). With the opt-in, and only then: `DBUS_SESSION_BUS_ADDRESS` is the
+//!   helper's own, when `hw_core::program::session_bus` accepts it (a `unix:path=` socket
+//!   of the session user below `$XDG_RUNTIME_DIR`, else refused: the run is as without
+//!   the opt-in), and `home/.gemini/antigravity-unified-session` is a link to that marker
+//!   when it is a regular file of the session user (looked at without following; a link
+//!   there is not followed further, a missing marker is not linked). Hearthwire never
+//!   opens the marker. `agy` can then talk to desktop services on the bus.
+//! - stdin /dev/null, a new session (no terminal), 30 s, then the whole process group
+//!   is killed; stdout up to 1 MiB, never printed or stored; stderr into its own capped
+//!   buffer, only looked at (`program::run`). After agy's exit only what is in the pipes
+//!   is read (200 ms), and what agy left behind outside its group (a detached helper or
+//!   server) is killed and reaped (`hw_core::program`, review M1).
+//! - Not signed in, `agy` writes "Authentication required" on stderr and waits 60 s for a
+//!   pasted code (vm-agy A13). That text (`SIGN_IN_PROMPT`, any case, either stream) ends
+//!   the run at once (`Ran::Stopped`): "Not logged in", with the keyring hint
+//!   (`AGY_KEYRING_HINT`, which names the opt-in) when agy ran without the bus.
 //! - At most `MAX_PARALLEL` (2) agy runs at once (review L6), the others wait for a slot.
 //!   Two, because each agy is a whole JavaScript runtime that may start helpers of its
-//!   own: 17 accounts (16 registry ones and the default) would otherwise start 17 at
-//!   once, for up to 30 s each. One would make a run with a hanging agy take 30 s per
-//!   account; two keeps the usual one to three accounts within one or two rounds.
+//!   own; one would make a run with a hanging agy take 30 s per account.
+//! - At most one agy run per account every 5 minutes (037 decision 18, `PACING`), whatever
+//!   the widget's interval: each run writes into the user's agy folder. In between, every
+//!   helper run gets the last run's reading back as it was (the numbers of a good one
+//!   with their `fetched_at`; a failure as it was, and v3 keeps the last good numbers
+//!   past it as stale, `run::read_account`). The pacing file is Claude's (`pacing.rs`,
+//!   `every_outcome`); its stamp is whether agy had the bus, so turning the opt-in on or
+//!   off ends the wait.
 //! - 1.x's token cache is removed by every usage run (`run::reports`, review L5).
 //!
-//! The answer (the 1.x mappers, unchanged): the JSON object (or its `response`, an object
-//! or a JSON text) with `groups[].buckets[]` (1.x `retrieveUserQuotaSummary`), else
-//! `models` (1.x `fetchAvailableModels`); the plan from `paidTier`/`currentTier`
-//! (1.x `loadCodeAssist`). A Google error object (`error.code`/`error.status`) is a
-//! refused sign-in (401/403, `UNAUTHENTICATED`, `PERMISSION_DENIED`), a rate limit (429,
-//! `RESOURCE_EXHAUSTED`, with its `retryDelay`) or "could not be reached". The exact
-//! output of a signed-in `agy` is not known yet (build-c.md open question): the mapping
-//! follows the API answers `agy` is a client of.
+//! The answer (vm-agy "Signed-in run", recorded with a throwaway account): one JSON object
+//! on stdout, `{"status": "SUCCESS", "command": {"name": "usage", "data": {"groups":
+//! [{"name", "buckets": [{"id", "name", "window", "remaining_fraction", "reset_time"}]}]}},
+//! "response": <plain text>, ...}`.
+//! - `status` other than `SUCCESS`, a nonzero exit, or an `error` key: a failure. An
+//!   `error` object in Google's API shape (`code`, `status`, `details[].retryDelay`) is a
+//!   refused sign-in (401/403, `UNAUTHENTICATED`, `PERMISSION_DENIED`), a rate limit (429,
+//!   `RESOURCE_EXHAUSTED`) or "could not be reached"; any other failure is "could not be
+//!   reached". No failure answer was recorded (the throwaway account had none): the
+//!   Google shape is the one `agy` is a client of.
+//! - No `status` at all, or no usable bucket: "quota response changed".
+//! - Each bucket: used = 1 - `remaining_fraction` (as 1.x: percent, clamped, rounded half
+//!   to even), `window` `5h` or `weekly`, `reset_time` (RFC 3339). A group whose `name`
+//!   holds "Gemini" (any case) is the Gemini pool (Session, Weekly); any other group is
+//!   the partner models' pool (1.x's "Claude", "Claude Weekly"). The first bucket of each
+//!   of the four kinds wins, in 1.x's fixed order. Other windows are skipped.
+//! - No plan: the recorded answer names none (1.x read it from `loadCodeAssist`).
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hw_contract::catalog::MetricId;
+use hw_contract::catalog::{MetricId, ProviderId};
 use hw_contract::time::Timestamp;
-use hw_contract::vocab::{FailureKind, INSTALL_AGY};
+use hw_contract::vocab::{AGY_KEYRING_HINT, FailureKind, INSTALL_AGY};
 use hw_core::json::Limits;
 use hw_core::program::{self, Ran, Scratch};
 use serde_json::{Map, Value};
 
 use crate::base::{NetWords, Reading, window};
 use crate::ctx::{AccountHome, Context};
-use crate::parse::{non_empty, number, provider_datetime, retry_datetime, title_case};
+use crate::pacing;
+use crate::parse::{number, provider_datetime, retry_datetime};
 use crate::run::AGY_FOLDER;
 
 /// The program's name on the search path.
@@ -81,6 +112,18 @@ pub const OPENER: &str = "xdg-open";
 /// The most agy runs at once (module docs).
 pub const MAX_PARALLEL: usize = 2;
 static RUNS: program::Slots = program::Slots::new(MAX_PARALLEL);
+/// What a not-signed-in `agy` writes before it waits (vm-agy A13; Omarchy looks for the
+/// same text, in any case).
+pub const SIGN_IN_PROMPT: &[u8] = b"authentication required";
+/// `agy`'s marker of a keyring sign-in, next to its folder (`~/.gemini/`).
+pub const UNIFIED_SESSION: &str = "antigravity-unified-session";
+/// 037 decision 18: one agy run per account every 5 minutes, whatever it gives.
+pub const PACING: pacing::Rules = pacing::Rules {
+    interval_us: 5 * 60 * 1_000_000,
+    first_backoff_us: 5 * 60 * 1_000_000,
+    max_backoff_us: crate::parse::MAX_RETRY_DELAY_US,
+    every_outcome: true,
+};
 
 const WORDS: NetWords = NetWords {
     who: "Antigravity",
@@ -101,8 +144,45 @@ fn account_folder(home: &AccountHome, owner: hw_core::storage::Owner) -> Option<
     (m.is_dir() && m.uid() == owner.0).then_some(canon)
 }
 
-/// The child's whole environment (module docs).
-pub fn child_env(scratch: &Scratch, search_path: &str) -> Vec<(OsString, OsString)> {
+/// The session bus `agy` gets (module docs): `None` unless the user opted in and the
+/// helper's own address is accepted.
+fn session_bus(ctx: &Context<'_>) -> Option<OsString> {
+    if !ctx.session_bus_on(ProviderId::Antigravity) {
+        return None;
+    }
+    let address = ctx.bus_address.as_deref()?;
+    let runtime = ctx.dirs.runtime_dir().ok()?;
+    program::session_bus(address, &runtime, ctx.owner)
+}
+
+/// agy's keyring marker `~/.gemini/antigravity-unified-session` (next to the account
+/// folder as given), when it is a regular file of the session user; the marker itself is
+/// looked at without following (a link there is refused), its folder through its
+/// canonical path.
+fn unified_session(home: &AccountHome, owner: hw_core::storage::Owner) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let gemini = std::fs::canonicalize(home.home.parent()?).ok()?;
+    let d = std::fs::symlink_metadata(&gemini).ok()?;
+    if !of_ours(d.is_dir(), d.uid(), owner) {
+        return None;
+    }
+    let marker = gemini.join(UNIFIED_SESSION);
+    let m = std::fs::symlink_metadata(&marker).ok()?;
+    of_ours(m.file_type().is_file(), m.uid(), owner).then_some(marker)
+}
+
+/// An entry of the wanted kind (as `lstat` saw it) that belongs to the session user.
+fn of_ours(kind: bool, uid: u32, owner: hw_core::storage::Owner) -> bool {
+    kind && uid == owner.0
+}
+
+/// The child's whole environment (module docs); `bus` is the accepted session bus, else
+/// `disabled:`.
+pub fn child_env(
+    scratch: &Scratch,
+    search_path: &str,
+    bus: Option<&OsStr>,
+) -> Vec<(OsString, OsString)> {
     let home = scratch.home();
     let bin = scratch.bin();
     let mut path = bin.clone().into_os_string();
@@ -126,7 +206,10 @@ pub fn child_env(scratch: &Scratch, search_path: &str) -> Vec<(OsString, OsStrin
             home.join(".local/state").into_os_string(),
         ),
         (os("BROWSER"), bin.join(OPENER).into_os_string()),
-        (os("DBUS_SESSION_BUS_ADDRESS"), os("disabled:")),
+        (
+            os("DBUS_SESSION_BUS_ADDRESS"),
+            bus.map_or_else(|| os("disabled:"), OsStr::to_os_string),
+        ),
     ]
 }
 
@@ -143,6 +226,42 @@ pub(crate) fn fetch_with(ctx: &Context<'_>, home: &AccountHome, timeout: Duratio
     let Some(folder) = account_folder(home, ctx.owner) else {
         return Reading::unauthenticated(NOT_LOGGED_IN);
     };
+    let bus = session_bus(ctx);
+    let stamp = || Some(if bus.is_some() { "bus" } else { "no-bus" }.to_owned());
+    // 037 decision 18: at most one run every 5 minutes, whatever it gave.
+    let turn = match pacing::turn(
+        ctx.dirs,
+        ctx.owner,
+        (ProviderId::Antigravity, &home.account.key),
+        PACING,
+        ctx.read_lock_timeout,
+        stamp,
+        ctx.now,
+    ) {
+        Ok(t) => t,
+        Err(pacing::TurnError::Busy) => {
+            return Reading::errored(WORDS.unreachable, FailureKind::Transient);
+        }
+    };
+    if let Some(paced) = turn.as_ref().and_then(pacing::Turn::paced) {
+        return paced.clone();
+    }
+    let reading = run_agy(ctx, home, &agy, &folder, bus.as_deref(), timeout);
+    match &turn {
+        Some(t) => t.settle(reading, false, stamp),
+        None => reading,
+    }
+}
+
+/// One isolated `agy` run (module docs).
+fn run_agy(
+    ctx: &Context<'_>,
+    home: &AccountHome,
+    agy: &Path,
+    folder: &Path,
+    bus: Option<&OsStr>,
+    timeout: Duration,
+) -> Reading {
     let _slot = RUNS.take();
     let Ok(scratch) = Scratch::create(ctx.dirs, ctx.owner, "agy") else {
         return Reading::errored(NO_SCRATCH, FailureKind::Storage);
@@ -151,18 +270,35 @@ pub(crate) fn fetch_with(ctx: &Context<'_>, home: &AccountHome, timeout: Duratio
         .rsplit_once('/')
         .unwrap_or_else(|| unreachable!("a fixed path"));
     let parents: Vec<&str> = parents.split('/').collect();
-    if scratch.link(&parents, name, &folder).is_err() || scratch.stub(OPENER).is_err() {
+    if scratch.link(&parents, name, folder).is_err() || scratch.stub(OPENER).is_err() {
         return Reading::errored(NO_SCRATCH, FailureKind::Storage);
     }
-    let env = child_env(&scratch, &ctx.search_path);
-    let ran = program::run(&agy, &ARGS, &env, &scratch.home(), timeout, MAX_BYTES);
+    // The keyring marker goes in only with the bus (module docs).
+    if let Some(marker) = bus.and_then(|_| unified_session(home, ctx.owner))
+        && scratch.link(&parents, UNIFIED_SESSION, &marker).is_err()
+    {
+        return Reading::errored(NO_SCRATCH, FailureKind::Storage);
+    }
+    let env = child_env(&scratch, &ctx.search_path, bus);
+    let ran = program::run(
+        agy,
+        &ARGS,
+        &env,
+        &scratch.home(),
+        timeout,
+        MAX_BYTES,
+        SIGN_IN_PROMPT,
+    );
     drop(scratch);
-    outcome(ran, ctx.now)
+    outcome(ran, bus.is_some(), ctx.now)
 }
 
-/// What a run gave, as a reading (module docs).
-pub fn outcome(ran: Ran, now: Timestamp) -> Reading {
+/// What a run gave, as a reading (module docs). `bus`: agy ran with the session bus.
+pub fn outcome(ran: Ran, bus: bool, now: Timestamp) -> Reading {
     let (success, out) = match ran {
+        Ran::Stopped => {
+            return Reading::unauthenticated(if bus { NOT_LOGGED_IN } else { AGY_KEYRING_HINT });
+        }
         Ran::TimedOut | Ran::NotStarted => {
             return Reading::errored(WORDS.unreachable, FailureKind::Transient);
         }
@@ -178,13 +314,16 @@ pub fn outcome(ran: Ran, now: Timestamp) -> Reading {
             Reading::errored(WORDS.unreachable, FailureKind::Transient)
         };
     };
-    if let Some(e) = root.get("error").and_then(Value::as_object) {
-        return error_reading(e, now);
+    match root.get("error") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(e)) => return error_reading(e, now),
+        Some(_) => return Reading::errored(WORDS.unreachable, FailureKind::Transient),
     }
-    if !success {
-        return Reading::errored(WORDS.unreachable, FailureKind::Transient);
+    match root.get("status") {
+        Some(Value::String(s)) if s == "SUCCESS" && success => map(&root, now),
+        None if success => Reading::errored(CHANGED, FailureKind::InvalidResponse),
+        _ => Reading::errored(WORDS.unreachable, FailureKind::Transient),
     }
-    map(&root, now)
 }
 
 /// A Google API error object (`{"code", "status", "details": [{"retryDelay"}]}`).
@@ -208,16 +347,6 @@ fn error_reading(e: &Map<String, Value>, now: Timestamp) -> Reading {
     Reading::errored(WORDS.unreachable, FailureKind::Transient)
 }
 
-/// The answer's usage object: `response` (an object, or a JSON text of one), else the
-/// root (1.x `_map_summary`).
-fn container(root: &Map<String, Value>) -> Option<Map<String, Value>> {
-    match root.get("response") {
-        Some(Value::Object(o)) => Some(o.clone()),
-        Some(Value::String(s)) => hw_core::json::parse_object(s.as_bytes(), Limits::DEFAULT).ok(),
-        _ => Some(root.clone()),
-    }
-}
-
 /// 1.x `round(min(max((1 - remaining) * 100, 0), 100))`: Python rounds half to even.
 fn used_of(remaining: f64) -> f64 {
     ((1.0 - remaining) * 100.0)
@@ -237,110 +366,66 @@ fn int_window(
     Some(w)
 }
 
-/// 1.x `_map_summary`: the four known buckets, the first of each kind, in fixed order.
-fn map_summary(c: &Map<String, Value>) -> Vec<hw_contract::model::Window> {
-    let Some(groups) = c.get("groups").and_then(Value::as_array) else {
+/// The kind of a bucket (module docs): its pool (Gemini's group or another) and its
+/// `window`; the index in 1.x's fixed order.
+fn kind_of(gemini: bool, window: &str) -> Option<(usize, MetricId, &'static str)> {
+    match (gemini, window) {
+        (true, "5h") => Some((0, MetricId::Session, "Session")),
+        (true, "weekly") => Some((1, MetricId::Weekly, "Weekly")),
+        (false, "5h") => Some((2, MetricId::ClaudePool, "Claude")),
+        (false, "weekly") => Some((3, MetricId::ClaudePoolWeekly, "Claude Weekly")),
+        _ => None,
+    }
+}
+
+/// The windows of `command.data.groups[].buckets[]` (module docs).
+fn windows_of(data: &Map<String, Value>) -> Vec<hw_contract::model::Window> {
+    let Some(groups) = data.get("groups").and_then(Value::as_array) else {
         return Vec::new();
     };
-    let kinds: [(&str, MetricId, &'static str); 4] = [
-        ("gemini-5h", MetricId::Session, "Session"),
-        ("gemini-weekly", MetricId::Weekly, "Weekly"),
-        ("3p-5h", MetricId::ClaudePool, "Claude"),
-        ("3p-weekly", MetricId::ClaudePoolWeekly, "Claude Weekly"),
-    ];
     let mut found: [Option<hw_contract::model::Window>; 4] = [None, None, None, None];
-    let buckets = groups
-        .iter()
-        .filter_map(|g| g.get("buckets").and_then(Value::as_array))
-        .flatten()
-        .filter_map(Value::as_object);
-    for b in buckets {
-        let id = non_empty(b.get("bucketId")).unwrap_or("");
-        let Some(i) = kinds.iter().position(|k| k.0 == id) else {
-            continue;
-        };
-        let Some(remaining) = b.get("remainingFraction").and_then(number) else {
-            continue;
-        };
-        if found[i].is_none() {
-            found[i] = int_window(
-                kinds[i].1,
-                kinds[i].2,
-                remaining,
-                b.get("resetTime").and_then(provider_datetime),
-            );
+    for g in groups.iter().filter_map(Value::as_object) {
+        let gemini = g
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|n| n.to_ascii_lowercase().contains("gemini"));
+        let buckets = g.get("buckets").and_then(Value::as_array);
+        for b in buckets.into_iter().flatten().filter_map(Value::as_object) {
+            let Some((i, metric, caption)) = b
+                .get("window")
+                .and_then(Value::as_str)
+                .and_then(|w| kind_of(gemini, w))
+            else {
+                continue;
+            };
+            let Some(remaining) = b.get("remaining_fraction").and_then(number) else {
+                continue;
+            };
+            if found[i].is_none() {
+                found[i] = int_window(
+                    metric,
+                    caption,
+                    remaining,
+                    b.get("reset_time").and_then(provider_datetime),
+                );
+            }
         }
     }
     found.into_iter().flatten().collect()
 }
 
-/// 1.x `_map_legacy`: the worst remaining share of the Gemini and the other models.
-fn map_legacy(c: &Map<String, Value>) -> Vec<hw_contract::model::Window> {
-    let Some(models) = c.get("models").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-    let mut worst: [Option<(f64, Option<Timestamp>)>; 2] = [None, None];
-    for raw in models.values().filter_map(Value::as_object) {
-        if raw.get("isInternal") == Some(&Value::Bool(true)) {
-            continue;
-        }
-        let label = non_empty(raw.get("displayName")).or_else(|| non_empty(raw.get("label")));
-        let (Some(label), Some(quota)) = (label, raw.get("quotaInfo").and_then(Value::as_object))
-        else {
-            continue;
-        };
-        let i = usize::from(!label.to_lowercase().contains("gemini"));
-        let remaining = quota
-            .get("remainingFraction")
-            .and_then(number)
-            .unwrap_or(0.0);
-        if worst[i].is_none_or(|(r, _)| remaining < r) {
-            worst[i] = Some((
-                remaining,
-                quota.get("resetTime").and_then(provider_datetime),
-            ));
-        }
-    }
-    let [session, pool] = worst;
-    let mut out = Vec::new();
-    if let Some((r, at)) = session {
-        out.extend(int_window(MetricId::Session, "Session", r, at));
-    }
-    if let Some((r, at)) = pool {
-        out.extend(int_window(MetricId::ClaudePool, "Claude", r, at));
-    }
-    out
-}
-
-/// 1.x `_plan`: a paid tier names the plan, else the current tier.
-fn plan_of(c: &Map<String, Value>) -> Option<String> {
-    let tier = match c.get("paidTier") {
-        Some(Value::Object(t)) => Some(t),
-        _ => c.get("currentTier").and_then(Value::as_object),
-    }?;
-    let raw = non_empty(tier.get("name"))?;
-    for name in ["Ultra", "Pro", "Free"] {
-        if raw.to_lowercase().contains(&name.to_lowercase()) {
-            return Some(name.to_owned());
-        }
-    }
-    Some(title_case(raw))
-}
-
-/// The usage answer (module docs).
+/// The usage answer of a `SUCCESS` (module docs).
 pub fn map(root: &Map<String, Value>, now: Timestamp) -> Reading {
-    let Some(c) = container(root) else {
-        return Reading::errored(CHANGED, FailureKind::InvalidResponse);
-    };
-    let mut windows = map_summary(&c);
+    let windows = root
+        .get("command")
+        .and_then(|c| c.get("data"))
+        .and_then(Value::as_object)
+        .map(windows_of)
+        .unwrap_or_default();
     if windows.is_empty() {
-        windows = map_legacy(&c);
-    }
-    if windows.is_empty() {
         return Reading::errored(CHANGED, FailureKind::InvalidResponse);
     }
-    let plan = plan_of(&c).or_else(|| plan_of(root));
-    Reading::ok_usage(plan, windows, None, now)
+    Reading::ok_usage(None, windows, None, now)
 }
 
 /// The account folder below a HOME (tests and the golden runner).

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Hearthwire golden fixture: a fake `agy` (shell builtins only). It prints a
-# recorded `agy -p /usage --output-format json` answer.
-printf '%s\n' '{"response":{"groups":[{"buckets":[{"bucketId":"gemini-5h","remainingFraction":0.7,"resetTime":"2027-01-15T05:00:00Z"},{"bucketId":"gemini-weekly","remainingFraction":0.81}]},{"buckets":[{"bucketId":"3p-5h","remainingFraction":0.6},{"bucketId":"3p-weekly","remainingFraction":0.5}]}]},"paidTier":{"name":"Google AI Pro"}}'
+# Hearthwire golden fixture: a fake `agy` (shell builtins only). It prints an answer of
+# the shape a real `agy` 1.6.0 gave for `agy -p /usage --output-format json` (037 vm-agy
+# "Signed-in run", a throwaway account), every value replaced: fake ids, names and text.
+printf '%s\n' '{"conversation_id":"fixture-conversation-1","status":"SUCCESS","response":"Fixture text line one.\nFixture text line two.","duration_seconds":3,"num_turns":1,"usage":{"input_tokens":1,"output_tokens":2,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":3},"command":{"name":"usage","data":{"description":"Fixture description.","groups":[{"name":"Gemini (fixture group)","description":"Fixture.","buckets":[{"id":"fixture-bucket-a","name":"Fixture A","window":"5h","remaining_fraction":0.7,"reset_time":"2027-01-15T05:00:00Z"},{"id":"fixture-bucket-b","name":"Fixture B","window":"weekly","remaining_fraction":0.81}]},{"name":"Partner models (fixture group)","description":"Fixture.","buckets":[{"id":"fixture-bucket-c","name":"Fixture C","window":"5h","remaining_fraction":0.6},{"id":"fixture-bucket-d","name":"Fixture D","window":"weekly","remaining_fraction":0.5}]}]}}}'
 exit 0

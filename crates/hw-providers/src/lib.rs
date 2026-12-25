@@ -124,8 +124,9 @@ mod policy_tests {
         // The limits cache, hearthwire/ itself (the 1.x Antigravity cache, removed by
         // name), and the pacing folder.
         assert_eq!(opens, 3, "the cache folders and the pacing folder");
-        // Other tools' files: only through hw_core::foreign. Only the providers that
-        // may refresh (with the tool's lock) ever replace a file.
+        // Other tools' files: only through hw_core::foreign. Only Claude may refresh
+        // (with Claude Code's locks; 037 decision 14: never Codex or Grok), so only
+        // claude.rs ever replaces a file.
         let src = |name: &str| code(SOURCES.iter().find(|(n, _)| *n == name).unwrap().1);
         for name in [
             "claude.rs",
@@ -145,7 +146,7 @@ mod policy_tests {
                 !c_reads.contains("std::fs::read") && !c.contains("fs::File::open"),
                 "{name}: a read outside foreign"
             );
-            let writes = ["claude.rs", "codex.rs", "grok.rs"].contains(&name);
+            let writes = name == "claude.rs";
             assert_eq!(c.contains("foreign::replace("), writes, "{name}: replace");
         }
         // Antigravity reads no file at all: `agy` reads its own sign-in.
@@ -239,10 +240,21 @@ mod policy_tests {
     fn antigravity_runs_only_agy_isolated_and_reads_no_token() {
         let c = code(include_str!("antigravity.rs"));
         for must in [
-            "program::run(&agy, &ARGS, &env, &scratch.home(), timeout, MAX_BYTES)",
+            "program::run(\n        agy,\n        &ARGS,\n        &env,\n        &scratch.home(),\n        timeout,\n        MAX_BYTES,\n        SIGN_IN_PROMPT,\n    );",
+            "pub const SIGN_IN_PROMPT: &[u8] = b\"authentication required\";",
             "Scratch::create(ctx.dirs, ctx.owner, \"agy\")",
             "scratch.stub(OPENER)",
-            "(os(\"DBUS_SESSION_BUS_ADDRESS\"), os(\"disabled:\"))",
+            // 037 decision 19: the bus only with the opt-in and an accepted address.
+            "os(\"DBUS_SESSION_BUS_ADDRESS\"),\n            bus.map_or_else(|| os(\"disabled:\"), OsStr::to_os_string),",
+            "    if !ctx.session_bus_on(ProviderId::Antigravity) {\n        return None;\n    }\n    let address = ctx.bus_address.as_deref()?;",
+            "program::session_bus(address, &runtime, ctx.owner)",
+            "bus.and_then(|_| unified_session(home, ctx.owner))",
+            // The owner rule (`of_ours`, tested itself) on what lstat saw.
+            "    if !of_ours(d.is_dir(), d.uid(), owner) {\n        return None;\n    }",
+            "    of_ours(m.file_type().is_file(), m.uid(), owner).then_some(marker)",
+            // 037 decision 18: one run per account every 5 minutes, whatever it gave.
+            "interval_us: 5 * 60 * 1_000_000,",
+            "every_outcome: true,",
             "pub const TIMEOUT: Duration = Duration::from_secs(30);",
             "pub const MAX_BYTES: usize = 1024 * 1024;",
             "pub const MAX_PARALLEL: usize = 2;",
@@ -284,6 +296,48 @@ mod policy_tests {
             "pub const ARGS: [&str; 6] = [\n    \"-p\",\n    \"/usage\",\n    \"--output-format\",\n    \"json\",\n    \"--log-file\",\n    \"/dev/null\",\n];"
         ));
         assert_eq!(c.matches("program::run(").count(), 1);
+        // Ours, its one caller, and hw-core's check inside it.
+        assert_eq!(c.matches("session_bus(").count(), 3);
+        assert_eq!(c.matches("bus_address").count(), 1);
+    }
+
+    /// 037 decision 14: Codex and Grok are never refreshed: no refresh code, no POST, no
+    /// write, and their host sets hold only the usage hosts (a POST to the token host
+    /// would be refused before any socket).
+    #[test]
+    fn codex_and_grok_never_refresh() {
+        for (name, src, hosts) in [
+            (
+                "codex.rs",
+                include_str!("codex.rs"),
+                "hosts: &[\"chatgpt.com\"],",
+            ),
+            (
+                "grok.rs",
+                include_str!("grok.rs"),
+                "hosts: &[\"cli-chat-proxy.grok.com\"],",
+            ),
+        ] {
+            // The code, not the docs (they say why there is no refresh).
+            let c: String = code(src)
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for bad in [
+                "refresh::",
+                "refresh_on",
+                "refresh_post",
+                "Method::Post",
+                "oauth",
+                "foreign::replace(",
+                "ctx.memo",
+                "lock",
+            ] {
+                assert!(!c.contains(bad), "{name}: {bad}");
+            }
+            assert!(c.contains(hosts), "{name}: {hosts}");
+        }
     }
 
     /// 037c review L3: only antigravity.rs runs a program (`hw_core::program`); no other
