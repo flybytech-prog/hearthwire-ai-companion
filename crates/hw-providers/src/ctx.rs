@@ -2,7 +2,7 @@
 //! refresh opt-ins, the user's http allowlist, and the account being checked.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hw_contract::catalog::ProviderId;
@@ -89,6 +89,28 @@ impl Context<'_> {
     }
 }
 
+/// A Claude sign-in as it was read when the run listed its accounts (037 decision 22):
+/// the file's bytes (`None`: missing or unreadable) and its stamp. Never printed.
+#[derive(Debug, Clone)]
+pub struct SignIn {
+    pub raw: Option<Arc<Secret<Vec<u8>>>>,
+    pub stamp: Option<String>,
+}
+
+/// How a run reads an account (`run::accounts_for_run`).
+#[derive(Debug, Clone, Default)]
+pub enum Plan {
+    /// The provider reads the sign-in itself when it fetches (the default).
+    #[default]
+    Fetch,
+    /// Claude: the sign-in was read under Omarchy's registry lock, with the listing
+    /// (037 decision 22); the fetch uses these bytes, not the file as it is later.
+    ReadAhead(SignIn),
+    /// Omarchy's registry lock was busy or unsafe: nothing of the account is read or
+    /// fetched this run; its last good reading is shown, stale (`run::read_account`).
+    CachedOnly,
+}
+
 /// One account of a provider: its config folder, the credential files to try (in order)
 /// and the v3 account.
 #[derive(Debug, Clone)]
@@ -99,4 +121,6 @@ pub struct AccountHome {
     /// The credential files, in the order 1.x tried them.
     pub files: Vec<PathBuf>,
     pub account: Account,
+    /// How this run reads it.
+    pub plan: Plan,
 }

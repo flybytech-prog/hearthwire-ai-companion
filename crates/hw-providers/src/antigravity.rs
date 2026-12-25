@@ -32,10 +32,13 @@
 //!   "Signed-in run"). With the opt-in, and only then: `DBUS_SESSION_BUS_ADDRESS` is the
 //!   helper's own, when `hw_core::program::session_bus` accepts it (a `unix:path=` socket
 //!   of the session user below `$XDG_RUNTIME_DIR`, else refused: the run is as without
-//!   the opt-in), and `home/.gemini/antigravity-unified-session` is a link to that marker
-//!   when it is a regular file of the session user (looked at without following; a link
-//!   there is not followed further, a missing marker is not linked). Hearthwire never
-//!   opens the marker. `agy` can then talk to desktop services on the bus.
+//!   the opt-in), and, when the user's marker is a regular file of the session user
+//!   (looked at with `lstat` only: a link, a folder or a missing marker gives none),
+//!   `home/.gemini/antigravity-unified-session` is a new empty 0600 stand-in file of ours
+//!   (037 decision 21; `Scratch::empty_file`, `O_EXCL`, never through a link). The marker
+//!   is 0 bytes (vm-agy "Signed-in run"); the user's own file is never opened, linked or
+//!   written, so what `agy` writes there goes into the stand-in and is removed with the
+//!   scratch folder. `agy` can then talk to desktop services on the bus.
 //! - stdin /dev/null, a new session (no terminal), 30 s, then the whole process group
 //!   is killed; stdout up to 1 MiB, never printed or stored; stderr into its own capped
 //!   buffer, only looked at (`program::run`). After agy's exit only what is in the pipes
@@ -44,7 +47,10 @@
 //! - Not signed in, `agy` writes "Authentication required" on stderr and waits 60 s for a
 //!   pasted code (vm-agy A13). That text (`SIGN_IN_PROMPT`, any case, either stream) ends
 //!   the run at once (`Ran::Stopped`): "Not logged in", with the keyring hint
-//!   (`AGY_KEYRING_HINT`, which names the opt-in) when agy ran without the bus.
+//!   (`AGY_KEYRING_HINT`, which names the opt-in) when the opt-in is off (review-d L2:
+//!   by the setting, not by whether the address was accepted). Opted in, it is the plain
+//!   "Not logged in", also when the helper's address was refused (the hint would name a
+//!   setting that is already on).
 //! - At most `MAX_PARALLEL` (2) agy runs at once (review L6), the others wait for a slot.
 //!   Two, because each agy is a whole JavaScript runtime that may start helpers of its
 //!   own; one would make a run with a hanging agy take 30 s per account.
@@ -53,8 +59,8 @@
 //!   helper run gets the last run's reading back as it was (the numbers of a good one
 //!   with their `fetched_at`; a failure as it was, and v3 keeps the last good numbers
 //!   past it as stale, `run::read_account`). The pacing file is Claude's (`pacing.rs`,
-//!   `every_outcome`); its stamp is whether agy had the bus, so turning the opt-in on or
-//!   off ends the wait.
+//!   `every_outcome`); its stamp is the opt-in and whether agy had the bus (`no-bus`,
+//!   `bus`, `bus-refused`), so turning the opt-in on or off ends the wait.
 //! - 1.x's token cache is removed by every usage run (`run::reports`, review L5).
 //!
 //! The answer (vm-agy "Signed-in run", recorded with a throwaway account): one JSON object
@@ -155,20 +161,27 @@ fn session_bus(ctx: &Context<'_>) -> Option<OsString> {
     program::session_bus(address, &runtime, ctx.owner)
 }
 
-/// agy's keyring marker `~/.gemini/antigravity-unified-session` (next to the account
-/// folder as given), when it is a regular file of the session user; the marker itself is
-/// looked at without following (a link there is refused), its folder through its
-/// canonical path.
-fn unified_session(home: &AccountHome, owner: hw_core::storage::Owner) -> Option<PathBuf> {
+/// Whether agy's keyring marker `~/.gemini/antigravity-unified-session` (next to the
+/// account folder as given) is a regular file of the session user. Only `lstat`: the
+/// marker is never opened or followed (a link there is refused), its folder is looked at
+/// through its canonical path.
+fn has_unified_session(home: &AccountHome, owner: hw_core::storage::Owner) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let gemini = std::fs::canonicalize(home.home.parent()?).ok()?;
-    let d = std::fs::symlink_metadata(&gemini).ok()?;
+    let Some(gemini) = home
+        .home
+        .parent()
+        .and_then(|p| std::fs::canonicalize(p).ok())
+    else {
+        return false;
+    };
+    let Ok(d) = std::fs::symlink_metadata(&gemini) else {
+        return false;
+    };
     if !of_ours(d.is_dir(), d.uid(), owner) {
-        return None;
+        return false;
     }
-    let marker = gemini.join(UNIFIED_SESSION);
-    let m = std::fs::symlink_metadata(&marker).ok()?;
-    of_ours(m.file_type().is_file(), m.uid(), owner).then_some(marker)
+    std::fs::symlink_metadata(gemini.join(UNIFIED_SESSION))
+        .is_ok_and(|m| of_ours(m.file_type().is_file(), m.uid(), owner))
 }
 
 /// An entry of the wanted kind (as `lstat` saw it) that belongs to the session user.
@@ -226,8 +239,18 @@ pub(crate) fn fetch_with(ctx: &Context<'_>, home: &AccountHome, timeout: Duratio
     let Some(folder) = account_folder(home, ctx.owner) else {
         return Reading::unauthenticated(NOT_LOGGED_IN);
     };
+    let opted_in = ctx.session_bus_on(ProviderId::Antigravity);
     let bus = session_bus(ctx);
-    let stamp = || Some(if bus.is_some() { "bus" } else { "no-bus" }.to_owned());
+    let stamp = || {
+        Some(
+            match (opted_in, bus.is_some()) {
+                (false, _) => "no-bus",
+                (true, true) => "bus",
+                (true, false) => "bus-refused",
+            }
+            .to_owned(),
+        )
+    };
     // 037 decision 18: at most one run every 5 minutes, whatever it gave.
     let turn = match pacing::turn(
         ctx.dirs,
@@ -246,7 +269,7 @@ pub(crate) fn fetch_with(ctx: &Context<'_>, home: &AccountHome, timeout: Duratio
     if let Some(paced) = turn.as_ref().and_then(pacing::Turn::paced) {
         return paced.clone();
     }
-    let reading = run_agy(ctx, home, &agy, &folder, bus.as_deref(), timeout);
+    let reading = run_agy(ctx, home, &agy, &folder, bus.as_deref(), opted_in, timeout);
     match &turn {
         Some(t) => t.settle(reading, false, stamp),
         None => reading,
@@ -260,6 +283,7 @@ fn run_agy(
     agy: &Path,
     folder: &Path,
     bus: Option<&OsStr>,
+    opted_in: bool,
     timeout: Duration,
 ) -> Reading {
     let _slot = RUNS.take();
@@ -273,9 +297,11 @@ fn run_agy(
     if scratch.link(&parents, name, folder).is_err() || scratch.stub(OPENER).is_err() {
         return Reading::errored(NO_SCRATCH, FailureKind::Storage);
     }
-    // The keyring marker goes in only with the bus (module docs).
-    if let Some(marker) = bus.and_then(|_| unified_session(home, ctx.owner))
-        && scratch.link(&parents, UNIFIED_SESSION, &marker).is_err()
+    // The keyring marker's empty stand-in goes in only with the bus, and only when the
+    // user has the marker (module docs, 037 decision 21).
+    if bus.is_some()
+        && has_unified_session(home, ctx.owner)
+        && scratch.empty_file(&parents, UNIFIED_SESSION).is_err()
     {
         return Reading::errored(NO_SCRATCH, FailureKind::Storage);
     }
@@ -290,14 +316,19 @@ fn run_agy(
         SIGN_IN_PROMPT,
     );
     drop(scratch);
-    outcome(ran, bus.is_some(), ctx.now)
+    outcome(ran, opted_in, ctx.now)
 }
 
-/// What a run gave, as a reading (module docs). `bus`: agy ran with the session bus.
-pub fn outcome(ran: Ran, bus: bool, now: Timestamp) -> Reading {
+/// What a run gave, as a reading (module docs). `opted_in`: the user let agy use the
+/// session bus (review-d L2: the setting, whether or not the address was accepted).
+pub fn outcome(ran: Ran, opted_in: bool, now: Timestamp) -> Reading {
     let (success, out) = match ran {
         Ran::Stopped => {
-            return Reading::unauthenticated(if bus { NOT_LOGGED_IN } else { AGY_KEYRING_HINT });
+            return Reading::unauthenticated(if opted_in {
+                NOT_LOGGED_IN
+            } else {
+                AGY_KEYRING_HINT
+            });
         }
         Ran::TimedOut | Ran::NotStarted => {
             return Reading::errored(WORDS.unreachable, FailureKind::Transient);

@@ -8,7 +8,7 @@
 //! 2. `MkdirLock`: other tools' directory locks, taken before Hearthwire refreshes a
 //!    credential (plan §2.5): Claude Code's `<home>/.oauth_refresh.lock` and its
 //!    `<home resolved>.lock` (proper-lockfile's, which Omarchy's account switch takes too;
-//!    `ToolLock::omarchy_home` makes it, 037d). `mkdir` is the atomic take. A symlink, a non-folder or a folder of
+//!    `ToolLock::login_folder` makes it, 037d). `mkdir` is the atomic take. A symlink, a non-folder or a folder of
 //!    another uid at the lock path is refused, never removed. 1.x had no mkdir lock.
 //!    - Hearthwire's own takers are serialised: a `FileLock` (flock) in the runtime folder
 //!      (`guard`) is held from before the first `mkdir` until the `MkdirLock` drops. A
@@ -34,7 +34,7 @@
 //!    - Each lock path has one fixed guard name (the tool's prefix and a hash of the lock
 //!      path, `guard_name`; 037 review-a I2: one guard per home, so two accounts refresh
 //!      side by side) and the locks of one refresh are taken in one fixed order (audit
-//!      I-a): use `ToolLock::claude_refresh` and `ToolLock::omarchy_home` (each pairs the
+//!      I-a): use `ToolLock::claude_refresh` and `ToolLock::login_folder` (each pairs the
 //!      lock path with its guard), the `<home resolved>.lock` outside, the
 //!      `.oauth_refresh.lock` inside (`hw_providers::refresh`).
 //! 3. `SharedFlock`: a shared `flock` on another tool's existing lock file (037d:
@@ -231,8 +231,9 @@ impl MkdirRules {
 /// The guard flock (in `$XDG_RUNTIME_DIR/hearthwire/`) of Claude Code's refresh lock:
 /// the name's prefix; `ToolLock` adds the lock path's fixed hash (037 review-a I2).
 pub const CLAUDE_REFRESH_GUARD: &str = "claude-refresh.lock";
-/// The guard flock of Omarchy's account lock (the prefix, as above).
-pub const OMARCHY_HOME_GUARD: &str = "omarchy-home.lock";
+/// The guard flock of a login folder's `<folder>.lock` (the prefix, as above; the name
+/// is the one of 036).
+pub const LOGIN_FOLDER_GUARD: &str = "omarchy-home.lock";
 
 /// FNV-1a, 64 bits: a fixed, short name for a path (no crate). A collision only makes
 /// two homes share one guard, which serialises them as one global guard did: never
@@ -247,7 +248,7 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 }
 
 /// The guard flock of the lock at `path` for the tool whose guard is `tool_guard`
-/// (`CLAUDE_REFRESH_GUARD`, `OMARCHY_HOME_GUARD`): `<prefix>-<16 hex>.lock`, the hex over
+/// (`CLAUDE_REFRESH_GUARD`, `LOGIN_FOLDER_GUARD`): `<prefix>-<16 hex>.lock`, the hex over
 /// the lock path with its folder resolved (a linked folder names the same lock). Fixed
 /// per tool and path, never chosen by a caller (audit I-a), so the takers of one lock in
 /// any Hearthwire process share one guard, and two homes never wait on each other.
@@ -274,7 +275,7 @@ pub fn claude_refresh_lock(home: &Path) -> PathBuf {
 /// Claude Code (proper-lockfile) and Omarchy's account switch take it for the resolved
 /// folder that holds a Claude login (037d, vm-agy Part B 5; the name is from 036, when it
 /// was taken for Omarchy's registry homes).
-pub fn omarchy_home_lock(home: &Path) -> Option<PathBuf> {
+pub fn login_folder_lock(home: &Path) -> Option<PathBuf> {
     let name = home.file_name()?;
     let mut n = name.to_os_string();
     n.push(".lock");
@@ -301,12 +302,15 @@ impl ToolLock {
         }
     }
 
-    /// Omarchy's `<home>.lock` with its `OMARCHY_HOME_GUARD` guard (`None` for a path
-    /// without a file name, such as `/`).
-    pub fn omarchy_home(home: &Path) -> Option<Self> {
-        let path = omarchy_home_lock(home)?;
+    /// The `<folder>.lock` next to the folder that holds a Claude login, with its
+    /// `LOGIN_FOLDER_GUARD` guard (`None` for a path without a file name, such as `/`).
+    /// Claude Code's own (proper-lockfile) lock, which Omarchy's account switch takes too;
+    /// not an Omarchy lock (review-d L4: called `omarchy_home` until 037d round 2; the
+    /// guard's file name is unchanged).
+    pub fn login_folder(home: &Path) -> Option<Self> {
+        let path = login_folder_lock(home)?;
         Some(Self {
-            guard: guard_name(OMARCHY_HOME_GUARD, &path),
+            guard: guard_name(LOGIN_FOLDER_GUARD, &path),
             path,
         })
     }
@@ -509,7 +513,7 @@ std::thread_local! {
 impl MkdirLock {
     /// Takes the lock at `path` (its parent must exist), waiting up to `rules.timeout`.
     /// `guard` names the flock in `$XDG_RUNTIME_DIR/hearthwire/` that serialises
-    /// Hearthwire's own takers (`CLAUDE_REFRESH_GUARD`, `OMARCHY_HOME_GUARD`). Without a
+    /// Hearthwire's own takers (`CLAUDE_REFRESH_GUARD`, `LOGIN_FOLDER_GUARD`). Without a
     /// private runtime folder the lock is `Unavailable` (fail closed).
     pub fn acquire(
         dirs: &dyn Dirs,
@@ -806,7 +810,7 @@ mod tests {
         std::fs::create_dir(&home).unwrap();
         let p = claude_refresh_lock(&home);
         assert_eq!(p, home.join(".oauth_refresh.lock"));
-        assert_eq!(omarchy_home_lock(&home).unwrap(), s.join(".claude.lock"));
+        assert_eq!(login_folder_lock(&home).unwrap(), s.join(".claude.lock"));
         let me = Owner::current();
         assert_eq!(mkdir_lock_state(&p, FAST, me), Ok(MkdirState::Free));
         let held = take(&p, FAST, me).unwrap();
@@ -1116,11 +1120,11 @@ mod tests {
         let c = ToolLock::claude_refresh(home);
         assert_eq!(c.path, Path::new("/hw/.claude/.oauth_refresh.lock"));
         assert_eq!(c.guard, guard_name(CLAUDE_REFRESH_GUARD, &c.path));
-        let o = ToolLock::omarchy_home(home).unwrap();
+        let o = ToolLock::login_folder(home).unwrap();
         assert_eq!(o.path, Path::new("/hw/.claude.lock"));
-        assert_eq!(o.guard, guard_name(OMARCHY_HOME_GUARD, &o.path));
+        assert_eq!(o.guard, guard_name(LOGIN_FOLDER_GUARD, &o.path));
         assert_ne!(c.guard, o.guard);
-        assert_eq!(ToolLock::omarchy_home(Path::new("/")), None);
+        assert_eq!(ToolLock::login_folder(Path::new("/")), None);
     }
 
     /// 037 review-a I2: the guard flock is per lock path. Two homes of one tool (two
@@ -1138,8 +1142,8 @@ mod tests {
         for (la, lb) in [
             (ToolLock::claude_refresh(&a), ToolLock::claude_refresh(&b)),
             (
-                ToolLock::omarchy_home(&a).unwrap(),
-                ToolLock::omarchy_home(&b).unwrap(),
+                ToolLock::login_folder(&a).unwrap(),
+                ToolLock::login_folder(&b).unwrap(),
             ),
         ] {
             assert_ne!(la.guard, lb.guard);
@@ -1168,11 +1172,11 @@ mod tests {
         let h = s.join("home/.codex");
         std::fs::create_dir_all(&h).unwrap();
         std::os::unix::fs::symlink(s.join("home"), s.join("linked")).unwrap();
-        let o = ToolLock::omarchy_home(&h).unwrap();
-        assert_eq!(o.guard, ToolLock::omarchy_home(&h).unwrap().guard);
+        let o = ToolLock::login_folder(&h).unwrap();
+        assert_eq!(o.guard, ToolLock::login_folder(&h).unwrap().guard);
         assert_eq!(
             o.guard,
-            ToolLock::omarchy_home(&s.join("linked/.codex"))
+            ToolLock::login_folder(&s.join("linked/.codex"))
                 .unwrap()
                 .guard
         );

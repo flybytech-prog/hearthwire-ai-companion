@@ -28,7 +28,7 @@ use crate::base::{
     NetWords, Reading, StatusClass, classify_status, json_object, net_failure, spend,
     status_failure, window,
 };
-use crate::ctx::{AccountHome, Context};
+use crate::ctx::{AccountHome, Context, Plan, SignIn};
 use crate::ojson;
 use crate::pacing;
 use crate::parse::{
@@ -216,6 +216,37 @@ pub fn load(path: &std::path::Path, ctx: &Context<'_>) -> Option<Creds> {
     Creds::parse(foreign::read(path, ctx.owner).ok()??)
 }
 
+/// The sign-in at `path` as it is now, for `Plan::ReadAhead` (037 decision 22: read while
+/// Omarchy's registry lock is held, `run::accounts_for_run`): its bytes and its stamp.
+pub fn read_ahead(path: &std::path::Path, owner: hw_core::storage::Owner) -> SignIn {
+    SignIn {
+        raw: foreign::read(path, owner)
+            .ok()
+            .flatten()
+            .map(std::sync::Arc::new),
+        stamp: foreign::stamp(path),
+    }
+}
+
+/// The sign-in a fetch uses (037 decision 22): the one read ahead under Omarchy's
+/// registry lock, with its stamp, when there is one; else the file as it is now (its
+/// stamp is then taken in the turn, as before).
+fn sign_in(
+    path: &std::path::Path,
+    home: &AccountHome,
+    ctx: &Context<'_>,
+) -> (Option<Creds>, Option<Option<String>>) {
+    match &home.plan {
+        Plan::ReadAhead(s) => (
+            s.raw
+                .as_ref()
+                .and_then(|r| Creds::parse(Secret::new(r.expose().clone()))),
+            Some(s.stamp.clone()),
+        ),
+        Plan::Fetch | Plan::CachedOnly => (load(path, ctx), None),
+    }
+}
+
 /// 1.x `signed_out_file`: gone, or readable JSON that holds no login.
 fn signed_out(path: &std::path::Path, ctx: &Context<'_>) -> bool {
     match foreign::read(path, ctx.owner) {
@@ -317,12 +348,15 @@ pub fn fetch(ctx: &Context<'_>, home: &AccountHome) -> Reading {
     let Some(path) = home.files.first() else {
         return Reading::unauthenticated(NOT_LOGGED_IN);
     };
-    let Some(creds) = load(path, ctx) else {
+    let (creds, read_stamp) = sign_in(path, home, ctx);
+    let Some(creds) = creds else {
         return Reading::unauthenticated(NOT_LOGGED_IN);
     };
     if !creds.has_usage_scope() {
         return Reading::unauthenticated(RELOGIN);
     }
+    // The turn compares the stamp of the sign-in that is used; after a rotation of our
+    // own the file is stamped again (`settle`).
     let stamp = || foreign::stamp(path);
     let turn = match pacing::turn(
         ctx.dirs,
@@ -330,7 +364,7 @@ pub fn fetch(ctx: &Context<'_>, home: &AccountHome) -> Reading {
         (ProviderId::Claude, &home.account.key),
         PACING,
         ctx.read_lock_timeout,
-        stamp,
+        || read_stamp.clone().unwrap_or_else(|| foreign::stamp(path)),
         ctx.now,
     ) {
         Ok(t) => t,

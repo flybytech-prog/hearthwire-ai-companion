@@ -248,10 +248,12 @@ mod policy_tests {
             "os(\"DBUS_SESSION_BUS_ADDRESS\"),\n            bus.map_or_else(|| os(\"disabled:\"), OsStr::to_os_string),",
             "    if !ctx.session_bus_on(ProviderId::Antigravity) {\n        return None;\n    }\n    let address = ctx.bus_address.as_deref()?;",
             "program::session_bus(address, &runtime, ctx.owner)",
-            "bus.and_then(|_| unified_session(home, ctx.owner))",
+            // 037 decision 21: an empty stand-in of ours, only with the bus and the
+            // user's marker; never a link to it.
+            "    if bus.is_some()\n        && has_unified_session(home, ctx.owner)\n        && scratch.empty_file(&parents, UNIFIED_SESSION).is_err()",
             // The owner rule (`of_ours`, tested itself) on what lstat saw.
-            "    if !of_ours(d.is_dir(), d.uid(), owner) {\n        return None;\n    }",
-            "    of_ours(m.file_type().is_file(), m.uid(), owner).then_some(marker)",
+            "    if !of_ours(d.is_dir(), d.uid(), owner) {\n        return false;\n    }",
+            "    std::fs::symlink_metadata(gemini.join(UNIFIED_SESSION))\n        .is_ok_and(|m| of_ours(m.file_type().is_file(), m.uid(), owner))",
             // 037 decision 18: one run per account every 5 minutes, whatever it gave.
             "interval_us: 5 * 60 * 1_000_000,",
             "every_outcome: true,",
@@ -299,6 +301,8 @@ mod policy_tests {
         // Ours, its one caller, and hw-core's check inside it.
         assert_eq!(c.matches("session_bus(").count(), 3);
         assert_eq!(c.matches("bus_address").count(), 1);
+        // 037 decision 21: one link only, agy's own folder (the marker is a stand-in).
+        assert_eq!(c.matches("scratch.link(").count(), 1);
     }
 
     /// 037 decision 14: Codex and Grok are never refreshed: no refresh code, no POST, no

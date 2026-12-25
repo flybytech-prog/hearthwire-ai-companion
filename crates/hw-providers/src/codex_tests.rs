@@ -313,7 +313,7 @@ fn codex_is_never_refreshed() {
                     fetch(&ctx, &f.home)
                 };
                 assert_eq!(std::fs::read(&f.path).ok(), before, "{tag}: written");
-                let lock = hw_core::lock::omarchy_home_lock(&f.home.home).unwrap();
+                let lock = hw_core::lock::login_folder_lock(&f.home.home).unwrap();
                 assert!(std::fs::symlink_metadata(&lock).is_err(), "{tag}: a lock");
                 assert!(!f.home.home.join(".oauth_refresh.lock").exists());
                 (r, t)

@@ -14,7 +14,18 @@
 //! 3. Omarchy's registry (`registry.rs`; Claude, Codex and Grok only, vm-agy Part B):
 //!    `source: omarchy`, read-only, labels and folders only, never a token. A registry
 //!    entry with an empty `home` is Omarchy's primary, `~/.<provider>`: `primary`. A
-//!    registry Claude account's sign-in is read at its `login`, not at `home`.
+//!    registry Claude account's sign-in is read at its `login`, not at `home`. A registry
+//!    of fewer than 2 accounts is none (037 decision 24).
+//!
+//! A v3 run lists them with `accounts_for_run` (037 decisions 22, 23 and the addition to
+//! brief-fix2-d): Omarchy's shared registry lock is taken before the registry read and,
+//! for Claude, held until every listed account's sign-in file has been read
+//! (`Plan::ReadAhead`, `claude::read_ahead`); it is dropped at the end of `listed`, before
+//! the first request. When the lock is busy or unsafe, the registry's accounts (every card
+//! marked `source: omarchy`) are `Plan::CachedOnly`: nothing of them is read or fetched,
+//! `read_account` gives their last good reading, stale, with the provider's "another
+//! process" sentence; `keep_cached` leaves out one without a cached reading (but never
+//! every card of the provider).
 //!
 //! An env home that is the default folder (review L1) is the default account: `default`
 //! and `primary`, never an `env` account beside it.
@@ -68,7 +79,7 @@ use hw_core::discovery::{EnvValues, expand_home};
 
 use crate::base::Reading;
 use crate::cache;
-use crate::ctx::{AccountHome, Context};
+use crate::ctx::{AccountHome, Context, Plan};
 
 /// The "not logged in" reading of a provider with no home to look in (no HOME at all).
 fn not_logged_in(p: ProviderId) -> Reading {
@@ -216,18 +227,80 @@ fn default_account(
     })
 }
 
-/// The accounts of `provider` (module docs). Empty when no home is known.
+/// The accounts of `provider` (module docs). Empty when no home is known. Nothing is
+/// read ahead: each provider reads its sign-in when it fetches (`Plan::Fetch`), except
+/// what Omarchy's busy registry lock leaves `Plan::CachedOnly`.
 pub fn accounts(
     provider: ProviderId,
     env: &dyn EnvValues,
     home: Option<&Path>,
 ) -> Vec<AccountHome> {
-    accounts_with(
+    listed(
         provider,
         env,
         home,
-        crate::registry::entries(provider, env, home),
+        hw_core::storage::Owner::current(),
+        crate::registry::REGISTRY_LOCK_WAIT,
+        None,
     )
+}
+
+/// What reads a Claude sign-in ahead (`claude::read_ahead`; a test passes one that also
+/// looks at the lock).
+pub(crate) type ReadAheadFn = dyn Fn(&Path, hw_core::storage::Owner) -> crate::ctx::SignIn;
+
+/// The accounts a v3 usage run reads (037 decisions 22-24, module docs):
+/// - Omarchy's shared registry lock is taken (`registry::listing`) before the registry is
+///   read and held while Claude's local sign-ins are read (each account's first sign-in
+///   file, `Plan::ReadAhead`); it is released when this returns, before any request.
+/// - Busy or unsafe: the registry's accounts are listed but `Plan::CachedOnly` (nothing
+///   of them read or fetched), the other accounts as usual.
+pub fn accounts_for_run(
+    provider: ProviderId,
+    env: &dyn EnvValues,
+    home: Option<&Path>,
+    owner: hw_core::storage::Owner,
+    wait: std::time::Duration,
+) -> Vec<AccountHome> {
+    listed(
+        provider,
+        env,
+        home,
+        owner,
+        wait,
+        Some(&crate::claude::read_ahead),
+    )
+}
+
+fn listed(
+    provider: ProviderId,
+    env: &dyn EnvValues,
+    home: Option<&Path>,
+    owner: hw_core::storage::Owner,
+    wait: std::time::Duration,
+    read_ahead: Option<&ReadAheadFn>,
+) -> Vec<AccountHome> {
+    // Omarchy's registry lock starts here (when there is a registry and a lock file)...
+    let mut listing = crate::registry::listing(provider, env, home, owner, wait);
+    let entries = std::mem::take(&mut listing.entries);
+    let mut homes = accounts_with(provider, env, home, entries);
+    if listing.busy {
+        for h in homes
+            .iter_mut()
+            .filter(|h| h.account.source == AccountSource::Omarchy)
+        {
+            h.plan = Plan::CachedOnly;
+        }
+    } else if let Some(read) = read_ahead.filter(|_| provider == ProviderId::Claude) {
+        for h in &mut homes {
+            if let Some(f) = h.files.first() {
+                h.plan = Plan::ReadAhead(read(f, owner));
+            }
+        }
+    }
+    // ...and ends here, before any request of the run.
+    drop(listing);
+    homes
 }
 
 /// The one account a v2 run reads (037c review M2): the first of the env and default
@@ -329,6 +402,7 @@ fn join_by_folder(provider: ProviderId, found: Vec<Found>) -> Vec<AccountHome> {
             },
             home: f.dir,
             files: f.files,
+            plan: Plan::Fetch,
         });
     }
     out
@@ -394,6 +468,11 @@ fn no_home_account(provider: ProviderId, home: Option<&Path>) -> Account {
 pub fn read_account(ctx: &Context<'_>, home: &AccountHome, schema3: bool) -> Reading {
     let key = &home.account.key;
     let last = cache::load(ctx.dirs, ctx.owner, home.provider, key);
+    // Omarchy's registry lock was busy: nothing is read or fetched, the last good
+    // numbers are shown stale (module docs).
+    if matches!(home.plan, Plan::CachedOnly) {
+        return cache::merge(registry_busy(home.provider), last, ctx.now);
+    }
     let fresh = match cache::reuse(ctx.dirs, ctx.owner, home.provider, key, ctx.now) {
         Some(r) => r,
         None => {
@@ -417,6 +496,18 @@ pub fn read_account(ctx: &Context<'_>, home: &AccountHome, schema3: bool) -> Rea
     }
 }
 
+/// The reading of an account that Omarchy's busy (or unsafe) registry lock left
+/// unread: the provider's nearest "another process" sentence, transient (no new
+/// sentence: open question in build-fix2-d.md).
+fn registry_busy(p: ProviderId) -> Reading {
+    let sentence = match p {
+        ProviderId::Codex => "Codex is being refreshed by another process. Try again shortly.",
+        ProviderId::Grok => "Grok is being refreshed by another process. Try again shortly.",
+        _ => "Claude Code is being read by another process. Try again shortly.",
+    };
+    Reading::errored(sentence, hw_contract::vocab::FailureKind::Transient)
+}
+
 /// 1.x `_safe_fetch`'s reading after a panic. A panic in one account's thread unwinds that
 /// thread only (the release profile has `panic = "unwind"`, 037 decision 7); `main`'s
 /// panic hook prints one fixed stderr line, never the payload.
@@ -431,6 +522,25 @@ fn could_not_refresh(p: ProviderId) -> Reading {
         ProviderId::Grok => "Grok could not be refreshed.",
     };
     Reading::errored(sentence, hw_contract::vocab::FailureKind::Transient)
+}
+
+/// The coordinator's addition to brief-fix2-d: an account left `CachedOnly` is shown only
+/// with a last good reading to show; one without is left out, unless that would leave
+/// the provider with no card (then the first stays, with the busy sentence alone).
+fn keep_cached(ctx: &Context<'_>, homes: &mut Vec<AccountHome>) {
+    let keep: Vec<bool> = homes
+        .iter()
+        .map(|h| {
+            !matches!(h.plan, Plan::CachedOnly)
+                || cache::load(ctx.dirs, ctx.owner, h.provider, &h.account.key).is_some()
+        })
+        .collect();
+    if keep.iter().any(|k| *k) {
+        let mut k = keep.into_iter();
+        homes.retain(|_| k.next().unwrap_or(true));
+    } else {
+        homes.truncate(1);
+    }
 }
 
 /// What reads one account: `read_account` (a test passes one that panics).
@@ -455,8 +565,8 @@ pub fn reports(
         env,
         home,
         providers,
-        schema3,
-        first_only,
+        (schema3, first_only),
+        crate::registry::REGISTRY_LOCK_WAIT,
         &read_account,
     )
 }
@@ -466,8 +576,8 @@ fn reports_with(
     env: &dyn EnvValues,
     home: Option<&Path>,
     providers: &[ProviderId],
-    schema3: bool,
-    first_only: bool,
+    (schema3, first_only): (bool, bool),
+    registry_wait: std::time::Duration,
     read: &ReadFn,
 ) -> Vec<Report> {
     enum Job {
@@ -480,7 +590,9 @@ fn reports_with(
         let homes = if first_only {
             first_account(p, env, home)
         } else {
-            accounts(p, env, home)
+            let mut homes = accounts_for_run(p, env, home, ctx.owner, registry_wait);
+            keep_cached(ctx, &mut homes);
+            homes
         };
         if homes.is_empty() {
             jobs.push(Job::NoHome(p, no_home_account(p, home)));
@@ -553,8 +665,8 @@ mod tests {
             &Env(BTreeMap::new()),
             Some(&home),
             &providers,
-            true,
-            false,
+            (true, false),
+            crate::registry::REGISTRY_LOCK_WAIT,
             &read,
         );
         let seen: Vec<_> = got
@@ -698,12 +810,15 @@ mod tests {
         assert_eq!(c[2].files, vec![login.join(".credentials.json")]);
         let keys: Vec<_> = c.iter().map(|a| a.account.key.clone()).collect();
         assert!(keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2]);
-        // GROK_HOME is an env account; a registry Grok home.
+        // GROK_HOME is an env account; registry Grok homes.
         let gh = s.join("grok-b");
         write(
             &reg.join("grok.json"),
-            &serde_json::json!({"accounts": [{"label": "B", "home": gh.to_str().unwrap()}]})
-                .to_string(),
+            &serde_json::json!({"accounts": [
+                {"label": "B", "home": gh.to_str().unwrap()},
+                {"label": "C", "home": s.join("grok-c").to_str().unwrap()},
+            ]})
+            .to_string(),
         );
         let env = Env(BTreeMap::from([
             ("XDG_STATE_HOME", state.display().to_string()),
@@ -715,9 +830,20 @@ mod tests {
             vec![
                 ("grok-a".to_owned(), AccountSource::Env, false),
                 ("B".to_owned(), AccountSource::Omarchy, false),
+                ("C".to_owned(), AccountSource::Omarchy, false),
             ]
         );
         assert_eq!(g[1].files, vec![gh.join("auth.json")]);
+        // 037 decision 24: a registry of one account is none.
+        write(
+            &reg.join("grok.json"),
+            &serde_json::json!({"accounts": [{"label": "B", "home": gh.to_str().unwrap()}]})
+                .to_string(),
+        );
+        assert_eq!(
+            summary(&accounts(ProviderId::Grok, &env, Some(&home))),
+            vec![("grok-a".to_owned(), AccountSource::Env, false)]
+        );
         // 037d (vm-agy Part B 1): Omarchy keeps no agy accounts; an `agy.json` is not read.
         write(
             &reg.join("agy.json"),
@@ -758,6 +884,7 @@ mod tests {
             &state.join("omarchy/agents/accounts/codex.json"),
             &serde_json::json!({"accounts": [
                 {"label": "Work", "home": s.join("codex-work").to_str().unwrap()},
+                {"label": "Job", "home": s.join("codex-job").to_str().unwrap()},
             ]})
             .to_string(),
         );
@@ -777,7 +904,15 @@ mod tests {
             Reading::ok_usage(None, Vec::new(), None, now)
         };
         let providers = [ProviderId::Codex, ProviderId::Devin];
-        let got = reports_with(&ctx, &env, Some(&home), &providers, false, true, &read);
+        let got = reports_with(
+            &ctx,
+            &env,
+            Some(&home),
+            &providers,
+            (false, true),
+            crate::registry::REGISTRY_LOCK_WAIT,
+            &read,
+        );
         let seen: Vec<_> = got
             .iter()
             .map(|r| (r.provider, r.account.label.as_str().to_owned()))
@@ -795,9 +930,17 @@ mod tests {
             "an account v2 never prints was read"
         );
         reads.store(0, Ordering::SeqCst);
-        let got = reports_with(&ctx, &env, Some(&home), &providers, true, false, &read);
-        assert_eq!(got.len(), 4);
-        assert_eq!(reads.load(Ordering::SeqCst), 4);
+        let got = reports_with(
+            &ctx,
+            &env,
+            Some(&home),
+            &providers,
+            (true, false),
+            crate::registry::REGISTRY_LOCK_WAIT,
+            &read,
+        );
+        assert_eq!(got.len(), 5);
+        assert_eq!(reads.load(Ordering::SeqCst), 5);
         assert!(t.calls().is_empty());
     }
 
@@ -1013,5 +1156,398 @@ mod tests {
             vec![("Default".to_owned(), AccountSource::Default, true)]
         );
         assert_eq!(v2[0].files, vec![home.join(".claude/.credentials.json")]);
+        // 037 decision 24 (as Omarchy): the primary alone in the registry is no registry,
+        // so the default card is "Default", read at `~/.claude`.
+        write(
+            &reg.join("claude.json"),
+            &serde_json::json!({"accounts": [main]}).to_string(),
+        );
+        let one = accounts(ProviderId::Claude, &env, Some(&home));
+        assert_eq!(
+            summary(&one),
+            vec![("Default".to_owned(), AccountSource::Default, true)]
+        );
+        assert_eq!(one[0].files, vec![home.join(".claude/.credentials.json")]);
+    }
+
+    /// A Claude sign-in file with `token` (expiring in 2100).
+    fn claude_sign_in_file(dir: &Path, token: &str) {
+        write(
+            &dir.join(crate::claude::CREDENTIALS_FILE),
+            &serde_json::json!({"claudeAiOauth": {"accessToken": token,
+                "refreshToken": "fixture-refresh", "expiresAt": 4_102_444_800_000_i64,
+                "scopes": ["user:profile"]}})
+            .to_string(),
+        );
+    }
+
+    /// Omarchy's Claude registry after a switch to "Work" (`Main` unseated, its login in
+    /// `.primary`; `Work` seated in `~/.claude`), plus `extra` accounts, and its lock
+    /// file. Returns (env, the registry folder, Work's home).
+    fn switched_registry(s: &Path, extra: &[serde_json::Value]) -> (Env, PathBuf, PathBuf) {
+        use hw_core::storage::{Access, Owner, PrivateDir};
+        let home = s.join("home");
+        let state = s.join("state");
+        let reg = state.join("omarchy/agents/accounts");
+        drop(PrivateDir::open(&reg, &[], Access::Write, Owner::current()).unwrap());
+        let work = reg.join("claude/work");
+        let primary_login = reg.join("claude/.primary");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&primary_login).unwrap();
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let mut list = vec![
+            serde_json::json!({"label": "Main", "home": "", "primary": true,
+                "login": primary_login.to_str().unwrap()}),
+            serde_json::json!({"label": "Work", "home": work.to_str().unwrap(),
+                "login": home.join(".claude").to_str().unwrap()}),
+        ];
+        list.extend(extra.iter().cloned());
+        write(
+            &reg.join("claude.json"),
+            &serde_json::json!({"accounts": list}).to_string(),
+        );
+        std::fs::write(reg.join(crate::registry::REGISTRY_LOCK), b"").unwrap();
+        let env = Env(BTreeMap::from([(
+            "XDG_STATE_HOME",
+            state.display().to_string(),
+        )]));
+        (env, reg, work)
+    }
+
+    /// Whether a writer could take Omarchy's registry lock now (no one holds it).
+    fn registry_lock_free(reg: &Path) -> bool {
+        use hw_core::storage::{Access, Owner, PrivateDir};
+        let dir = PrivateDir::open(reg, &[], Access::Write, Owner::current())
+            .unwrap()
+            .unwrap();
+        hw_core::lock::FileLock::acquire_in(
+            &dir,
+            crate::registry::REGISTRY_LOCK,
+            std::time::Duration::ZERO,
+        )
+        .is_ok()
+    }
+
+    /// 037 decision 22 (review-d M2): Omarchy's shared `accounts/.claude.lock` is held
+    /// from the registry read through the run's local Claude sign-in reads, and released
+    /// before any request. A switch right after the listing (the two logins swap) does
+    /// not hand a card the other account's sign-in: each card sends the token that was
+    /// its own under the lock.
+    #[test]
+    fn claude_sign_ins_are_read_under_omarchy_s_registry_lock() {
+        use crate::testkit::{Script, context, dirs_in, scratch, ts};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let s = scratch("run-readahead");
+        let home = s.join("home");
+        let (env, reg, _work) = switched_registry(&s, &[]);
+        let primary_login = reg.join("claude/.primary");
+        claude_sign_in_file(&primary_login, "fixture-tok-main");
+        claude_sign_in_file(&home.join(".claude"), "fixture-tok-work");
+        let me = hw_core::storage::Owner::current();
+        let under_lock = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = under_lock.clone();
+        let reg2 = reg.clone();
+        let check = move |p: &Path, o: hw_core::storage::Owner| {
+            assert!(
+                !registry_lock_free(&reg2),
+                "a sign-in was read without Omarchy's registry lock"
+            );
+            seen.fetch_add(1, Ordering::SeqCst);
+            crate::claude::read_ahead(p, o)
+        };
+        let short = std::time::Duration::from_millis(300);
+        let c = listed(
+            ProviderId::Claude,
+            &env,
+            Some(&home),
+            me,
+            short,
+            Some(&check),
+        );
+        assert_eq!(under_lock.load(Ordering::SeqCst), 2);
+        assert!(registry_lock_free(&reg), "the lock outlived the listing");
+        assert_eq!(
+            summary(&c),
+            vec![
+                ("Main".to_owned(), AccountSource::Omarchy, true),
+                ("Work".to_owned(), AccountSource::Omarchy, false),
+            ]
+        );
+        // A switch back to Main right after the listing: the logins swap.
+        claude_sign_in_file(&primary_login, "fixture-tok-work");
+        claude_sign_in_file(&home.join(".claude"), "fixture-tok-main");
+        let dirs = dirs_in(&s);
+        for (card, token) in [(&c[0], "fixture-tok-main"), (&c[1], "fixture-tok-work")] {
+            let t = Script::default();
+            let ctx = context(&t, &dirs, ts("2027-01-15T00:00:00Z"), &[]);
+            let _ = crate::claude::fetch(&ctx, card);
+            let calls = t.calls();
+            assert_eq!(calls.len(), 1, "{}", card.account.label.as_str());
+            assert_eq!(
+                calls[0].header("Authorization"),
+                Some(format!("Bearer {token}").as_str()),
+                "{}",
+                card.account.label.as_str()
+            );
+        }
+        // The production path reads ahead too, and the lock is free at every request.
+        claude_sign_in_file(&primary_login, "fixture-tok-main");
+        claude_sign_in_file(&home.join(".claude"), "fixture-tok-work");
+        let t = Script::default();
+        let free = std::sync::Arc::new(AtomicUsize::new(0));
+        let (f2, reg3) = (free.clone(), reg);
+        *t.before.lock().unwrap() = Some(Box::new(move |_| {
+            if registry_lock_free(&reg3) {
+                f2.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+        let ctx = context(&t, &dirs, ts("2027-01-16T00:00:00Z"), &[]);
+        let got = reports_with(
+            &ctx,
+            &env,
+            Some(&home),
+            &[ProviderId::Claude],
+            (true, false),
+            short,
+            &read_account,
+        );
+        assert_eq!(got.len(), 2);
+        assert_eq!(t.calls().len(), 2);
+        assert_eq!(
+            free.load(Ordering::SeqCst),
+            2,
+            "a request was sent while Omarchy's registry lock was held"
+        );
+        let mut sent: Vec<String> = t
+            .calls()
+            .iter()
+            .filter_map(|c| c.header("Authorization").map(str::to_owned))
+            .collect();
+        sent.sort();
+        assert_eq!(sent, ["Bearer fixture-tok-main", "Bearer fixture-tok-work"]);
+        // `accounts` (no run) reads nothing ahead.
+        assert!(
+            accounts(ProviderId::Claude, &env, Some(&home))
+                .iter()
+                .all(|a| matches!(a.plan, Plan::Fetch))
+        );
+    }
+
+    /// 037 decision 22: the 15-minute pacing turn compares the stamp of the sign-in read
+    /// ahead (under the lock), not of the file as it is when the turn starts: the file
+    /// rewritten after the listing does not end the wait for the sign-in that is used
+    /// (the next run's listing reads the new one, and then the wait ends).
+    #[test]
+    fn a_read_ahead_sign_in_keeps_its_stamp() {
+        use crate::testkit::{Script, context, dirs_in, json_reply, scratch, ts};
+        use hw_core::transport::Method;
+        let s = scratch("run-stamp");
+        let home = s.join("home");
+        let (env, reg, _work) = switched_registry(&s, &[]);
+        claude_sign_in_file(&reg.join("claude/.primary"), "fixture-tok-main");
+        claude_sign_in_file(&home.join(".claude"), "fixture-tok-work");
+        let me = hw_core::storage::Owner::current();
+        let dirs = dirs_in(&s);
+        let short = std::time::Duration::from_millis(300);
+        let body = serde_json::json!({"five_hour": {"utilization": 42}});
+        let t = Script::default().on(
+            Method::Get,
+            crate::claude::USAGE_URL,
+            vec![json_reply(200, &body)],
+        );
+        let fetch_main = |now: &str, rewrite: bool| {
+            let c = accounts_for_run(ProviderId::Claude, &env, Some(&home), me, short);
+            if rewrite {
+                // Another file (another stamp) right after the listing.
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                claude_sign_in_file(&reg.join("claude/.primary"), "fixture-tok-main2");
+            }
+            let ctx = context(&t, &dirs, ts(now), &[]);
+            crate::claude::fetch(&ctx, &c[0])
+        };
+        assert!(fetch_main("2027-01-15T00:00:00Z", false).is_ok());
+        assert_eq!(t.calls().len(), 1);
+        assert!(fetch_main("2027-01-15T00:01:00Z", true).is_ok());
+        assert_eq!(t.calls().len(), 1, "the wait ended for a stamp never used");
+        // The next listing reads the new sign-in: another stamp, read at once.
+        assert!(fetch_main("2027-01-15T00:02:00Z", false).is_ok());
+        assert_eq!(t.calls().len(), 2);
+        assert_eq!(
+            t.calls()[1].header("Authorization"),
+            Some("Bearer fixture-tok-main2")
+        );
+    }
+
+    /// The coordinator's addition to brief-fix2-d (a USER question): while Omarchy's
+    /// registry lock is busy (an account switch) or unsafe, the registry's accounts do not
+    /// drop off: each shows its last good numbers, stale, with the busy sentence, and
+    /// nothing of them is read or fetched. One without a cached reading is left out; if
+    /// none has one, the first stays with the sentence alone. Accounts the registry does
+    /// not list are read as usual. Once the lock is free, all are read again.
+    #[test]
+    fn a_busy_registry_shows_its_accounts_from_the_cache() {
+        use crate::testkit::{Script, context, dirs_in, scratch, ts};
+        use hw_contract::time::Timestamp;
+        use hw_contract::vocab::Status;
+        use hw_core::storage::{Access, Owner, PrivateDir};
+        let s = scratch("run-busy");
+        let home = s.join("home");
+        let new_home = s.join("accounts/new");
+        let (env, reg, work) = switched_registry(
+            &s,
+            &[serde_json::json!({"label": "New", "home": new_home.to_str().unwrap()})],
+        );
+        // No sign-in file anywhere: a read would say "Not logged in", never stale numbers.
+        let dirs = dirs_in(&s);
+        let me = Owner::current();
+        let t0 = ts("2027-01-15T00:00:00Z");
+        let good = Reading::ok_usage(
+            Some("Max 5x".into()),
+            vec![
+                crate::base::window(
+                    hw_contract::catalog::MetricId::Session,
+                    "Session",
+                    40.0,
+                    None,
+                )
+                .unwrap(),
+            ],
+            None,
+            t0,
+        );
+        for dir in [home.join(".claude"), work] {
+            cache::store(&dirs, me, ProviderId::Claude, &key_of(&dir), &good);
+        }
+        let short = std::time::Duration::from_millis(200);
+        let dir = PrivateDir::open(&reg, &[], Access::Write, me)
+            .unwrap()
+            .unwrap();
+        let writer =
+            hw_core::lock::FileLock::acquire_in(&dir, crate::registry::REGISTRY_LOCK, short)
+                .unwrap();
+        let t = Script::default();
+        let ctx = context(&t, &dirs, ts("2027-01-15T01:00:00Z"), &[]);
+        let run = || {
+            reports_with(
+                &ctx,
+                &env,
+                Some(&home),
+                &[ProviderId::Claude],
+                (true, false),
+                short,
+                &read_account,
+            )
+        };
+        let shown = |got: &[Report]| -> Vec<(String, Status, bool, Option<Timestamp>, String)> {
+            got.iter()
+                .map(|r| {
+                    (
+                        r.account.label.as_str().to_owned(),
+                        r.status,
+                        r.stale,
+                        r.fetched_at,
+                        r.message.as_ref().map_or("", |m| m.as_str()).to_owned(),
+                    )
+                })
+                .collect()
+        };
+        let busy = "Claude Code is being read by another process. Try again shortly.";
+        let stale = |label: &str| {
+            (
+                label.to_owned(),
+                Status::Error,
+                true,
+                Some(t0),
+                busy.to_owned(),
+            )
+        };
+        let got = run();
+        assert_eq!(shown(&got), vec![stale("Main"), stale("Work")]);
+        assert!(got.iter().all(|r| r.windows.len() == 1 && r.plan.is_some()));
+        assert!(
+            t.calls().is_empty(),
+            "a busy registry's account was fetched"
+        );
+        // An account the registry does not list (an env folder) is read as usual.
+        let mut vars = env.0.clone();
+        vars.insert(
+            "CLAUDE_CONFIG_DIR",
+            s.join("env-claude").display().to_string(),
+        );
+        let with_env = reports_with(
+            &ctx,
+            &Env(vars),
+            Some(&home),
+            &[ProviderId::Claude],
+            (true, false),
+            short,
+            &read_account,
+        );
+        assert_eq!(
+            shown(&with_env),
+            vec![
+                (
+                    "env-claude".to_owned(),
+                    Status::Unauthenticated,
+                    false,
+                    None,
+                    "Not logged in. Run `claude` to authenticate.".to_owned()
+                ),
+                stale("Main"),
+                stale("Work"),
+            ]
+        );
+        // An unsafe lock (a link) is the same.
+        drop(writer);
+        let lock = reg.join(crate::registry::REGISTRY_LOCK);
+        std::fs::remove_file(&lock).unwrap();
+        std::os::unix::fs::symlink(s.join("elsewhere"), &lock).unwrap();
+        assert_eq!(shown(&run()), vec![stale("Main"), stale("Work")]);
+        assert!(t.calls().is_empty());
+        // No cached reading for any: the first card stays, with the sentence alone.
+        let dirs2 = hw_core::storage::XdgDirs::from_vars(
+            [
+                ("HOME", home.clone()),
+                ("XDG_CACHE_HOME", s.join("cache2")),
+                ("XDG_RUNTIME_DIR", s.join("rt")),
+            ]
+            .map(|(k, v)| (std::ffi::OsString::from(k), v.into_os_string())),
+            me,
+        );
+        let ctx2 = context(&t, &dirs2, ts("2027-01-15T01:00:00Z"), &[]);
+        let alone = reports_with(
+            &ctx2,
+            &env,
+            Some(&home),
+            &[ProviderId::Claude],
+            (true, false),
+            short,
+            &read_account,
+        );
+        assert_eq!(
+            shown(&alone),
+            vec![(
+                "Main".to_owned(),
+                Status::Error,
+                false,
+                None,
+                busy.to_owned()
+            )]
+        );
+        assert!(t.calls().is_empty());
+        // The lock free again: all three are read (no sign-in: "Not logged in").
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::write(&lock, b"").unwrap();
+        let got = run();
+        assert_eq!(
+            got.iter()
+                .map(|r| (r.account.label.as_str().to_owned(), r.status, r.stale))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Main".to_owned(), Status::Unauthenticated, false),
+                ("Work".to_owned(), Status::Unauthenticated, false),
+                ("New".to_owned(), Status::Unauthenticated, false),
+            ]
+        );
     }
 }
