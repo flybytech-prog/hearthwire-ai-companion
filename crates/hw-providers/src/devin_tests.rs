@@ -425,3 +425,26 @@ fn credentials_hide_the_key() {
     assert!(!format!("{a:?}").contains("fixture-tok-repr"));
     assert!(a == b);
 }
+
+/// 037 audit M1: Devin's database is read with Cursor's rules too: an `ItemTable` view
+/// is no sign-in (and no request).
+#[test]
+fn an_item_table_view_is_no_sign_in() {
+    let f = fx("dv-view");
+    std::fs::create_dir_all(f.db.parent().unwrap()).unwrap();
+    let c = rusqlite::Connection::open(&f.db).unwrap();
+    c.execute_batch(&format!(
+        "CREATE TABLE t (key TEXT, value TEXT); \
+         INSERT INTO t VALUES ('{STATE_KEY}', '{{\"apiKey\": \"fixture-tok-view\"}}'); \
+         CREATE VIEW ItemTable AS SELECT key, value FROM t;"
+    ))
+    .unwrap();
+    drop(c);
+    let t = Script::default();
+    let ctx = context(&t, &f.dirs, ts(NOW), &[]);
+    assert!(candidates(&ctx, &f.home).is_empty());
+    // The same value in a plain table is a sign-in (the test has teeth).
+    std::fs::remove_file(&f.db).unwrap();
+    make_db(&f.db, STATE_KEY, "{\"apiKey\": \"fixture-tok-view\"}");
+    assert_eq!(candidates(&ctx, &f.home).len(), 1);
+}

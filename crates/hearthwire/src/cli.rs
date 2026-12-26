@@ -31,7 +31,8 @@ pub struct Args {
     /// given once, never empty). main.rs parses it into `hw_net::HttpAllow`.
     pub http_allow: Option<String>,
     /// `--refresh=IDS` (plan Q4, 037): the providers whose credential Hearthwire may
-    /// refresh, each once. Empty = read only (the default).
+    /// refresh, each once. Empty = read only (the default). Never `claude` (yet):
+    /// `ArgError::ClaudeRefreshHeldBack`.
     pub refresh: Vec<hw_contract::catalog::ProviderId>,
     /// `--session-bus=IDS` (037 decision 19): the providers whose program may use the
     /// user's session bus; only `antigravity`. Empty = none (the default).
@@ -43,6 +44,13 @@ pub struct Args {
 pub enum ArgError {
     Invalid,
     SchemaWithCatalog,
+    /// `--refresh` names `claude` (037 decisions 8 and 26, audit L2): refused in every
+    /// build until the slice that enables Claude refresh. The helper does not take Claude
+    /// Code's `.storage-write.lock` yet, so a refresh could race Claude Code's own write
+    /// and drop the rotated tokens (signing Claude Code out), and an account switch in
+    /// Omarchy mid-refresh is not re-checked. The refresh code stays (hw-providers, its
+    /// own tests) for that slice.
+    ClaudeRefreshHeldBack,
 }
 
 /// The 1.x options 2.0 does not implement yet (src/hearthwire/cli.py `parser()`).
@@ -207,6 +215,9 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
         .map(provider_ids)
         .transpose()?
         .unwrap_or_default();
+    if refresh.contains(&hw_contract::catalog::ProviderId::Claude) {
+        return Err(ArgError::ClaudeRefreshHeldBack);
+    }
     let session_bus = session_bus
         .as_deref()
         .map(provider_ids)
@@ -332,8 +343,8 @@ mod tests {
         };
         assert_eq!(r(&["--json"]), Ok(vec![]));
         assert_eq!(
-            r(&["--refresh=claude,codex,claude", "--json"]),
-            Ok(vec![ProviderId::Claude, ProviderId::Codex])
+            r(&["--refresh=cursor,codex,cursor", "--json"]),
+            Ok(vec![ProviderId::Cursor, ProviderId::Codex])
         );
         assert_eq!(r(&["--refresh", "codex"]), Ok(vec![ProviderId::Codex]));
         assert_eq!(r(&["--refresh="]), Ok(vec![]));
@@ -343,6 +354,27 @@ mod tests {
             Err(ArgError::Invalid)
         );
         assert_eq!(r(&["--refresh"]), Err(ArgError::Invalid));
+    }
+
+    /// 037 audit L2 (decisions 8 and 26): `claude` in `--refresh` is refused, in every
+    /// build and for every command, however it is given; a bad id is still `Invalid`.
+    #[test]
+    fn claude_refresh_is_held_back() {
+        let r = |args: &[&str]| {
+            let v: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+            parse(&v).map(|a| a.refresh)
+        };
+        for args in [
+            &["--refresh=claude"][..],
+            &["--json", "--refresh", "claude"],
+            &["--refresh=codex, claude"],
+            &["--refresh=claude,claude", "--schema=3"],
+            &["--catalog", "--refresh=claude"],
+        ] {
+            assert_eq!(r(args), Err(ArgError::ClaudeRefreshHeldBack), "{args:?}");
+        }
+        assert_eq!(r(&["--refresh=claude,nope"]), Err(ArgError::Invalid));
+        assert_eq!(r(&["--refresh=Claude"]), Err(ArgError::Invalid));
     }
 
     /// 037d (decision 19): `--session-bus=IDS`, given once; only `antigravity` (the one

@@ -403,7 +403,7 @@ fn no_values(v: &StateValues) -> bool {
 }
 
 /// `state_values_with` on a thread, with a deadline: a read that hangs (SQLite opening a
-/// FIFO) fails the test. `fifo` is then opened for writing without blocking (O_NONBLOCK,
+/// FIFO, or running SQL of the file that never ends) fails the test. `fifo` is then opened for writing without blocking (O_NONBLOCK,
 /// 0o4000 on Linux), which lets a reader blocked on it go, so no thread is left behind.
 fn values_within(
     path: &Path,
@@ -427,7 +427,7 @@ fn values_within(
                     .custom_flags(0o4000)
                     .open(f);
             }
-            panic!("the state read hung: SQLite opened a FIFO");
+            panic!("the state read hung: SQLite opened a FIFO or ran SQL that never ends");
         }
     }
 }
@@ -927,4 +927,231 @@ fn an_unreadable_answer_has_its_own_sentence() {
         );
         assert_eq!(t.count(Method::Post, PLAN_URL), 0);
     }
+}
+
+/// 037 audit M1: a database at `path` built by `sql` (and nothing else), its connection
+/// closed.
+fn make_raw_db(path: &Path, sql: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let c = rusqlite::Connection::open(path).unwrap();
+    c.execute_batch(sql).unwrap();
+}
+
+/// The token a hostile `ItemTable` would hand out (and the test must never see).
+const PLANTED: &str = "planted-access";
+
+/// 037 audit M1: `ItemTable` as a view runs the view's SQL on the SELECT: no value.
+#[test]
+fn an_item_table_view_is_no_value() {
+    let f = fx("cu-view");
+    make_raw_db(
+        &f.db,
+        &format!(
+            "CREATE TABLE t (key TEXT, value TEXT); \
+             INSERT INTO t VALUES ('{ACCESS_KEY}', '{PLANTED}'); \
+             CREATE VIEW ItemTable AS SELECT key, value FROM t;"
+        ),
+    );
+    // Precondition: plain SQLite reads the planted value through the view.
+    let c = rusqlite::Connection::open(&f.db).unwrap();
+    let v: String = c
+        .query_row(
+            "SELECT value FROM ItemTable WHERE key = ?1",
+            [ACCESS_KEY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(v, PLANTED);
+    drop(c);
+    assert!(no_values(&values_within(&f.db, |_, _| {}, None)));
+}
+
+/// 037 audit M1: a recursive view would never return (it hung the whole run): no value,
+/// and well within the deadline.
+#[test]
+fn a_recursive_item_table_view_is_no_value_and_never_hangs() {
+    let f = fx("cu-rview");
+    make_raw_db(
+        &f.db,
+        &format!(
+            "CREATE VIEW ItemTable AS WITH RECURSIVE c(n) AS \
+             (SELECT 1 UNION ALL SELECT n + 1 FROM c) \
+             SELECT '{ACCESS_KEY}' AS key, '{PLANTED}' AS value FROM c WHERE n < 0;"
+        ),
+    );
+    let t0 = std::time::Instant::now();
+    assert!(no_values(&values_within(&f.db, |_, _| {}, None)));
+    assert!(t0.elapsed() < READ_DEADLINE, "{:?}", t0.elapsed());
+}
+
+/// 037 audit M1: `ItemTable` as a virtual table (its module's code runs on the read;
+/// type `table` in `sqlite_schema`): no value. FTS5 (the audit's case; it also has
+/// hidden columns) and R*Tree (no hidden column: only the `CREATE TABLE` check stops it).
+#[test]
+fn an_item_table_virtual_table_is_no_value() {
+    for (tag, module) in [
+        ("cu-vtab", "fts5(key, value)"),
+        ("cu-rtree", "rtree(id, a, b, +key, +value)"),
+    ] {
+        let f = fx(tag);
+        let cols = if module.starts_with("rtree") {
+            "(id, a, b, key, value) VALUES (1, 0, 1, "
+        } else {
+            "(key, value) VALUES ("
+        };
+        make_raw_db(
+            &f.db,
+            &format!(
+                "CREATE VIRTUAL TABLE ItemTable USING {module}; \
+                 INSERT INTO ItemTable {cols}'{ACCESS_KEY}', '{PLANTED}');"
+            ),
+        );
+        // Preconditions: type `table`, and plain SQLite reads the planted value.
+        let c = rusqlite::Connection::open(&f.db).unwrap();
+        let kind: String = c
+            .query_row(
+                "SELECT type FROM sqlite_schema WHERE name = 'ItemTable'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kind, "table", "{module}");
+        let v: String = c
+            .query_row(
+                "SELECT value FROM ItemTable WHERE key = ?1",
+                [ACCESS_KEY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(v, PLANTED, "{module}");
+        drop(c);
+        assert!(
+            no_values(&values_within(&f.db, |_, _| {}, None)),
+            "{module}"
+        );
+    }
+}
+
+/// 037 audit M1: a generated column is an expression of the file run on each read: no
+/// value (the table itself is a plain `CREATE TABLE`).
+#[test]
+fn an_item_table_with_a_generated_column_is_no_value() {
+    let f = fx("cu-gen");
+    make_raw_db(
+        &f.db,
+        &format!(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, raw TEXT, value TEXT AS (raw)); \
+             INSERT INTO ItemTable (key, raw) VALUES ('{ACCESS_KEY}', '{PLANTED}');"
+        ),
+    );
+    assert!(no_values(&values_within(&f.db, |_, _| {}, None)));
+}
+
+/// 037 audit M1: exactly one schema entry of the name (here a trigger shares it; the
+/// table alone reads).
+#[test]
+fn one_schema_entry_named_item_table() {
+    let f = fx("cu-twice");
+    make_editor(&f.db, &editor("one-access", "r", "pro"));
+    assert_eq!(
+        values_within(&f.db, |_, _| {}, None)
+            .access
+            .unwrap()
+            .expose(),
+        "one-access"
+    );
+    let c = rusqlite::Connection::open(&f.db).unwrap();
+    c.execute_batch(
+        "CREATE TABLE t (x); \
+         CREATE TRIGGER itemtable AFTER INSERT ON t BEGIN SELECT 1; END;",
+    )
+    .unwrap();
+    drop(c);
+    assert!(no_values(&values_within(&f.db, |_, _| {}, None)));
+}
+
+/// 037 audit M1: a value is read up to `MAX_VALUE_BYTES` (1 MiB) and no further.
+#[test]
+fn values_are_capped_at_one_mebibyte() {
+    let f = fx("cu-cap");
+    let max = usize::try_from(MAX_VALUE_BYTES).unwrap();
+    assert_eq!(max, hw_core::json::Limits::DEFAULT.max_bytes);
+    let at = "a".repeat(max);
+    let over = "b".repeat(max + 1);
+    make_db(
+        &f.db,
+        &[(ACCESS_KEY, at.as_str()), (REFRESH_KEY, over.as_str())],
+        false,
+    );
+    let v = values_within(&f.db, |_, _| {}, None);
+    assert_eq!(v.access.unwrap().expose().len(), max);
+    assert!(v.refresh.is_none());
+    std::fs::remove_file(&f.db).unwrap();
+}
+
+/// 037 audit M1: the connection is hardened, each setting read back (the precondition
+/// shows SQLite's defaults here are the unsafe ones).
+#[test]
+fn the_connection_is_hardened() {
+    let c = rusqlite::Connection::open_in_memory().unwrap();
+    let get = |c: &rusqlite::Connection, n: &str| -> i64 {
+        c.pragma_query_value(None, n, |r| r.get(0)).unwrap()
+    };
+    assert!(!c.db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE).unwrap());
+    assert_eq!(
+        get(&c, "trusted_schema"),
+        1,
+        "precondition: the build trusts schemas"
+    );
+    assert_eq!(get(&c, "query_only"), 0);
+    assert_eq!(get(&c, "cell_size_check"), 0);
+    assert!(harden(&c));
+    // The read-back: an unknown pragma is set without an error, and is never `want`.
+    assert!(c.pragma_update(None, "hw_no_such_pragma", false).is_ok());
+    assert!(!pragma_is(&c, "hw_no_such_pragma", 0));
+    assert!(pragma_is(&c, "query_only", 1));
+    assert!(!pragma_is(&c, "query_only", 0));
+    assert!(c.db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE).unwrap());
+    assert_eq!(get(&c, "trusted_schema"), 0);
+    assert_eq!(get(&c, "query_only"), 1);
+    assert_eq!(get(&c, "cell_size_check"), 1);
+}
+
+/// 037 audit M1: the deadline ends statements that never return, a second one after the
+/// first too (SQLite clears an interrupt when a new statement starts), and a read that
+/// went past it is no value; on a thread with a test deadline of its own.
+#[test]
+fn the_deadline_ends_reads_that_never_return() {
+    const FOREVER: &str =
+        "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c) SELECT count(*) FROM c";
+    let limit = std::time::Duration::from_millis(200);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        let t0 = std::time::Instant::now();
+        let mut seen = None;
+        let r = with_deadline(&c, limit, |c| {
+            let first = c.query_row(FOREVER, [], |r| r.get::<_, i64>(0));
+            let second = c.query_row(FOREVER, [], |r| r.get::<_, i64>(0));
+            seen = Some((first.is_err(), second.is_err()));
+            7
+        });
+        let _ = tx.send((r, seen, t0.elapsed()));
+    });
+    let (r, seen, took) = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("a read outlived its deadline");
+    assert_eq!(seen, Some((true, true)));
+    assert_eq!(r, None, "a read past the deadline is no value");
+    assert!(took >= limit, "{took:?}");
+    assert!(took < limit + std::time::Duration::from_secs(5), "{took:?}");
+    // A quick read is not cut.
+    let c = rusqlite::Connection::open_in_memory().unwrap();
+    assert_eq!(
+        with_deadline(&c, READ_DEADLINE, |c| c
+            .query_row("SELECT 7", [], |r| r.get::<_, i64>(0))
+            .ok()),
+        Some(Some(7))
+    );
+    assert_eq!(READ_DEADLINE, std::time::Duration::from_secs(2));
 }

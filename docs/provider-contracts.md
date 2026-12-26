@@ -211,8 +211,9 @@ Accounts (2.0). Each provider lists, in this order:
    steps do that was not recorded). No lock file at all is read without one. For Claude the lock is held from the
    registry read through the run's local sign-in reads (each account's sign-in
    file is read then, with the listing) and released before the first request;
-   no lock is held across a request. A refresh (`--refresh=claude`) re-reads
-   the sign-in later, under Claude Code's own locks, not under this one.
+   no lock is held across a request. A Claude refresh (`--refresh=claude`,
+   refused for now: see Claude below) is meant to re-read the sign-in later,
+   under Claude Code's own locks, not under this one.
 
    While another process holds the lock exclusively (an account switch, for
    example), the read waits up to 5 seconds. If
@@ -624,8 +625,16 @@ OAuth sign-ins, so its usage can't be read. Signing in again won't change
 this." The refresh token is not spent and the sign-in is left as it is.
 Any other `401`/`403` still tries one refresh.
 
-The 2.0 helper refreshes Claude only with `--refresh=claude` (read-only
-otherwise), and only under Claude Code's own locks, both about the folder that
+The 2.0 helper does not refresh Claude yet. `--refresh=claude` is refused in
+every build with "hearthwire: --refresh=claude is held back until it can take
+all of Claude Code's locks" (exit 2, nothing on stdout; it is refused however
+it is given, also next to other ids). Claude Code also takes a
+`.storage-write.lock` around writes of its credentials file, which the helper
+does not take yet: a refresh racing such a write would drop the rotated tokens
+after the old refresh token was spent, and sign Claude Code out. An account
+switch in Omarchy during a refresh is not re-checked either. The refresh code
+stays for the release that turns it on (037 decisions 8 and 26). It is to
+refresh only under Claude Code's own locks, both about the folder that
 holds the sign-in (the account folder, or a registry account's `login`; never
 the registry `home`): `<folder resolved>.lock` (the canonical folder plus
 `.lock`, as Claude Code and Omarchy's account switch take it) outside,
@@ -690,7 +699,13 @@ for 2.0).
 
 The 2.0 helper reads Cursor without writing anything, in every mode
 (`--refresh=cursor` included). It opens `state.vscdb` read-only and
-immutable: no lock, no journal, no `-wal` or `-shm` file. It never sends a
+immutable: no lock, no journal, no `-wal` or `-shm` file. It runs none of
+the database's own SQL: `ItemTable` must be a plain table (not a view, not a
+virtual table such as FTS5, no generated column), else the database reads as
+holding no sign-in. The connection is hardened (SQLite's defensive mode,
+`trusted_schema` off, `query_only` and `cell_size_check` on), a read of one
+database is cut off after 2 seconds, and a value longer than 1 MiB is not
+read. Devin's editor database is read with the same rules. It never sends a
 refresh. An access token whose JWT expiry has passed, or that the usage
 request refuses, is reported `paused` and the next sign-in is tried. After
 the editor and Secret Service logins it also reads the Cursor CLI's file
@@ -746,8 +761,10 @@ isolation:
   it yourself (see [Privacy](privacy.md)). The helper never opens or copies a
   file there.
 - The environment holds only `HOME`, `TMPDIR` and the four `XDG_*_HOME`
-  (inside the scratch folder), `PATH` (first a folder with an `xdg-open`
-  that does nothing, then the search path), `BROWSER` (that stub) and
+  (inside the scratch folder), `PATH` (first a folder with `xdg-open`,
+  `gio`, `kde-open`, `kde-open5`, `sensible-browser` and `x-www-browser`
+  stand-ins that do nothing, then the search path), `BROWSER` (the
+  `xdg-open` stub) and
   `DBUS_SESSION_BUS_ADDRESS=disabled:`. There is no display, no runtime
   folder and no SSH agent.
 - The session bus, opt-in: the setting "Let Antigravity use the session bus"

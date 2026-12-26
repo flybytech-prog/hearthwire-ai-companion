@@ -1,5 +1,6 @@
 //! hw-sys: the ONLY Hearthwire crate allowed `unsafe` (decision 2, task 033).
-//! - `spawn`: supervised child spawn (PDEATHSIG + parent re-check + setsid + fd 3) via `pre_exec`,
+//! - `spawn`: supervised child spawn (PDEATHSIG + parent re-check + setsid + fd 3 + no other
+//!   inherited fd) via `pre_exec`,
 //!   and `adopt_orphans` (PR_SET_CHILD_SUBREAPER, no unsafe; 037c review M1).
 //!
 //! No FFI: the libfido2 fallback was removed (user decision, round 3). FIDO2 uses the
@@ -18,6 +19,13 @@ pub mod spawn {
     //! 3. setsid(): new session, so the child has no controlling tty (fido2-assert would
     //!    otherwise read the PIN from /dev/tty and hang the GUI).
     //! 4. Optional `input` pipe end becomes fd 3 (inheritable) for `-i /dev/fd/3`.
+    //! 5. No other fd reaches the program (037 audit L1): every fd from 3 (from 4 with an
+    //!    `input`) is made close-on-exec, so exec closes it; 0-2 are std's stdio. One
+    //!    `close_range(first, ~0, CLOSE_RANGE_CLOEXEC)` (Linux 5.11+, glibc 2.34+); if the
+    //!    kernel refuses it, a loop over every fd below the soft `RLIMIT_NOFILE` (at most
+    //!    `FALLBACK_MAX_FD`) does the same with `fcntl`. Close-on-exec, not a close: std's
+    //!    own pipe that reports an exec error to the parent (close-on-exec already) must
+    //!    stay open until the exec, else a failed exec would look like a started child.
     //!
     //! PDEATHSIG fires when the parent THREAD ends: call this from a thread that lives as
     //! long as the process. It is cleared for the child's own forks, so gocryptfs must run
@@ -33,13 +41,20 @@ pub mod spawn {
     pub const INPUT_FD: RawFd = 3;
 
     /// glibc `sigset_t` (1024 bits). rustix exposes sigprocmask only behind its `runtime`
-    /// feature (not approved), so this one libc call is declared by hand.
+    /// feature (not approved), and rustix 1.1 has no close_range, so these two libc calls
+    /// are declared by hand.
     #[repr(C)]
     pub(crate) struct SigSet(pub(crate) [u64; 16]);
     unsafe extern "C" {
         /// POSIX async-signal-safe; a thin syscall wrapper in glibc.
         fn sigprocmask(how: i32, set: *const SigSet, old: *mut SigSet) -> i32;
+        /// Linux close_range(2) (glibc 2.34+); a thin syscall wrapper, async-signal-safe.
+        fn close_range(first: u32, last: u32, flags: i32) -> i32;
     }
+    /// `CLOSE_RANGE_CLOEXEC` (linux/close_range.h): set close-on-exec, do not close.
+    const CLOSE_RANGE_CLOEXEC: i32 = 1 << 2;
+    /// The highest fd number the fallback loop looks at (rule 5).
+    const FALLBACK_MAX_FD: u64 = 1 << 20;
     const SIG_SETMASK: i32 = 2;
     const EIO: i32 = 5;
     const ESRCH: i32 = 3;
@@ -65,9 +80,20 @@ pub mod spawn {
     }
 
     pub(crate) fn spawn_with_parent(
+        cmd: Command,
+        input: Option<OwnedFd>,
+        expected: Pid,
+    ) -> io::Result<Child> {
+        spawn_with(cmd, input, expected, true)
+    }
+
+    /// `spawn_with_parent`; `range`: try close_range first (false: the fallback loop only,
+    /// for its test).
+    fn spawn_with(
         mut cmd: Command,
         input: Option<OwnedFd>,
         expected: Pid,
+        range: bool,
     ) -> io::Result<Child> {
         // Keep fd 3 occupied in the parent during spawn, so std's own spawn pipes can never be
         // fd 3 (the child's dup2 onto 3 would clobber them). F_DUPFD_CLOEXEC takes the lowest
@@ -78,15 +104,16 @@ pub mod spawn {
         };
         let src = input.as_ref().map(|f| f.as_raw_fd());
         // SAFETY: the hook runs in the forked child before exec. `child_setup` only makes
-        // async-signal-safe raw syscalls (prctl, getppid, setsid, fcntl, dup2) on captured
-        // plain values (a Pid and an Option<RawFd>); it neither allocates nor takes locks.
-        unsafe { cmd.pre_exec(move || child_setup(expected, src)) };
+        // async-signal-safe raw syscalls (prctl, getppid, setsid, sigprocmask, fcntl, dup2,
+        // close_range, getrlimit) on captured plain values (a Pid, an Option<RawFd>, a
+        // bool); it neither allocates nor takes locks.
+        unsafe { cmd.pre_exec(move || child_setup(expected, src, range)) };
         let child = cmd.spawn();
         drop(input); // the parent's copy closes once the child has its own fd 3
         child
     }
 
-    fn child_setup(expected: Pid, src: Option<RawFd>) -> io::Result<()> {
+    fn child_setup(expected: Pid, src: Option<RawFd>, range: bool) -> io::Result<()> {
         process::set_parent_process_death_signal(Some(Signal::TERM))?;
         if process::parent_process_death_signal()? != Some(Signal::TERM) {
             return Err(io::Error::from_raw_os_error(EIO));
@@ -115,6 +142,38 @@ pub mod spawn {
                 // wrapper never closes it. dup2 itself closes whatever fd 3 was (a CLOEXEC fd).
                 let mut t = ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(INPUT_FD) });
                 rustix::io::dup2(b, &mut t)?; // dup2 gives a new fd without CLOEXEC
+            }
+        }
+        // Rule 5, last: fd 3 (the input) is in place, the rest goes at exec.
+        let first = INPUT_FD + RawFd::from(src.is_some());
+        cloexec_from(first, range)
+    }
+
+    /// Rule 5: every fd from `first` on is made close-on-exec (in the forked child only).
+    fn cloexec_from(first: RawFd, range: bool) -> io::Result<()> {
+        let first = first.unsigned_abs();
+        // SAFETY: close_range(2) takes plain integers and only sets the close-on-exec flag
+        // of this (forked, single-threaded) process's own fds; nothing is closed.
+        if range && unsafe { close_range(first, u32::MAX, CLOSE_RANGE_CLOEXEC) } == 0 {
+            return Ok(());
+        }
+        let end = process::getrlimit(process::Resource::Nofile)
+            .current
+            .map_or(FALLBACK_MAX_FD, |n| n.min(FALLBACK_MAX_FD));
+        let end = u32::try_from(end).unwrap_or(u32::MAX);
+        for fd in first..end {
+            let Ok(fd) = RawFd::try_from(fd) else {
+                break;
+            };
+            // SAFETY: the BorrowedFd lives for two fcntl calls only. This forked child
+            // runs no other thread, so nothing opens or closes an fd meanwhile; a number
+            // that is not open fails F_GETFD with EBADF and is skipped.
+            let b = unsafe { BorrowedFd::borrow_raw(fd) };
+            match rustix::io::fcntl_getfd(b) {
+                Ok(flags) if !flags.contains(rustix::io::FdFlags::CLOEXEC) => {
+                    rustix::io::fcntl_setfd(b, flags | rustix::io::FdFlags::CLOEXEC)?;
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -311,6 +370,101 @@ pub mod spawn {
             .wait()
             .unwrap();
             assert!(!st.success(), "fd 3 leaked into the child");
+        }
+
+        /// A file of the test, opened WITHOUT close-on-exec at a number >= 4 (what a careless
+        /// caller or library could leave open): its fd and the file's path.
+        fn leaked_fd(tag: &str) -> (OwnedFd, std::path::PathBuf) {
+            let dir = std::env::temp_dir().join(format!("hw-sys-{tag}-{}", std::process::id()));
+            let _ = std::fs::create_dir(&dir);
+            let path = dir.join("leak");
+            std::fs::write(&path, b"leaked-content\n").unwrap();
+            let f = OwnedFd::from(std::fs::File::open(&path).unwrap());
+            // A number above 3, so the input's fd 3 never collides with it.
+            let fd = rustix::io::fcntl_dupfd_cloexec(&f, 10).unwrap();
+            rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::empty()).unwrap();
+            (fd, path)
+        }
+
+        /// `cat /dev/fd/N` in a child: its status and output.
+        fn cat_fd(fd: RawFd, how: Option<bool>, input: Option<OwnedFd>) -> (bool, Vec<u8>) {
+            let mut c = Command::new("cat");
+            c.arg(format!("/dev/fd/{fd}"))
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            let child = match how {
+                None => c.spawn().unwrap(),
+                Some(range) => spawn_with(c, input, process::getpid(), range).unwrap(),
+            };
+            let out = child.wait_with_output().unwrap();
+            (out.status.success(), out.stdout)
+        }
+
+        /// Rule 5 (037 audit L1): an fd the parent left without close-on-exec does not reach
+        /// the supervised child (close_range, and the fallback loop), though a plain std
+        /// child sees it (the precondition: the test has teeth).
+        #[test]
+        fn no_inherited_fd_reaches_the_child() {
+            let (fd, path) = leaked_fd("leak");
+            let n = fd.as_raw_fd();
+            assert_eq!(
+                cat_fd(n, None, None),
+                (true, b"leaked-content\n".to_vec()),
+                "precondition: a plain child inherits the fd"
+            );
+            for range in [true, false] {
+                assert_eq!(
+                    cat_fd(n, Some(range), None),
+                    (false, vec![]),
+                    "range={range}"
+                );
+            }
+            drop(fd);
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+
+        /// Rule 5 with an input: fd 3 is kept, any other inherited fd is not.
+        #[test]
+        fn the_input_stays_and_no_other_fd_reaches_the_child() {
+            let (fd, path) = leaked_fd("leak3");
+            for range in [true, false] {
+                let (r, mut w) = std::io::pipe().unwrap();
+                w.write_all(b"line-on-fd3\n").unwrap();
+                drop(w);
+                assert_eq!(
+                    cat_fd(INPUT_FD, Some(range), Some(OwnedFd::from(r))),
+                    (true, b"line-on-fd3\n".to_vec()),
+                    "range={range}"
+                );
+                let (r, w) = std::io::pipe().unwrap();
+                drop(w);
+                assert_eq!(
+                    cat_fd(fd.as_raw_fd(), Some(range), Some(OwnedFd::from(r))),
+                    (false, vec![]),
+                    "range={range}"
+                );
+            }
+            drop(fd);
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+
+        /// Rule 5 keeps std's exec-error report: a program that cannot be run still fails
+        /// the spawn (a close in place of close-on-exec would lose it).
+        #[test]
+        fn a_failed_exec_still_fails_the_spawn() {
+            for range in [true, false] {
+                let r = spawn_with(
+                    Command::new("/nonexistent/hw-sys-no-such-program"),
+                    None,
+                    process::getpid(),
+                    range,
+                );
+                assert_eq!(
+                    r.map(|_| ()).map_err(|e| e.kind()),
+                    Err(io::ErrorKind::NotFound),
+                    "range={range}"
+                );
+            }
         }
 
         // --- signal mask (round-1 note: the old test was weak because the parent blocked nothing)
