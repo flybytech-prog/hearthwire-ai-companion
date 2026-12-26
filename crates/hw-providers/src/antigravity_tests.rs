@@ -79,7 +79,7 @@ fn fake(f: &Fx, answer: &str, code: u8) {
          export -p > {r}/env\n\
          pwd > {r}/cwd\n\
          command -v xdg-open > {r}/opener\n\
-         for o in xdg-open gio kde-open kde-open5 sensible-browser x-www-browser; do printf '%s %s\\n' \"$(command -v $o)\" \"$($o https://example.invalid/sign-in 2>&1; echo $?)\"; done > {r}/openers\n\
+         for o in xdg-open gio kde-open kde-open5 sensible-browser x-www-browser www-browser; do printf '%s %s\\n' \"$(command -v $o)\" \"$($o https://example.invalid/sign-in 2>&1; echo $?)\"; done > {r}/openers\n\
          IFS= read -r line < \"$HOME/.gemini/antigravity-cli/marker\"; printf '%s\\n' \"$line\" > {r}/marker\n\
          {session}\n\
          if IFS= read -r x; then printf 'open\\n' > {r}/stdin; else printf 'closed\\n' > {r}/stdin; fi\n\

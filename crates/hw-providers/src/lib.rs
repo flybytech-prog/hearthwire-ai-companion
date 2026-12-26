@@ -259,7 +259,7 @@ mod policy_tests {
             "pub const SIGN_IN_PROMPT: &[u8] = b\"authentication required\";",
             "Scratch::create(ctx.dirs, ctx.owner, \"agy\")",
             "    for opener in OPENERS {\n        if scratch.stub(opener).is_err() {",
-            "pub const OPENERS: [&str; 6] = [\n    OPENER,\n    \"gio\",\n    \"kde-open\",\n    \"kde-open5\",\n    \"sensible-browser\",\n    \"x-www-browser\",\n];",
+            "pub const OPENERS: [&str; 7] = [\n    OPENER,\n    \"gio\",\n    \"kde-open\",\n    \"kde-open5\",\n    \"sensible-browser\",\n    \"x-www-browser\",\n    \"www-browser\",\n];",
             // 037 decision 19: the bus only with the opt-in and an accepted address.
             "os(\"DBUS_SESSION_BUS_ADDRESS\"),\n            bus.map_or_else(|| os(\"disabled:\"), OsStr::to_os_string),",
             "    if !ctx.session_bus_on(ProviderId::Antigravity) {\n        return None;\n    }\n    let address = ctx.bus_address.as_deref()?;",
