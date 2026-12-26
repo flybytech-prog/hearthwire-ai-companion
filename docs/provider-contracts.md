@@ -196,7 +196,11 @@ Accounts (2.0). Each provider lists, in this order:
    sign-in is read at its `login` (where Omarchy keeps it now: `~/.claude` for
    the seated account, `accounts/claude/.primary` for an unseated primary),
    not at its `home`. A registry with fewer than 2 usable accounts is ignored,
-   as Omarchy does, so a single account shows as "Default".
+   as Omarchy does, so a single account shows as "Default". Only usable
+   entries count (those that pass the checks above); Omarchy counts every
+   entry with an `id`. So a registry with one good and one broken entry shows
+   one "Default" card here, where Omarchy shows 2 accounts. This is intended:
+   no card is shown for a folder the helper refuses to read.
 
    Each registry is read under Omarchy's registry lock next to it,
    `accounts/.claude.lock`, `.codex.lock` or `.grok.lock`, taken as a shared
@@ -759,7 +763,8 @@ isolation:
   marker gives none), the scratch HOME also holds a new, empty file
   `.gemini/antigravity-unified-session` of its own (mode `0600`, made new,
   never through a link). The marker itself is an empty file, so this stand-in
-  is all agy needs; your own marker is never opened, linked or written, and
+  is all agy needs (checked with agy 1.6.0 in a lab VM); your own marker is
+  never opened, linked or written, and
   whatever agy writes into the stand-in goes away with the scratch folder.
   With the bus, agy can talk to desktop services; that is why it is off by
   default.
@@ -789,8 +794,11 @@ isolation:
   failure as it was; v3 keeps the last good numbers past a failure as
   stale). A rate limit waits its `retryDelay` or 5 minutes, whichever is
   later, doubling with each `429` in a row up to an hour. Turning the
-  session-bus setting on or off ends the wait. The pace is kept as Claude's
-  is (`antigravity-<key>-pacing.json`, see [Privacy](privacy.md)).
+  session-bus setting on or off ends the wait, and so does, with the setting
+  on, signing in or out (agy's marker `~/.gemini/antigravity-unified-session`
+  appears or goes; only looked at, once per helper run). With the setting off
+  the marker plays no part, since agy gets no stand-in. The pace is kept as
+  Claude's is (`antigravity-<key>-pacing.json`, see [Privacy](privacy.md)).
 - A scratch folder that a killed helper left behind (`agy-<pid>-<n>` of a
   pid that is gone, a folder of the current user) is removed by the next
   agy run. A link inside is removed as a link; its target is never entered.

@@ -143,8 +143,10 @@ advisory lock is used. Claude Code's paced reads (task 030) take turns under
 Antigravity's pace (at most one `agy` run every 5 minutes) is kept the same
 way, in `antigravity-<key>-pacing.json` with `antigravity-<key>.read.lock`
 in that directory: the last reading, when the next run may happen, how many
-`429`s came in a row, and whether agy had the session bus. It never holds a
-token, agy's output, a file path or an account name.
+`429`s came in a row, whether agy had the session bus and, with the bus,
+whether agy's marker `~/.gemini/antigravity-unified-session` was there (so a
+sign-in or sign-out ends the wait). It never holds a token, agy's output, a
+file path or an account name.
 
 Claude Code's read pace is kept in `claude-pacing.json` in that directory
 (mode `0600`), so the widget, the app and manual refreshes together read

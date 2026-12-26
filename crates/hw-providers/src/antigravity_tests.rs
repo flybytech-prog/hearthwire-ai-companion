@@ -625,6 +625,64 @@ fn agy_runs_at_most_every_five_minutes() {
     assert_eq!(PACING.interval_us, 300_000_000);
 }
 
+/// 037d fix round 3 (vm-agy signed-in run 2, P1): with the bus, whether the user has the
+/// keyring marker is part of the stamp, so a sign-in right after a "Not logged in" runs
+/// agy at once (and a sign-out too), instead of the paced failure for up to 5 minutes.
+/// The same marker gives the same stamp, so the wait holds in the steady state; without
+/// the bus agy never gets the marker's stand-in, so the marker does not end that wait.
+#[test]
+fn a_new_sign_in_ends_the_wait() {
+    let f = fx("agy-signin");
+    let rt = f.s.join("rt");
+    socket_at(&rt.join("bus"));
+    let marker = f.s.join("home/.gemini").join(UNIFIED_SESSION);
+    let t = Script::default();
+    let at = |now: &str, opt_in: bool| {
+        let mut ctx = ctx_for(&f, &t, now);
+        if opt_in {
+            ctx.session_bus = vec![ProviderId::Antigravity];
+        }
+        ctx.bus_address = Some(format!("unix:path={}/bus", rt.display()));
+        fetch_with(&ctx, &f.home, Duration::from_secs(20))
+    };
+    // Not signed in: no marker, the plain sentence, then paced.
+    not_signed_in(&f, ">&2");
+    assert_eq!(msg_of(&at("2027-01-15T00:00:00Z", true)), NOT_LOGGED_IN);
+    assert_eq!((runs(&f), read(&f, "session").trim()), (1, "none"));
+    assert_eq!(msg_of(&at("2027-01-15T00:01:00Z", true)), NOT_LOGGED_IN);
+    assert_eq!(runs(&f), 1, "agy ran within 5 minutes");
+    // The user signs in (agy makes its marker): agy runs at once, with the stand-in.
+    std::fs::write(&marker, b"").unwrap();
+    std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o600)).unwrap();
+    fake(&f, &answer().to_string(), 0);
+    let r = at("2027-01-15T00:01:30Z", true);
+    assert_eq!(
+        (r.status, runs(&f)),
+        (Status::Ok, 2),
+        "a new sign-in stayed paced"
+    );
+    assert_eq!(read(&f, "session"), "standin 600:0\n");
+    // The same marker again: paced, the good reading as it was.
+    let again = at("2027-01-15T00:02:00Z", true);
+    assert_eq!(
+        (again.status, runs(&f)),
+        (Status::Ok, 2),
+        "agy ran within 5 minutes"
+    );
+    assert_eq!(again.fetched_at, Some(ts("2027-01-15T00:01:30Z")));
+    // Signed out (the marker gone): agy runs at once again.
+    std::fs::remove_file(&marker).unwrap();
+    not_signed_in(&f, ">&2");
+    assert_eq!(msg_of(&at("2027-01-15T00:03:00Z", true)), NOT_LOGGED_IN);
+    assert_eq!(runs(&f), 3, "a sign-out stayed paced");
+    // Without the opt-in the marker is not part of the stamp: still paced after a sign-in.
+    assert_eq!(msg_of(&at("2027-01-15T00:04:00Z", false)), AGY_KEYRING_HINT);
+    assert_eq!(runs(&f), 4);
+    std::fs::write(&marker, b"").unwrap();
+    assert_eq!(msg_of(&at("2027-01-15T00:05:00Z", false)), AGY_KEYRING_HINT);
+    assert_eq!(runs(&f), 4, "without the bus the marker ended the wait");
+}
+
 /// 037c review L6: at most two agy runs at once (`MAX_PARALLEL`). Four accounts read at the
 /// same moment: each fake agy notes how many runs are going on as it starts (its own
 /// file plus the others'), and no count is above two.

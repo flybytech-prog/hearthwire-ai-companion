@@ -250,7 +250,8 @@ mod policy_tests {
             "program::session_bus(address, &runtime, ctx.owner)",
             // 037 decision 21: an empty stand-in of ours, only with the bus and the
             // user's marker; never a link to it.
-            "    if bus.is_some()\n        && has_unified_session(home, ctx.owner)\n        && scratch.empty_file(&parents, UNIFIED_SESSION).is_err()",
+            "    let marker = bus.is_some() && has_unified_session(home, ctx.owner);",
+            "    if marker && scratch.empty_file(&parents, UNIFIED_SESSION).is_err() {",
             // The owner rule (`of_ours`, tested itself) on what lstat saw.
             "    if !of_ours(d.is_dir(), d.uid(), owner) {\n        return false;\n    }",
             "    std::fs::symlink_metadata(gemini.join(UNIFIED_SESSION))\n        .is_ok_and(|m| of_ours(m.file_type().is_file(), m.uid(), owner))",
