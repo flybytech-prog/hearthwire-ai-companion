@@ -18,14 +18,17 @@ the Usage tab, the panel tooltip and the settings page are shown as plain
 text only. Text such as `<img src="...">` in a provider's reply appears
 literally and can't make the widget load an image or a link.
 
-Usage snapshots, stale readings, and rate-limit cooldowns live only in the
-Plasma widget process. They disappear when Plasma restarts. Hearthwire does not
-read local chat transcripts. The widget keeps no usage history unless you turn
-on **Usage history** (off by default; see [Usage history](#usage-history)).
-The one other exception is the Omarchy app's opt-in "usage written to disk"
-(off by default; see [Usage written to disk](#usage-written-to-disk-opt-in)).
-The 2.0 helper also keeps each account's last good numbers on disk (see
-[Files the 2.0 helper keeps](#files-the-20-helper-keeps)).
+In the widget, usage snapshots, stale readings, and rate-limit cooldowns live
+in the Plasma widget process and disappear when Plasma restarts. The helper
+also keeps Claude Code's read pace in a file, usually in your runtime folder,
+which is cleared at log-out (see below). The 2.0 helper keeps Antigravity's pace there
+too, and each account's last good numbers on disk, where they stay after
+log-out (see [Files the 2.0 helper keeps](#files-the-20-helper-keeps)).
+Hearthwire does not read local chat transcripts. The widget keeps no usage
+history unless you turn on **Usage history** (off by default; see
+[Usage history](#usage-history)). The one other exception is the Omarchy
+app's opt-in "usage written to disk" (off by default; see
+[Usage written to disk](#usage-written-to-disk-opt-in)).
 
 Usage notifications (**Settings → General → Usage → Notifications**, off by
 default) are sent to Plasma's notification server through KDE's notification
@@ -178,9 +181,10 @@ credentials file's inode, modification time and size (to notice a new
 sign-in). It never holds a token, a raw response, a file path or an account
 name. It is usually in the runtime folder, which is cleared at log-out; in the
 temp-folder fallback it stays until that folder is cleaned. Deleting it only
-allows the next read at once. It is written as a new file that replaces
-whatever is at its name, never through a link, and a non-file there (a link, a
-pipe, a folder) is ignored when reading.
+allows the next read at once. In 1.x it is written as a new file that
+replaces whatever is at its name, never through a link; the 2.0 helper leaves
+a link at that name alone and keeps no pace until it is gone. Both ignore a
+non-file there (a link, a pipe, a folder) when reading.
 
 To find CLIs and profile directories, the 1.x helper may start the user's
 login shell once per run. That shell prints only the allow-listed variables
@@ -212,23 +216,27 @@ part of the repository or of the packages.
 
 ## Files the 2.0 helper keeps
 
-Every folder the 2.0 helper makes is mode `0700` and every file `0600`. It
-writes a file as a new file that replaces the old name, never through a link,
-and ignores (never follows or uses) a link, a file of another user, or a file
-others can write at one of these names. None of these files holds a token, a
-refresh-token fingerprint, a raw provider response, an email or an account
-name, and only `login-env.json` holds paths (the captured folders and search
-path, and your shell and home folder, see above). `<key>` is the account key:
+Every folder the 2.0 helper makes is mode `0700` and every file it writes
+`0600`, except the do-nothing stand-ins in agy's scratch folder (`0700`, so
+they can run). It writes a file as a new file that replaces the old name,
+never through a link, and ignores (never follows or uses) a link, a file of
+another user, or a file others can write at one of these names. None of the
+helper's own files holds a token, a refresh-token fingerprint, a raw provider
+response, an email or an account name; of them, only `login-env.json` holds
+paths (the captured folders and search path, and your shell and home folder,
+see above), and the scratch folder's link points at agy's folder. What agy
+itself writes into the scratch folder is agy's; it is deleted with the
+folder. `<key>` is the account key:
 12 hex digits of a SHA-256 over the account's folder path, not the path
 itself.
 
 | File | Where | What it holds | How long |
 | --- | --- | --- | --- |
-| `<provider>-<key>.json` | `$XDG_CACHE_HOME/hearthwire/limits/` (else `~/.cache/hearthwire/limits/`) | The last good reading of one account: the plan name, each window's id, caption, percent used and reset time, the billing figure, and when it was measured. It is written only after a good reading newer than the stored one. Within 15 seconds a run uses it in place of a new request, and a v3 reading after a failed check shows these numbers marked stale | Until you delete it; the cache folder stays after log-out. Deleting it only loses the stale numbers |
+| `<provider>-<key>.json` | `$XDG_CACHE_HOME/hearthwire/limits/` (else `~/.cache/hearthwire/limits/`) | The last good reading of one account: the plan name, each window's id, caption, percent used and reset time, the billing figure, and when it was measured. It is written only after a good reading newer than the stored one. Within 15 seconds a run uses it in place of a new request, and a v3 reading after a failed check shows these numbers marked stale (a rate limit within 15 minutes of the reading shows them as current) | Until you delete it; the cache folder stays after log-out. Deleting it only loses the stale numbers |
 | `claude-<key>-pacing.json`, `antigravity-<key>-pacing.json` | `$XDG_RUNTIME_DIR/hearthwire/` | The read pace of one account (see above): the last reading field by field, when the next read may happen, how many `429`s came in a row, and the sign-in stamp (Claude: the credentials file's inode, modification time and size; Antigravity: the session-bus setting and marker state) | Cleared at log-out with the runtime folder. Deleting it only allows the next read at once |
 | `claude-<key>.read.lock`, `antigravity-<key>.read.lock` | `$XDG_RUNTIME_DIR/hearthwire/` | Nothing; only its advisory lock is used, so two runs take turns | Cleared at log-out |
 | `login-env.json` | `$XDG_RUNTIME_DIR/hearthwire/` | The login-shell capture (see above): the values of 8 names, when they were captured, and what they are checked against | Used for 10 minutes; cleared at log-out |
-| `agy-<pid>-<n>/` | `$XDG_RUNTIME_DIR/hearthwire/` | agy's scratch HOME during one run (see above) | Deleted after the run, or by the next agy run when the helper was killed |
+| `agy-<pid>-<n>/` | `$XDG_RUNTIME_DIR/hearthwire/` | agy's scratch folder during one run (see above): `home/` (agy's HOME), `tmp/` (its TMPDIR), `bin/` with the seven `0700` do-nothing stand-ins, the link `home/.gemini/antigravity-cli` to agy's own folder and, only when agy gets the session bus and you have agy's marker, the empty `0600` stand-in `home/.gemini/antigravity-unified-session`; plus whatever agy writes there itself | Deleted after the run, or by the next agy run when the helper was killed |
 
 The runtime folder is used only when `$XDG_RUNTIME_DIR` is a real folder of
 yours with mode `0700`. Without one there is no pace, no capture cache and
@@ -885,7 +893,9 @@ The configuration file is readable by other users on many systems (mode
 can log in to this computer.
 
 Apart from your settings and approved downloads, Hearthwire writes to disk
-only in these places: the Antigravity token cache described above; only if
+only in these places: with the 1.x helper, the Antigravity token cache
+described above; with the 2.0 helper, each account's last good numbers (see
+[Files the 2.0 helper keeps](#files-the-20-helper-keeps)); only if
 you choose Encrypted, the encrypted folder (written by Qt WebEngine through
 gocryptfs) and, with Unlock with KDE Wallet, its key slot next to it; only if
 you turn on Usage history, the [usage history](#usage-history) folder; only
@@ -901,7 +911,8 @@ Installing or removing a release package (pacman, dnf, apt) changes only
 files under `/usr`. A package runs nothing as you and never reads, moves or
 deletes anything in your home folder, so removing it keeps the usage history,
 the settings backup and its key, the encrypted folder with its key slots, the KDE Wallet
-key, the Antigravity token cache and the widget settings. To delete the
+key, the Antigravity token cache, the 2.0 helper's last good numbers
+(`$XDG_CACHE_HOME/hearthwire/limits/`) and the widget settings. To delete the
 chat sign-ins and the usage history, use the helper commands in the
 README's "Install from a package" section before you remove the package.
 
