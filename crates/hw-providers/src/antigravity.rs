@@ -59,8 +59,13 @@
 //!   helper run gets the last run's reading back as it was (the numbers of a good one
 //!   with their `fetched_at`; a failure as it was, and v3 keeps the last good numbers
 //!   past it as stale, `run::read_account`). The pacing file is Claude's (`pacing.rs`,
-//!   `every_outcome`); its stamp is the opt-in and whether agy had the bus (`no-bus`,
-//!   `bus`, `bus-refused`), so turning the opt-in on or off ends the wait.
+//!   `every_outcome`); its stamp is the opt-in, whether agy had the bus and, with the
+//!   bus, whether the user has the keyring marker (`no-bus`, `bus+marker`,
+//!   `bus-nomarker`, `bus-refused`). So turning the opt-in on or off ends the wait, and
+//!   so does a sign-in or sign-out with the bus (vm-agy signed-in run 2, P1). The marker
+//!   is looked at once per helper run (`lstat`), and the stamp and the run use that one
+//!   answer. Without the bus agy never gets the marker's stand-in, so the marker is not
+//!   part of that stamp.
 //! - 1.x's token cache is removed by every usage run (`run::reports`, review L5).
 //!
 //! The answer (vm-agy "Signed-in run", recorded with a throwaway account): one JSON object
@@ -241,12 +246,17 @@ pub(crate) fn fetch_with(ctx: &Context<'_>, home: &AccountHome, timeout: Duratio
     };
     let opted_in = ctx.session_bus_on(ProviderId::Antigravity);
     let bus = session_bus(ctx);
+    // The keyring marker's stand-in goes in only with the bus, and only when the user has
+    // the marker (module docs, 037 decision 21). Looked at once: the stamp and the run
+    // use the same answer.
+    let marker = bus.is_some() && has_unified_session(home, ctx.owner);
     let stamp = || {
         Some(
-            match (opted_in, bus.is_some()) {
-                (false, _) => "no-bus",
-                (true, true) => "bus",
-                (true, false) => "bus-refused",
+            match (opted_in, bus.is_some(), marker) {
+                (false, _, _) => "no-bus",
+                (true, true, true) => "bus+marker",
+                (true, true, false) => "bus-nomarker",
+                (true, false, _) => "bus-refused",
             }
             .to_owned(),
         )
@@ -269,20 +279,29 @@ pub(crate) fn fetch_with(ctx: &Context<'_>, home: &AccountHome, timeout: Duratio
     if let Some(paced) = turn.as_ref().and_then(pacing::Turn::paced) {
         return paced.clone();
     }
-    let reading = run_agy(ctx, home, &agy, &folder, bus.as_deref(), opted_in, timeout);
+    let reading = run_agy(
+        ctx,
+        &agy,
+        &folder,
+        bus.as_deref(),
+        marker,
+        opted_in,
+        timeout,
+    );
     match &turn {
         Some(t) => t.settle(reading, false, stamp),
         None => reading,
     }
 }
 
-/// One isolated `agy` run (module docs).
+/// One isolated `agy` run (module docs). `marker`: the stand-in for the user's keyring
+/// marker goes in (only ever with the bus, `fetch_with`).
 fn run_agy(
     ctx: &Context<'_>,
-    home: &AccountHome,
     agy: &Path,
     folder: &Path,
     bus: Option<&OsStr>,
+    marker: bool,
     opted_in: bool,
     timeout: Duration,
 ) -> Reading {
@@ -297,12 +316,8 @@ fn run_agy(
     if scratch.link(&parents, name, folder).is_err() || scratch.stub(OPENER).is_err() {
         return Reading::errored(NO_SCRATCH, FailureKind::Storage);
     }
-    // The keyring marker's empty stand-in goes in only with the bus, and only when the
-    // user has the marker (module docs, 037 decision 21).
-    if bus.is_some()
-        && has_unified_session(home, ctx.owner)
-        && scratch.empty_file(&parents, UNIFIED_SESSION).is_err()
-    {
+    // The keyring marker's empty stand-in (`marker`: with the bus, and the user has it).
+    if marker && scratch.empty_file(&parents, UNIFIED_SESSION).is_err() {
         return Reading::errored(NO_SCRATCH, FailureKind::Storage);
     }
     let env = child_env(&scratch, &ctx.search_path, bus);
