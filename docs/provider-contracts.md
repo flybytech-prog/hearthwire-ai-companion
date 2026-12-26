@@ -12,7 +12,8 @@ with a command built only from `echo` and `printenv`, so it works the same in
 POSIX shells and fish. It reads only the allow-listed variables
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
 `XDG_DATA_HOME`, and `PATH` (the 2.0 helper also reads `GROK_HOME` and
-`XDG_STATE_HOME`, for Grok's env account and Omarchy's account registry),
+`XDG_STATE_HOME`, for Grok's env account and Omarchy's account registry, and
+keeps what it captured for 10 minutes: see [Privacy](privacy.md)),
 parses only the text between its begin and end markers, and ignores
 startup-file noise. `--detect` runs only this discovery
 step: it reads no credentials and makes no network requests.
@@ -498,12 +499,20 @@ Not logged in. Run `grok login`.
 Grok is being refreshed by another process. Try again shortly.
 ```
 
-The 2.0 helper never refreshes Codex or Grok, so it never shows their
-refresh sentences: Codex's "Session expired", "Token conflict", "Token
-revoked", "credentials could not be updated" and "is being refreshed", and
-Grok's "could not refresh its session", "credentials could not be updated",
-"session expired" and "is being refreshed". They stay in the list for the 1.x
-helper.
+The 2.0 helper refreshes no provider (see [The 2.0 helper](#the-20-helper)),
+so it never shows the refresh sentences: Codex's "Session expired", "Token
+conflict", "Token revoked" and "credentials could not be updated", and Grok's
+"could not refresh its session", "credentials could not be updated" and
+"session expired"; nor Claude's "Session expired", "returned an invalid
+refreshed token", "credentials could not be updated" and "is being
+refreshed", Cursor's "could not refresh its session", "session could not be
+saved" and "session expired", Antigravity's "could not refresh its session",
+or the "<who> token refresh failed (<status>)." template. They stay in the
+list for the 1.x helper. "Codex is being refreshed by another process. Try
+again shortly." and Grok's sentence of the same form are still shown, but
+only for an account whose Omarchy registry lock is busy (see Accounts above);
+Claude's busy sentence there is "Claude Code is being read by another
+process. Try again shortly."
 
 Antigravity:
 
@@ -526,7 +535,9 @@ reply) reports `invalid_response` with the unreadable sentence; the
 provider's "response changed" sentence stays for an answer that was read
 but has the wrong shape. "Install Antigravity's CLI." is an `error` with no
 failure kind. The keyring hint (new in 2.0) is the `unauthenticated` sentence
-of an agy that ran without the session bus and asked for a sign-in.
+of an agy that asked for a sign-in while the session-bus setting was off
+(with the setting on it is the plain "Not logged in. Sign in through
+Antigravity.", also when the helper's bus address was refused).
 
 Any provider, when its check fails unexpectedly (`transient`):
 
@@ -587,6 +598,70 @@ exception since 037c: their `key` is over agy's own folder
 helper reads Antigravity through. A change to any golden is a contract
 change and must be called out in review.
 
+## The 2.0 helper
+
+The Rust helper of 2.0 (`crates/`) replaces the 1.x Python helper; the
+provider sections below say where it differs. It is not released yet, and
+the widget and the app still run the 1.x helper; they get the settings below
+with the 2.0 frontends.
+
+### Read only by default
+
+The 2.0 helper refreshes no provider's sign-in, never sends a refresh
+token, and writes no other tool's file or keyring item. The read-only rule
+for Claude Code, Codex, Cursor and Grok: a token whose expiry has not passed
+is sent for the usage request (also within the five minutes before it, where
+1.x refreshed early); one past its expiry is `paused` and no request is sent;
+a token the usage request refuses is `paused` too (Claude and Codex: "Token
+expired. ..." when the sign-in has no refresh token at all). Copilot and
+Devin answer as in 1.x, which never refreshed them; agy reads its own
+sign-in itself.
+
+- `--refresh=IDS` (comma-separated catalog ids, given once; default empty:
+  read only) names the providers whose sign-in the helper may refresh. In
+  2.0 it changes nothing for any provider:
+  - `claude` is refused in every build with "hearthwire: --refresh=claude is
+    held back until it can take all of Claude Code's locks" (exit 2, nothing
+    on stdout), also next to other ids. See [Claude Code](#claude-code).
+  - `codex` and `grok` are accepted and never refresh: neither tool has a
+    lock that would keep a refresh from racing its own CLI (see
+    [Codex](#codex) and [Grok](#grok)).
+  - `cursor`, `copilot`, `devin` and `antigravity` are accepted and never
+    refresh: Cursor would need a write, 1.x never refreshed Copilot or Devin,
+    and agy reads its own sign-in.
+- `--session-bus=IDS` (given once; default none): the providers whose own
+  program may use your session bus. Only `antigravity` is accepted; any other
+  id stops the helper with "hearthwire: unknown, repeated or invalid option"
+  (exit 2). What it allows is in [Antigravity](#antigravity).
+
+Neither option holds a secret. An unknown id in either one is refused the
+same way as an unknown option.
+
+### Runtime requirements
+
+What the 2.0 helper needs on the system (the packages, task 041, are to
+declare these minimums):
+
+- glibc 2.34 or newer. The helper calls `close_range` (new in glibc 2.34)
+  when it starts a program, so it does not start on an older glibc.
+- Linux 5.11 or newer is recommended, not required: on an older kernel the
+  helper marks every inherited file descriptor close-on-exec one by one, with
+  the same result.
+- libsqlite3 3.43 or newer, the system's (the helper links it; it is not
+  bundled). Reading Cursor's and Devin's editor databases uses
+  `octet_length`, which is new in 3.43. With an older SQLite those databases
+  read as holding no sign-in (the other sign-ins are still tried).
+- The system OpenSSL (`libssl`, `libcrypto`, the version it was built
+  against) for HTTPS, with the system's certificate store. No TLS library is
+  bundled.
+- A private runtime folder: `$XDG_RUNTIME_DIR` absolute, a real folder of
+  yours, mode `0700`. Without one, Antigravity reports "Antigravity sign-in
+  data could not be read." (agy needs its scratch folder there), Claude's
+  read pace is not kept (every run reads), and the login-shell capture is
+  not cached. Unlike 1.x there is no fallback in the temp folder.
+- Optional: `secret-tool` (libsecret) for sign-ins kept in the Secret Service
+  (Codex, Cursor, Copilot), and agy (`antigravity-cli`) for Antigravity.
+
 ## Claude Code
 
 - Auth: `$CLAUDE_CONFIG_DIR/.credentials.json`, otherwise
@@ -641,6 +716,16 @@ the registry `home`): `<folder resolved>.lock` (the canonical folder plus
 `<folder>/.oauth_refresh.lock` inside. A lock that cannot be taken safely
 skips the refresh and the read-only rule applies.
 
+Until then the read-only rule applies in every mode (see
+[The 2.0 helper](#read-only-by-default)): a token whose expiry has not
+passed is sent; one past it is reported `paused` with no request; a token
+the usage request refuses is `paused` ("Token expired. Run `claude` to log
+in again." when there is no refresh token at all). `.credentials.json` is
+never written. The read pace above is kept per account in 2.0
+(`claude-<key>-pacing.json`, see [Privacy](privacy.md)); a run that can't
+get its turn reports "Claude Code is being read by another process. Try
+again shortly." (`transient`).
+
 ## Codex
 
 - Auth: `$CODEX_HOME/auth.json` exclusively when set; otherwise
@@ -694,8 +779,8 @@ Service login (the Cursor CLI's) is used instead when present; otherwise
 the provider reports `unauthenticated` with "Cursor's editor sign-in is
 encrypted and can't be read. Signing in to the Cursor CLI (`agent login`)
 may help." It helps when the CLI keeps its login in the Secret Service; the
-CLI's file login (`~/.config/cursor/auth.json`) is not read yet (planned
-for 2.0).
+1.x helper does not read the CLI's file login (`~/.config/cursor/auth.json`),
+the 2.0 helper does (below).
 
 The 2.0 helper reads Cursor without writing anything, in every mode
 (`--refresh=cursor` included). It opens `state.vscdb` read-only and
@@ -705,8 +790,11 @@ virtual table such as FTS5, no generated column), else the database reads as
 holding no sign-in. The connection is hardened (SQLite's defensive mode,
 `trusted_schema` off, `query_only` and `cell_size_check` on), a read of one
 database is cut off after 2 seconds, and a value longer than 1 MiB is not
-read. Devin's editor database is read with the same rules. It never sends a
-refresh. An access token whose JWT expiry has passed, or that the usage
+read. These checks need SQLite 3.43 or newer; with an older one the database
+reads as holding no sign-in (see
+[Runtime requirements](#runtime-requirements)). Devin's editor database is
+read with the same rules. It never sends a refresh. An access token whose
+JWT expiry has passed, or that the usage
 request refuses, is reported `paused` and the next sign-in is tried. After
 the editor and Secret Service logins it also reads the Cursor CLI's file
 login: `$XDG_CONFIG_HOME/cursor/auth.json` (else `~/.config/cursor/auth.json`),
@@ -754,22 +842,26 @@ agy's own `~/.gemini/antigravity-cli` (Omarchy keeps no agy accounts and
 isolation:
 
 - HOME is a new private scratch folder
-  (`$XDG_RUNTIME_DIR/hearthwire/agy-<pid>-<n>/home`, 0700), removed after
-  the run.
+  (`$XDG_RUNTIME_DIR/hearthwire/agy-<pid>-<n>/home`, 0700, next to `tmp/`,
+  agy's TMPDIR, and `bin/`, the stand-ins), removed after the run with
+  whatever agy wrote into it. Without a private runtime folder agy does not
+  run: "Antigravity sign-in data could not be read." (`storage`).
 - It holds a link `.gemini/antigravity-cli` to the account folder. agy reads
   its own sign-in through the link and writes there as it does when you run
   it yourself (see [Privacy](privacy.md)). The helper never opens or copies a
   file there.
 - The environment holds only `HOME`, `TMPDIR` and the four `XDG_*_HOME`
   (inside the scratch folder), `PATH` (first a folder with `xdg-open`,
-  `gio`, `kde-open`, `kde-open5`, `sensible-browser` and `x-www-browser`
-  stand-ins that do nothing, then the search path), `BROWSER` (the
-  `xdg-open` stub) and
+  `gio`, `kde-open`, `kde-open5`, `sensible-browser`, `x-www-browser` and
+  `www-browser` stand-ins that do nothing, then the search path), `BROWSER`
+  (the `xdg-open` stub) and
   `DBUS_SESSION_BUS_ADDRESS=disabled:`. There is no display, no runtime
   folder and no SSH agent.
 - The session bus, opt-in: the setting "Let Antigravity use the session bus"
   (`--session-bus=antigravity`; off by default, only `antigravity` is
-  accepted). A sign-in made on a desktop is kept in the keyring (Secret
+  accepted; the widget and the app offer the setting with the 2.0
+  frontends, until then it is only the helper option). A sign-in made on a
+  desktop is kept in the keyring (Secret
   Service `service=gemini`), and agy reads it only over the session bus and
   only with its marker `~/.gemini/antigravity-unified-session` in its HOME.
   With the setting on, `DBUS_SESSION_BUS_ADDRESS` is the helper's own when it
@@ -816,6 +908,9 @@ isolation:
   appears or goes; only looked at, once per helper run). With the setting off
   the marker plays no part, since agy gets no stand-in. The pace is kept as
   Claude's is (`antigravity-<key>-pacing.json`, see [Privacy](privacy.md)).
+  A run that can't get its turn within 30 seconds (another helper run is
+  deciding or running agy for that account) reports "Antigravity could not
+  be reached." (`transient`).
 - A scratch folder that a killed helper left behind (`agy-<pid>-<n>` of a
   pid that is gone, a folder of the current user) is removed by the next
   agy run. A link inside is removed as a link; its target is never entered.

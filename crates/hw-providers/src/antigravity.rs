@@ -23,9 +23,10 @@
 //! - The whole environment (nothing else is inherited): `HOME`, `TMPDIR` and the four
 //!   `XDG_*_HOME` inside the scratch folder; `PATH` = the scratch `bin/` (do-nothing
 //!   stubs of every opener in `OPENERS`: `xdg-open`, `gio`, `kde-open`, `kde-open5`,
-//!   `sensible-browser`, `x-www-browser`; 037 audit I1) and then the search path's
-//!   absolute folders; `BROWSER` = the `xdg-open` stub; `DBUS_SESSION_BUS_ADDRESS=disabled:` (no session bus, so no keyring and
-//!   no portal). No `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` or `SSH_AUTH_SOCK`.
+//!   `sensible-browser`, `x-www-browser`, `www-browser`; 037 audit I1 and its fix-check)
+//!   and then the search path's absolute folders; `BROWSER` = the `xdg-open` stub;
+//!   `DBUS_SESSION_BUS_ADDRESS=disabled:` (no session bus, so no keyring and no portal).
+//!   No `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` or `SSH_AUTH_SOCK`.
 //! - The session bus, opt-in (037 decision 19, `--session-bus=antigravity`, the setting
 //!   `AGY_BUS_SETTING`; off by default). A sign-in made on a desktop lives in the keyring
 //!   (Secret Service `service=gemini`), which `agy` reads only over the session bus and
@@ -124,13 +125,14 @@ pub const OPENER: &str = "xdg-open";
 /// Every "open this URL" program a not-signed-in `agy` (or a library of it) could start
 /// from `PATH`, each the do-nothing stub (037 audit I1; agy 1.6.0 ran only `xdg-open`,
 /// vm-agy A7).
-pub const OPENERS: [&str; 6] = [
+pub const OPENERS: [&str; 7] = [
     OPENER,
     "gio",
     "kde-open",
     "kde-open5",
     "sensible-browser",
     "x-www-browser",
+    "www-browser",
 ];
 /// The most agy runs at once (module docs).
 pub const MAX_PARALLEL: usize = 2;
