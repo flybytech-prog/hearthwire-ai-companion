@@ -26,6 +26,30 @@
 //!   open and swap it back before the second check, or plant a FIFO there that holds the
 //!   open. 1.x had no check at all (`is_file()`, then the open by name), so this is no
 //!   worse than 1.x.
+//! - The database's own SQL never runs (037 audit M1). A writer of the file (an editor
+//!   extension, say) could make `ItemTable` a view (whose SQL the SELECT would run, a
+//!   recursive one never ending), a virtual table (FTS5: its code runs on the read) or a
+//!   table with a generated column (an expression run on each read). So, before the
+//!   SELECT, `sqlite_schema` must hold exactly one entry of that name, of type `table`,
+//!   made by a plain `CREATE TABLE` (not `CREATE VIRTUAL TABLE`), with no hidden or
+//!   generated column (`pragma_table_xinfo`); anything else reads as no value.
+//!   `PRAGMA trusted_schema=OFF` alone would not do: FTS5 and the built-in functions
+//!   count as harmless to SQLite and still run from a view.
+//! - The connection is hardened before any read: `SQLITE_DBCONFIG_DEFENSIVE` (rusqlite's
+//!   `set_db_config`, no extra feature), `trusted_schema` off, `query_only` and
+//!   `cell_size_check` on, each read back.
+//! - A deadline (`READ_DEADLINE`, 2 s; a real read takes milliseconds): past it, a
+//!   watchdog thread interrupts the connection every `INTERRUPT_EVERY` until the reads
+//!   return, and the whole read is no value (also what was read before it fired). rusqlite's `progress_handler` needs its `hooks`
+//!   feature, which this build does not enable; `sqlite3_interrupt` (rusqlite's
+//!   `InterruptHandle`) is available without one. SQLite clears an interrupt when a new
+//!   statement starts with none running, hence the repeat.
+//! - The values are capped at `MAX_VALUE_BYTES` (1 MiB) in the SELECT itself:
+//!   `octet_length` (SQLite 3.43+) gives the size of a stored text without loading it,
+//!   and a longer value is no value. In place of `SQLITE_LIMIT_LENGTH`, which needs
+//!   rusqlite's `limits` feature (not enabled either). 1 MiB is what the largest value
+//!   read may be anyway: Devin's `windsurfAuthStatus` JSON is refused above 1 MiB by its
+//!   parser (`hw_core::json::Limits::DEFAULT`); Cursor's values are JWTs of about 1 KiB.
 //! - No refresh in any mode, `--refresh=cursor` included: a refresh would need a write
 //!   (the new access token), so it is always skipped and the read-only rule applies (037
 //!   decision 5): a token whose JWT expiry has not passed (or that has no JWT expiry) is
@@ -39,6 +63,9 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use hw_contract::catalog::MetricId;
 use hw_contract::time::Timestamp;
@@ -48,6 +75,7 @@ use hw_core::json::Limits;
 use hw_core::secret::Secret;
 use hw_core::storage::Owner;
 use hw_core::transport::{HostSet, Method, Reply, Request, Target};
+use rusqlite::config::DbConfig;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
@@ -86,7 +114,22 @@ pub const SEALED_PREFIX: &str = "cursor-safe-storage:";
 const SQLITE_URI_PARAMS: &str = "?mode=ro&immutable=1";
 /// The kernel's mark on the name of an open file that was deleted.
 const UNLINKED_MARK: &[u8] = b" (deleted)";
-const SELECT: &str = "SELECT value FROM ItemTable WHERE key = ?1 LIMIT 1";
+/// 1.x's SELECT (the first row of the key), the value kept only when it is a text of at
+/// most `?2` bytes (module docs: `octet_length` does not load it).
+const SELECT: &str = "SELECT CASE WHEN typeof(value) = 'text' AND octet_length(value) <= ?2 THEN value END FROM main.ItemTable WHERE key = ?1 LIMIT 1";
+/// How many schema entries are named `ItemTable` (as SQLite matches names: ASCII case
+/// ignored), and whether one of them is a table made by a plain `CREATE TABLE`.
+const SCHEMA: &str = "SELECT count(*), coalesce(max(type = 'table' AND substr(sql, 1, 13) = 'CREATE TABLE '), 0) FROM main.sqlite_schema WHERE lower(name) = 'itemtable'";
+/// The hidden and generated columns of `ItemTable` (`hidden` 1: a virtual table's,
+/// 2 and 3: generated).
+const COLUMNS: &str =
+    "SELECT count(*) FROM pragma_table_xinfo('ItemTable', 'main') WHERE hidden <> 0";
+/// The longest a read of one database may take (module docs).
+const READ_DEADLINE: Duration = Duration::from_secs(2);
+/// How often a read past its deadline is interrupted again (module docs).
+const INTERRUPT_EVERY: Duration = Duration::from_millis(10);
+/// The longest value read (module docs).
+const MAX_VALUE_BYTES: i64 = 1024 * 1024;
 
 const QUOTA_CHANGED: &str = "Cursor quota response changed.";
 /// 037c (decision 11): an answer refused by the transport (over the size cap, or not a
@@ -212,8 +255,9 @@ fn state_values_with(
 /// The `ItemTable` values of `keys` in another editor's `state.vscdb` (037c: Devin's
 /// `windsurfAuthStatus`), read with every rule of this module: `foreign::open`, the
 /// handle's checked name before the open and after the reads, `mode=ro&immutable=1`,
-/// `SQLITE_OPEN_NOFOLLOW`, `query_only`, the one SELECT. `None` when nothing could be
-/// read; a missing key is `None` in its place.
+/// `SQLITE_OPEN_NOFOLLOW`, the hardened connection, the plain-table check, the deadline,
+/// the one SELECT with its size cap. `None` when nothing could be read; a missing key is
+/// `None` in its place.
 pub(crate) fn read_items<const N: usize>(
     path: &Path,
     owner: Owner,
@@ -247,24 +291,12 @@ fn items_with<const N: usize>(
     let Ok(conn) = Connection::open_with_flags(sqlite_uri(&name), flags) else {
         return None;
     };
-    if conn.pragma_update(None, "query_only", true).is_err() {
-        return None;
-    }
-    let get = |key: &str| -> Option<Secret<String>> {
-        conn.query_row(SELECT, [key], |row| {
-            Ok(match row.get_ref(0)? {
-                ValueRef::Text(t) => std::str::from_utf8(t)
-                    .ok()
-                    .map(|s| Secret::new(s.trim().to_owned())),
-                _ => None,
-            })
-        })
-        .ok()
-        .flatten()
-        .filter(|s| !s.expose().is_empty())
-    };
-    let values = keys.map(get);
+    let values = with_deadline(&conn, READ_DEADLINE, |conn| {
+        (harden(conn) && plain_item_table(conn)).then(|| keys.map(|key| value_of(conn, key)))
+    })
+    .flatten();
     drop(conn);
+    let values = values?;
     hook(Step::Read, Some(&name));
     // The values count only if the name still holds the checked file.
     if !same_file(&name, &file) {
@@ -272,6 +304,90 @@ fn items_with<const N: usize>(
     }
     drop(file);
     Some(values)
+}
+
+/// One `ItemTable` value (1.x `SQLiteStateStore.read`: TEXT only, stripped, empty is
+/// none), at most `MAX_VALUE_BYTES` long.
+fn value_of(conn: &Connection, key: &str) -> Option<Secret<String>> {
+    conn.query_row(SELECT, rusqlite::params![key, MAX_VALUE_BYTES], |row| {
+        Ok(match row.get_ref(0)? {
+            ValueRef::Text(t) => std::str::from_utf8(t)
+                .ok()
+                .map(|s| Secret::new(s.trim().to_owned())),
+            _ => None,
+        })
+    })
+    .ok()
+    .flatten()
+    .filter(|s| !s.expose().is_empty())
+}
+
+/// Whether pragma `name` reads `want`. SQLite sets an unknown pragma without an error
+/// (a silent no-op), and an unknown one reads as no row: false here, so a SQLite that
+/// lacks a setting (`trusted_schema` needs 3.31) fails `harden`.
+fn pragma_is(conn: &Connection, name: &str, want: i64) -> bool {
+    conn.pragma_query_value(None, name, |r| r.get::<_, i64>(0))
+        .is_ok_and(|v| v == want)
+}
+
+/// Hardens a fresh connection (module docs), each setting read back; false if any did
+/// not take.
+fn harden(conn: &Connection) -> bool {
+    let is = |name: &str, want: i64| pragma_is(conn, name, want);
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .is_ok_and(|on| on)
+        && conn.pragma_update(None, "trusted_schema", false).is_ok()
+        && conn.pragma_update(None, "query_only", true).is_ok()
+        && conn.pragma_update(None, "cell_size_check", true).is_ok()
+        && is("trusted_schema", 0)
+        && is("query_only", 1)
+        && is("cell_size_check", 1)
+}
+
+/// True when `ItemTable` is a plain table: one schema entry of that name, a table made
+/// by `CREATE TABLE`, no hidden or generated column (module docs).
+fn plain_item_table(conn: &Connection) -> bool {
+    let entry = conn.query_row(SCHEMA, [], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+    });
+    if !matches!(entry, Ok((1, 1))) {
+        return false;
+    }
+    conn.query_row(COLUMNS, [], |r| r.get::<_, i64>(0))
+        .is_ok_and(|n| n == 0)
+}
+
+/// Runs `read` on `conn` under a deadline (module docs): from `limit` on, a watchdog
+/// thread interrupts the connection every `INTERRUPT_EVERY` until `read` returns. `None`
+/// when the watchdog fired (whatever `read` got is dropped) or could not be started
+/// (nothing is read then).
+fn with_deadline<T>(
+    conn: &Connection,
+    limit: Duration,
+    read: impl FnOnce(&Connection) -> T,
+) -> Option<T> {
+    let handle = conn.get_interrupt_handle();
+    let (done, wait) = mpsc::channel::<()>();
+    let fired = AtomicBool::new(false);
+    let fired_ref = &fired;
+    std::thread::scope(|s| {
+        let watchdog = std::thread::Builder::new().spawn_scoped(s, move || {
+            let mut next = limit;
+            while let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(next) {
+                fired_ref.store(true, Ordering::Relaxed);
+                handle.interrupt();
+                next = INTERRUPT_EVERY;
+            }
+        });
+        let Ok(watchdog) = watchdog else {
+            return None;
+        };
+        let out = read(conn);
+        drop(done);
+        // Joined first, so a late firing counts too.
+        let _ = watchdog.join();
+        (!fired.load(Ordering::Relaxed)).then_some(out)
+    })
 }
 
 /// A keyring item's value (1.x `SecretToolStore.lookup` + `non_empty`).

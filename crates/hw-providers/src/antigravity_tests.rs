@@ -79,6 +79,7 @@ fn fake(f: &Fx, answer: &str, code: u8) {
          export -p > {r}/env\n\
          pwd > {r}/cwd\n\
          command -v xdg-open > {r}/opener\n\
+         for o in xdg-open gio kde-open kde-open5 sensible-browser x-www-browser; do printf '%s %s\\n' \"$(command -v $o)\" \"$($o https://example.invalid/sign-in 2>&1; echo $?)\"; done > {r}/openers\n\
          IFS= read -r line < \"$HOME/.gemini/antigravity-cli/marker\"; printf '%s\\n' \"$line\" > {r}/marker\n\
          {session}\n\
          if IFS= read -r x; then printf 'open\\n' > {r}/stdin; else printf 'closed\\n' > {r}/stdin; fi\n\
@@ -305,6 +306,12 @@ fn agy_runs_isolated_with_the_fixed_argv_and_environment() {
         read(&f, "opener").trim(),
         scratch_root.join("bin/xdg-open").to_str().unwrap()
     );
+    // 037 audit I1: every opener on PATH is our do-nothing stub (no output, exit 0).
+    let want: String = OPENERS
+        .iter()
+        .map(|o| format!("{} 0\n", scratch_root.join("bin").join(o).display()))
+        .collect();
+    assert_eq!(read(&f, "openers"), want);
     assert_eq!(read(&f, "marker"), "agy-own-file\n");
     assert_eq!(read(&f, "stdin"), "closed\n");
     // The scratch folder is gone; agy's folder and its file are still there.

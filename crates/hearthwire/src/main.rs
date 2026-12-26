@@ -4,7 +4,7 @@
 //! `--json --schema=3` wired to hw-contract's serializers. Task 037a: a usage run reads
 //! the installed providers through hw-providers (Claude and Codex; the others get a fixed
 //! "not implemented" reading and one stderr line). `--refresh=IDS` opts providers in to
-//! credential refresh (read only by default). 037c: a usage run adopts orphans and ends
+//! credential refresh (read only by default; `claude` is refused for now, 037 audit L2). 037c: a usage run adopts orphans and ends
 //! what a provider's program left behind (`hw_core::program`). In a `test-transport` build,
 //! `--test-fixtures DIR` gives the clock, the recorded answers (`transport.json`) and,
 //! for synthetic scenarios, the provider results (plan §2.2); no login shell is run then.
@@ -28,6 +28,9 @@ use hw_contract::time::Timestamp;
 const NOT_YET: &str = "hearthwire: not yet implemented";
 const BAD_ARGS: &str = "hearthwire: unknown, repeated or invalid option";
 const SCHEMA_WITH_CATALOG: &str = "hearthwire: --schema applies to usage runs only";
+/// 037 audit L2 (`cli::ArgError::ClaudeRefreshHeldBack`).
+const CLAUDE_REFRESH_HELD_BACK: &str =
+    "hearthwire: --refresh=claude is held back until it can take all of Claude Code's locks";
 const NO_CLOCK: &str = "hearthwire: the system clock is out of range";
 const NOT_PRINTED: &str = "hearthwire: the snapshot could not be printed";
 const PANIC: &str = "hearthwire: internal error";
@@ -232,6 +235,9 @@ fn run(args: &[std::ffi::OsString]) -> Outcome {
         Ok(a) => a,
         Err(cli::ArgError::Invalid) => return Outcome::Fail(BAD_ARGS, 2),
         Err(cli::ArgError::SchemaWithCatalog) => return Outcome::Fail(SCHEMA_WITH_CATALOG, 2),
+        Err(cli::ArgError::ClaudeRefreshHeldBack) => {
+            return Outcome::Fail(CLAUDE_REFRESH_HELD_BACK, 2);
+        }
     };
     // Parsed once at start (design §3); the providers get `&http_allow` in their context.
     let http_allow = match args.http_allow.as_deref().map(hw_net::HttpAllow::parse) {

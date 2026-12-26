@@ -84,7 +84,9 @@ and its temporary files (`.antigravity-auth.json.<32 hex>.tmp`) from
 `$XDG_CACHE_HOME/hearthwire/`, by those exact names only. While `agy` runs,
 its HOME is a private scratch folder in `$XDG_RUNTIME_DIR/hearthwire/`
 (mode `0700`, named `agy-<pid>-<n>`). That folder holds only a link to agy's
-own `~/.gemini/antigravity-cli`, a do-nothing `xdg-open` and, only with the
+own `~/.gemini/antigravity-cli`, do-nothing stand-ins for the programs that
+open a web page (`xdg-open`, `gio`, `kde-open`, `kde-open5`,
+`sensible-browser`, `x-www-browser`) and, only with the
 session-bus setting below and only when you have agy's (empty) marker
 `~/.gemini/antigravity-unified-session`, an empty private (`0600`) stand-in
 file of that name, made new by the helper (never a link to your marker); it
@@ -165,7 +167,16 @@ To find CLIs and profile directories, the helper may start the user's login
 shell once per run. That shell prints only the allow-listed variables
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
 `XDG_DATA_HOME`, and `PATH`. The values stay in memory and are never cached to
-disk. The login shell runs your own profile, so tools it starts may update
+disk. The 2.0 helper captures 8 names: those 6 plus `GROK_HOME` and
+`XDG_STATE_HOME`. It keeps what the shell printed for 10 minutes in
+`$XDG_RUNTIME_DIR/hearthwire/login-env.json` (mode `0600`, in the runtime
+folder, which is cleared at log-out; without a private runtime folder nothing
+is kept), so it does not start the shell on every run. That file holds no
+secrets: the values of those 8 names (folders and the search path), when they
+were captured, and what they are checked against: your shell's path, your home
+folder, and the names, modification times and sizes of the shell's start files.
+It is used again only while those are unchanged; delete it to make the next run
+ask the shell again. The login shell runs your own profile, so tools it starts may update
 their own caches as they do in any new terminal (a lab check saw zoxide's
 `~/.cache/omarchy/bash/zoxide.bash` and mise's `~/.local/state/mise/` being
 written); Hearthwire itself writes nothing there.

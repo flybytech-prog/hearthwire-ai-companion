@@ -537,24 +537,40 @@ mod with_test_transport {
         check("claude_server_error", "claude_server_error");
     }
 
-    /// With `--refresh=claude` the 1.x refresh runs under Claude Code's lock: the golden
-    /// bytes, and the credential file holds the new tokens (key order kept), the lock
-    /// folder is gone.
+    /// 037 audit L2 (decisions 8 and 26): `--refresh=claude` is refused in every build
+    /// before anything is read: exit 2, one fixed line, nothing on stdout; the credential
+    /// file is untouched and no lock folder is made. golden/claude_refresh_ok.json stays
+    /// the 1.x record; the refresh code stays, proven by `claude::tests` in hw-providers,
+    /// for the slice that enables it.
     #[test]
-    fn claude_refresh_ok() {
-        check_with(
-            "claude_refresh_ok",
-            "claude_refresh_ok",
-            &["--refresh=claude"],
-        );
-        let ran = run_scenario_in("claude_refresh_ok", &["--json", "--refresh=claude"]);
-        let home = ran.scratch.home().join(".claude");
-        let saved = fs::read_to_string(home.join(".credentials.json")).unwrap();
-        assert_eq!(
-            saved,
-            r#"{"claudeAiOauth":{"accessToken":"fixture-tok-claude-new","refreshToken":"fixture-tok-claude-r2","expiresAt":1799974800000,"scopes":["user:profile","user:inference"],"subscriptionType":"max","rateLimitTier":"default_claude_max_20x"}}"#
-        );
-        assert!(!home.join(".oauth_refresh.lock").exists());
+    fn claude_refresh_is_refused_and_writes_nothing() {
+        for extra in [
+            &["--json", "--refresh=claude"][..],
+            &["--json", "--schema=3", "--refresh=codex,claude"],
+        ] {
+            let ran = run_scenario_in("claude_refresh_ok", extra);
+            assert_eq!(ran.out.status.code(), Some(2), "{extra:?}");
+            assert!(ran.out.stdout.is_empty(), "{extra:?}");
+            assert_eq!(
+                ran.out.stderr,
+                b"hearthwire: --refresh=claude is held back until it can take all of Claude Code's locks\n",
+                "{extra:?}"
+            );
+            let home = ran.scratch.home().join(".claude");
+            assert_eq!(
+                fs::read(home.join(".credentials.json")).unwrap(),
+                fs::read(
+                    scenarios_dir()
+                        .join("claude_refresh_ok")
+                        .join("home")
+                        .join("dot-claude")
+                        .join("dot-credentials.json")
+                )
+                .unwrap(),
+                "untouched"
+            );
+            assert!(!home.join(".oauth_refresh.lock").exists());
+        }
     }
 
     /// Read-only default (plan Q4): the same scenario without `--refresh` never sends the
@@ -1148,7 +1164,8 @@ mod with_test_transport {
 }
 
 /// Every golden (`with_test_transport`), with the ones 2.0 changed on purpose
-/// (`codex_refresh_ok`, `grok_refresh_ok`: never refreshed, 037 decision 14;
+/// (`claude_refresh_ok`: `--refresh=claude` is refused, 037 audit L2;
+/// `codex_refresh_ok`, `grok_refresh_ok`: never refreshed, 037 decision 14;
 /// `cursor_refresh_ok`: no write-back in any mode; see their `*_fails_closed` /
 /// `*_in_every_mode` tests; `antigravity_refresh_ok`: `agy` signs in itself; Antigravity:
 /// no plan, a paced retry, `NO_PLAN` and `PACED_RETRY`).

@@ -14,7 +14,8 @@
 //! - `run`: an argv list (no shell), an exact environment (`env::apply_child_env`:
 //!   nothing inherited, `HEARTHWIRE_*` dropped), stdin from /dev/null, spawned through
 //!   `hw_sys::spawn::spawn_supervised` (a new session and so a new process group: no
-//!   controlling terminal, PDEATHSIG, a cleared signal mask). stdout is read
+//!   controlling terminal, PDEATHSIG, a cleared signal mask, no inherited fd but 0-2:
+//!   037 audit L1). stdout is read
 //!   (non-blocking, every 10 ms) up to `max_bytes`, into one buffer that never grows;
 //!   stderr (037d) the same way into its own buffer of `STDERR_MAX_BYTES`, which is only
 //!   looked at for the stop text and never handed out. At the deadline, and also at a

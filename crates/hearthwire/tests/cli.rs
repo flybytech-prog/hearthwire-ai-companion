@@ -48,7 +48,7 @@ fn a_usage_run_in_an_empty_home_reports_nothing() {
         &["--json"][..],
         &["--json", "--schema=3"][..],
         &["--providers=claude,codex"][..],
-        &["--refresh=claude"][..],
+        &["--refresh=codex"][..],
     ] {
         let out = run(args);
         assert_eq!(out.status.code(), Some(0), "{args:?}");
@@ -95,6 +95,24 @@ fn bad_options_get_one_fixed_sentence() {
         2,
         b"hearthwire: --schema applies to usage runs only\n",
     );
+}
+
+/// 037 audit L2 (decisions 8 and 26): `--refresh=claude` is refused in every build with
+/// one fixed sentence (exit 2, nothing on stdout), however it is given.
+#[test]
+fn claude_refresh_is_refused() {
+    for args in [
+        &["--refresh=claude"][..],
+        &["--json", "--refresh", "codex,claude"],
+        &["--json", "--schema=3", "--refresh=claude"],
+        &["--catalog", "--refresh=claude"],
+    ] {
+        fails_with(
+            args,
+            2,
+            b"hearthwire: --refresh=claude is held back until it can take all of Claude Code's locks\n",
+        );
+    }
 }
 
 /// `--catalog` without fixtures uses the system clock; everything else is the 1.x bytes

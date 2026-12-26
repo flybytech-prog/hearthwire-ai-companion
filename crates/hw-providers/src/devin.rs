@@ -7,7 +7,9 @@
 //!   `apiKey`), the second only when it differs. The file is read through
 //!   `hw_core::foreign::read` (a regular file of the session user, a link followed as
 //!   1.x); the database through `cursor::read_items`, with every rule of Cursor's
-//!   read-only open (`mode=ro&immutable=1`, the checked name, `NOFOLLOW`, `query_only`).
+//!   read-only open (`mode=ro&immutable=1`, the checked name, `NOFOLLOW`, `query_only`)
+//!   and of its read (037 audit M1: `ItemTable` must be a plain table, the hardened
+//!   connection, the 2 s deadline, the 1 MiB value cap).
 //! - The key goes in the body of one POST to `GetUserStatus` (1.x). The server is
 //!   `https://server.codeium.com` unless the file names another one: plan §2.5 restricts
 //!   that to the vendor's hosts (`HOSTS`). A server outside them is never sent the key:

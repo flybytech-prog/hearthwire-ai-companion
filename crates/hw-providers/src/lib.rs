@@ -178,8 +178,15 @@ mod policy_tests {
             "OpenFlags::SQLITE_OPEN_NOFOLLOW",
             "\"?mode=ro&immutable=1\"",
             "pragma_update(None, \"query_only\", true)",
-            "\"SELECT value FROM ItemTable WHERE key = ?1 LIMIT 1\"",
+            "\"SELECT CASE WHEN typeof(value) = 'text' AND octet_length(value) <= ?2 THEN value END FROM main.ItemTable WHERE key = ?1 LIMIT 1\"",
             "open_with_flags(sqlite_uri(&name), flags)",
+            // 037 audit M1: the hardened connection, the plain-table check and the
+            // deadline around every read (runtime proofs: `cursor::tests`).
+            "    let values = with_deadline(&conn, READ_DEADLINE, |conn| {\n        (harden(conn) && plain_item_table(conn)).then(|| keys.map(|key| value_of(conn, key)))\n    })",
+            "const READ_DEADLINE: Duration = Duration::from_secs(2);",
+            "const MAX_VALUE_BYTES: i64 = 1024 * 1024;",
+            "conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)",
+            "pragma_update(None, \"trusted_schema\", false)",
             "std::fs::read_link(format!(\"/proc/self/fd/{}\", file.as_raw_fd()))",
             "const UNLINKED_MARK: &[u8] = b\" (deleted)\";",
         ] {
@@ -191,7 +198,15 @@ mod policy_tests {
             2,
             "the same-file check before the open and after the reads"
         );
-        assert_eq!(c.matches("query_row(").count(), 1, "one statement");
+        // The fixed statements only: the SELECT and the two schema checks.
+        assert_eq!(c.matches("query_row(").count(), 3, "three statements");
+        for q in [
+            "conn.query_row(SELECT, ",
+            "conn.query_row(SCHEMA, [], ",
+            "conn.query_row(COLUMNS, [], ",
+        ] {
+            assert_eq!(c.matches(q).count(), 1, "{q}");
+        }
         for bad in [
             "SQLITE_OPEN_READ_WRITE",
             "SQLITE_OPEN_CREATE",
@@ -243,7 +258,8 @@ mod policy_tests {
             "program::run(\n        agy,\n        &ARGS,\n        &env,\n        &scratch.home(),\n        timeout,\n        MAX_BYTES,\n        SIGN_IN_PROMPT,\n    );",
             "pub const SIGN_IN_PROMPT: &[u8] = b\"authentication required\";",
             "Scratch::create(ctx.dirs, ctx.owner, \"agy\")",
-            "scratch.stub(OPENER)",
+            "    for opener in OPENERS {\n        if scratch.stub(opener).is_err() {",
+            "pub const OPENERS: [&str; 6] = [\n    OPENER,\n    \"gio\",\n    \"kde-open\",\n    \"kde-open5\",\n    \"sensible-browser\",\n    \"x-www-browser\",\n];",
             // 037 decision 19: the bus only with the opt-in and an accepted address.
             "os(\"DBUS_SESSION_BUS_ADDRESS\"),\n            bus.map_or_else(|| os(\"disabled:\"), OsStr::to_os_string),",
             "    if !ctx.session_bus_on(ProviderId::Antigravity) {\n        return None;\n    }\n    let address = ctx.bus_address.as_deref()?;",
