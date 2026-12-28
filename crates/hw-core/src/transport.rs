@@ -9,8 +9,7 @@
 //! answer), `Transport` (no answer: connect, TLS, timeout before the answer), `CutShort`
 //! (an answer that did not arrive whole: timeout or error mid-body) or `Invalid` (an
 //! answer we do not accept: bad JSON, wrong shape, a broken HTTP reply, a body over the
-//! cap). A `Refused` request never left this computer. Only `Transport` is
-//! retry-advised.
+//! cap). A `Refused` request never left this computer.
 //!
 //! `Class` → v3 `failure_kind` (fixed here so 037 does not guess; design §7):
 //!

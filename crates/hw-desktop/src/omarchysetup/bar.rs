@@ -225,24 +225,19 @@ pub(super) fn write_files(
     Ok(())
 }
 
-/// The undo's order: the manifest, written last, goes first.
-pub(super) fn undo_order(written: &[usize]) -> impl Iterator<Item = usize> + '_ {
-    written.iter().rev().copied()
-}
-
-/// Puts the written files back.
+/// Puts the written files back, one per step: the manifest, written last, goes first.
 pub(super) fn unwrite_files(
     dir: &PrivateDir,
     packaged: &Files,
     current: &Files,
     written: &[usize],
-) {
-    for i in undo_order(written) {
+) -> impl Iterator<Item = ()> {
+    written.iter().rev().map(|&i| {
         let _ = match &current[i] {
             None => delete(dir, BAR_FILES[i]),
             Some(old) => swap(dir, BAR_FILES[i], old, FILE_MODE, packaged[i].as_deref()),
         };
-    }
+    })
 }
 
 fn plugins_folder(run: &Run<'_>) -> Res<Option<PrivateDir>> {
@@ -321,7 +316,7 @@ impl Install {
             let _ = record.save(|s| s.bar = Some(Bar::Cleanup(on_disk, None)));
             return;
         }
-        unwrite_files(&self.dir, &self.packaged, &self.current, written);
+        unwrite_files(&self.dir, &self.packaged, &self.current, written).for_each(drop);
         if self.made {
             let _ = self.plugins.rmdir_at(PLUGIN_DIR);
         }

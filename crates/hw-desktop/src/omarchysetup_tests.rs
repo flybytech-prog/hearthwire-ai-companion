@@ -2206,7 +2206,8 @@ fn a_failed_disable_keeps_everything() {
     assert!(matches!(w.state().bar, Some(Bar::Installed(_))));
 }
 
-/// The manifest is written last and taken back first.
+/// The manifest is written last and taken back first: the folder is looked at after each
+/// step of the undo, so Omarchy never sees a manifest whose files are gone.
 #[test]
 fn the_order_of_the_plugin_files() {
     let w = World::new("bar-order");
@@ -2221,10 +2222,15 @@ fn the_order_of_the_plugin_files() {
     write_files(&dir, &packaged, &current, &mut written).unwrap();
     assert_eq!(written, [1, 2, MANIFEST]);
     assert_eq!(plugin_files(Some(&dir)).unwrap(), packaged);
-    let order: Vec<usize> = undo_order(&written).collect();
-    assert_eq!(order, [MANIFEST, 2, 1]);
-    unwrite_files(&dir, &packaged, &current, &written);
-    assert_eq!(plugin_files(Some(&dir)).unwrap(), current);
+    let mut undo = unwrite_files(&dir, &packaged, &current, &written);
+    let mut now = packaged.clone();
+    for i in [MANIFEST, 2, 1] {
+        assert!(undo.next().is_some());
+        now[i].clone_from(&current[i]);
+        assert_eq!(plugin_files(Some(&dir)).unwrap(), now);
+    }
+    assert!(undo.next().is_none());
+    assert_eq!(now, current);
     // Nothing differs: nothing is written.
     let mut none = Vec::new();
     write_files(&dir, &current, &current, &mut none).unwrap();

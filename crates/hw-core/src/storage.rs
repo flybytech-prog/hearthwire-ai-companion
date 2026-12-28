@@ -682,7 +682,8 @@ pub(crate) mod tests {
     }
 
     /// `names` lists every entry by name only (a link is listed, never followed), and
-    /// the listing reads the handle's folder, not the path.
+    /// the listing reads the handle's folder, not the path. A name that is not UTF-8 is
+    /// left out, never given in another spelling.
     #[test]
     fn names_lists_entries_without_following_anything() {
         let base = scratch("names");
@@ -691,6 +692,8 @@ pub(crate) mod tests {
         let folder = base.join(APP_DIR).join("sub");
         std::fs::create_dir(folder.join("dir")).unwrap();
         symlink("/nonexistent", folder.join("link")).unwrap();
+        let odd = std::ffi::OsStr::from_bytes(b"odd\xff.json");
+        std::fs::write(folder.join(odd), b"{}").unwrap();
         let mut got = d.names().unwrap();
         got.sort();
         assert_eq!(got, ["a.json", "dir", "link"]);
