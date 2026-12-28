@@ -7,7 +7,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 
+use super::bar::*;
+use super::keybind::*;
+use super::state::*;
 use super::*;
+use crate::json::{Repeats, parse};
 use crate::testkit::{Fake, as_stranger, chmod, env_of, mode, scratch, tree, write};
 
 const NOW: i64 = 1_796_042_096; // 2026-11-30T12:34:56Z
