@@ -1129,6 +1129,11 @@ protect against.
 See [Privacy](docs/privacy.md) and
 [Provider contracts](docs/provider-contracts.md).
 
+## Security
+
+Found a security problem? Please report it privately, not in a public issue:
+see [SECURITY.md](SECURITY.md).
+
 ## Development
 
 ```bash
