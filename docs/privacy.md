@@ -123,8 +123,8 @@ your runtime folder) and so can reach desktop services on the bus as any
 program you run can, among them the keyring item agy keeps for itself
 (`service=gemini`). With it off (the default), agy gets no bus, and a keyring
 sign-in reads as "Not logged in" with a hint to this setting. With it on but a
-bus address the helper does not accept, agy also runs without a bus, and the
-card says only "Not logged in".
+bus address the helper does not accept, agy also runs without a bus, and a
+keyring sign-in reads as "Antigravity could not use the session bus."
 
 The 2.0 helper also reads Omarchy's account registry,
 `$XDG_STATE_HOME/omarchy/agents/accounts/<claude|codex|grok>.json`
@@ -1666,7 +1666,13 @@ latest reading; nothing older is kept. They are updated only while the app
 runs, so with the app closed they go stale: the bar shows `–` after 125
 minutes without an update. Omarchy's panel has no such rule: a record is
 marked out of date only when it was written with an old reading, so with the
-app closed the panel keeps showing the last numbers without a mark.
+app closed the panel keeps showing the last numbers without a mark. (The 2.0
+helper has a command that marks them when the app quits; the 2.0 app will use
+it.)
+
+For a provider with two or more accounts, a record of the 2.0 helper also
+holds each account's limits. The accounts are only numbered ("Account 1"):
+their names and folders are never in it.
 
 Who can read them: you, and any program running as you. Omarchy's panel shows
 the records to whoever sees your screen. If you turn on Omarchy's own agent

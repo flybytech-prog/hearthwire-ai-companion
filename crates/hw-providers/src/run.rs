@@ -471,7 +471,7 @@ pub fn read_account(ctx: &Context<'_>, home: &AccountHome, schema3: bool) -> Rea
     // Omarchy's registry lock was busy: nothing is read or fetched, the last good
     // numbers are shown stale (module docs).
     if matches!(home.plan, Plan::CachedOnly) {
-        return cache::merge(registry_busy(home.provider), last, ctx.now);
+        return cache::merge(registry_busy(), last, ctx.now);
     }
     let fresh = match cache::reuse(ctx.dirs, ctx.owner, home.provider, key, ctx.now) {
         Some(r) => r,
@@ -497,15 +497,12 @@ pub fn read_account(ctx: &Context<'_>, home: &AccountHome, schema3: bool) -> Rea
 }
 
 /// The reading of an account that Omarchy's busy (or unsafe) registry lock left
-/// unread: the provider's nearest "another process" sentence, transient (no new
-/// sentence: open question in build-fix2-d.md).
-fn registry_busy(p: ProviderId) -> Reading {
-    let sentence = match p {
-        ProviderId::Codex => "Codex is being refreshed by another process. Try again shortly.",
-        ProviderId::Grok => "Grok is being refreshed by another process. Try again shortly.",
-        _ => "Claude Code is being read by another process. Try again shortly.",
-    };
-    Reading::errored(sentence, hw_contract::vocab::FailureKind::Transient)
+/// unread (Claude, Codex, Grok): one sentence for all three, transient (038 decision 2).
+fn registry_busy() -> Reading {
+    Reading::errored(
+        hw_contract::vocab::OMARCHY_SWITCHING,
+        hw_contract::vocab::FailureKind::Transient,
+    )
 }
 
 /// 1.x `_safe_fetch`'s reading after a panic. A panic in one account's thread unwinds that
@@ -1451,7 +1448,7 @@ mod tests {
                 })
                 .collect()
         };
-        let busy = "Claude Code is being read by another process. Try again shortly.";
+        let busy = "Omarchy is switching accounts. The last numbers are shown.";
         let stale = |label: &str| {
             (
                 label.to_owned(),

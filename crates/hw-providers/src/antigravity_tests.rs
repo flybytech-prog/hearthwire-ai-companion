@@ -8,7 +8,7 @@ use crate::testkit::{Script, context, dirs_in, scratch, ts};
 use hw_contract::catalog::ProviderId;
 use hw_contract::model::AccountKey;
 use hw_contract::num::Number;
-use hw_contract::vocab::{AGY_BUS_SETTING, Status};
+use hw_contract::vocab::{AGY_BUS_REFUSED, AGY_BUS_SETTING, Status};
 use hw_core::discovery::EnvValues;
 use hw_core::secret::Secret;
 use hw_core::storage::{Owner, XdgDirs};
@@ -520,10 +520,10 @@ fn the_session_bus_is_opt_in_and_only_our_own_socket() {
         "none".to_owned(),
     );
     assert_eq!(case(false, Some(&good)), off, "not opted in");
-    // Opted in, but no address or a refused one: no bus, no stand-in, and not the hint
-    // (it would name a setting that is already on).
+    // Opted in, but no address or a refused one: no bus, no stand-in, and the sentence
+    // that says so (038 decision 2), not the hint (it names a setting already on).
     let refused = (
-        NOT_LOGGED_IN.to_owned(),
+        "Antigravity could not use the session bus.".to_owned(),
         "disabled:".to_owned(),
         "none".to_owned(),
     );
@@ -619,12 +619,12 @@ fn agy_runs_at_most_every_five_minutes() {
     ctx.bus_address = Some(format!("unix:path={}/bus", f.s.join("rt").display()));
     assert_eq!(msg_of(&fetch(&ctx, &f.home)), NOT_LOGGED_IN);
     assert_eq!(runs(&f), 4);
-    // Review-d L2: opted in but the address refused is a stamp of its own (the plain
+    // Review-d L2: opted in but the address refused is a stamp of its own (its own
     // sentence, never the hint), and turning the opt-in off again ends that wait too.
     ctx.bus_address = Some("unix:abstract=/tmp/dbus-x".to_owned());
-    assert_eq!(msg_of(&fetch(&ctx, &f.home)), NOT_LOGGED_IN);
+    assert_eq!(msg_of(&fetch(&ctx, &f.home)), AGY_BUS_REFUSED);
     assert_eq!(runs(&f), 5);
-    assert_eq!(msg_of(&fetch(&ctx, &f.home)), NOT_LOGGED_IN);
+    assert_eq!(msg_of(&fetch(&ctx, &f.home)), AGY_BUS_REFUSED);
     assert_eq!(runs(&f), 5, "agy ran within 5 minutes");
     ctx.session_bus.clear();
     assert_eq!(msg_of(&fetch(&ctx, &f.home)), AGY_KEYRING_HINT);
@@ -749,7 +749,7 @@ fn extra_fields_of_the_answer_never_reach_the_reading() {
     a["refresh_token"] = json!("fixture-tok-agy-refresh");
     a["command"]["data"]["groups"][0]["name"] = json!("Gemini me@example fixture-tok-x");
     a["response"] = json!("fixture-tok-agy-text me@example");
-    let r = outcome(exited(true, a.to_string().as_bytes()), false, ts(NOW));
+    let r = outcome(exited(true, a.to_string().as_bytes()), Bus::Off, ts(NOW));
     assert_eq!(r.status, Status::Ok);
     let shown = format!("{r:?}");
     for bad in ["fixture-tok", "@", "token"] {
@@ -764,7 +764,7 @@ fn extra_fields_of_the_answer_never_reach_the_reading() {
 fn the_recorded_answer_is_mapped() {
     let r = outcome(
         exited(true, answer().to_string().as_bytes()),
-        false,
+        Bus::Off,
         ts(NOW),
     );
     assert_eq!((r.status, r.plan.as_deref()), (Status::Ok, None));
@@ -791,7 +791,7 @@ fn the_recorded_answer_is_mapped() {
         "description": "x", "groups": [{"name": "Gemini Models", "description": "x",
         "buckets": [{"id": "x", "name": "x", "window": "weekly", "remaining_fraction": 1,
                      "reset_time": "2027-01-20T00:00:00Z"}]}]}}});
-    let r = outcome(exited(true, one.to_string().as_bytes()), false, ts(NOW));
+    let r = outcome(exited(true, one.to_string().as_bytes()), Bus::Off, ts(NOW));
     assert_eq!(
         rows(&r),
         vec![(MetricId::Weekly, "Weekly".into(), Number::Int(0))]
@@ -812,7 +812,7 @@ fn the_recorded_answer_is_mapped() {
             {"window": "weekly", "remaining_fraction": -2},
         ]},
     ]}}});
-    let r = outcome(exited(true, ties.to_string().as_bytes()), false, ts(NOW));
+    let r = outcome(exited(true, ties.to_string().as_bytes()), Bus::Off, ts(NOW));
     assert_eq!(
         r.windows.iter().map(|w| w.used_percent).collect::<Vec<_>>(),
         [
@@ -834,7 +834,7 @@ fn the_recorded_answer_is_mapped() {
             "buckets": [{"window": "daily", "remaining_fraction": 0.7},
                         {"window": "5h"}]}]}}}),
     ] {
-        let r = outcome(exited(true, old.to_string().as_bytes()), false, ts(NOW));
+        let r = outcome(exited(true, old.to_string().as_bytes()), Bus::Off, ts(NOW));
         assert_eq!((r.status, msg_of(&r)), (Status::Error, CHANGED), "{old}");
     }
 }
@@ -844,7 +844,7 @@ fn the_recorded_answer_is_mapped() {
 fn failures() {
     let now = ts(NOW);
     let case = |ran: Ran| {
-        let r = outcome(ran, false, now);
+        let r = outcome(ran, Bus::Off, now);
         (r.status, r.failure_kind, msg_of(&r).to_owned())
     };
     let unreadable = (
@@ -879,7 +879,8 @@ fn failures() {
     );
     assert_eq!(case(Ran::TimedOut), unreachable);
     assert_eq!(case(Ran::NotStarted), unreachable);
-    // The sign-in prompt: the hint without the opt-in, the plain sentence with it.
+    // The sign-in prompt: the hint without the opt-in, the plain sentence with the bus,
+    // and the refused bus's own sentence when it was opted in but refused.
     assert_eq!(
         case(Ran::Stopped),
         (
@@ -889,8 +890,17 @@ fn failures() {
         )
     );
     assert_eq!(
-        msg_of(&outcome(Ran::Stopped, true, now)),
+        msg_of(&outcome(Ran::Stopped, Bus::Used, now)),
         "Not logged in. Sign in through Antigravity."
+    );
+    let refused = outcome(Ran::Stopped, Bus::Refused, now);
+    assert_eq!(
+        (refused.status, refused.failure_kind, msg_of(&refused)),
+        (
+            Status::Unauthenticated,
+            Some(FailureKind::Authentication),
+            "Antigravity could not use the session bus."
+        )
     );
     // A `status` other than SUCCESS is a failure, whatever else is there.
     for status in ["ERROR", "FAILED", "success", ""] {
@@ -939,12 +949,12 @@ fn failures() {
     }
     let limited = json!({"status": "ERROR", "error": {"code": 429, "status": "RESOURCE_EXHAUSTED",
         "details": [{"@type": "x"}, {"retryDelay": "120s"}]}});
-    let r = outcome(exited(false, limited.to_string().as_bytes()), false, now);
+    let r = outcome(exited(false, limited.to_string().as_bytes()), Bus::Off, now);
     assert_eq!((r.status, msg_of(&r)), (Status::RateLimited, RATE_LIMITED));
     assert_eq!(r.retry_at.unwrap().to_iso_z(), "2027-01-15T00:02:00Z");
     let r = outcome(
         exited(true, br#"{"error": {"status": "RESOURCE_EXHAUSTED"}}"#),
-        false,
+        Bus::Off,
         now,
     );
     assert_eq!(r.retry_at.unwrap().to_iso_z(), "2027-01-15T00:05:00Z");

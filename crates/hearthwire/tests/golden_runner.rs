@@ -946,8 +946,9 @@ mod with_test_transport {
             assert!(!still_runs(pid), "{extra:?}: the waiting agy still runs");
             let v = parse_json_value(&ran.out.stdout).unwrap();
             let p = &v["providers"][0];
+            // A fixture run passes no bus address on, so an opted-in one is refused.
             let sentence = if extra.contains(&"--session-bus=antigravity") {
-                "Not logged in. Sign in through Antigravity."
+                hw_contract::vocab::AGY_BUS_REFUSED
             } else {
                 hw_contract::vocab::AGY_KEYRING_HINT
             };
