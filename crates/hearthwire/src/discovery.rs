@@ -2,23 +2,11 @@
 //! hw-core's `detect_installed` with one probe per catalog entry. Claude's
 //! `CLAUDE_CONFIG_DIR` and Codex's `CODEX_HOME` are indicators checked first (1.x
 //! `provider_descriptors`). The usage runs of 037 call `installed`.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::path::Path;
 
 use hw_contract::catalog::{CATALOG, ProviderId};
 use hw_core::discovery::{EnvValues, ProviderProbe, detect_installed};
-
-/// The env variable that names a provider's home, as 1.x reads it, plus `GROK_HOME`
-/// (2.0, 037c: Omarchy selects a Grok account by it).
-fn env_home(id: ProviderId) -> Option<&'static str> {
-    match id {
-        ProviderId::Claude => Some("CLAUDE_CONFIG_DIR"),
-        ProviderId::Codex => Some("CODEX_HOME"),
-        ProviderId::Grok => Some("GROK_HOME"),
-        _ => None,
-    }
-}
 
 /// One probe per catalog entry, in catalog order.
 pub fn probes() -> Vec<ProviderProbe<'static>> {
@@ -28,7 +16,7 @@ pub fn probes() -> Vec<ProviderProbe<'static>> {
             id: p.id,
             executables: p.executable_names,
             indicators: p.installation_indicators,
-            env_home: env_home(p.provider),
+            env_home: hw_providers::run::env_name(p.provider),
         })
         .collect()
 }

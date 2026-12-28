@@ -1,5 +1,5 @@
 //! Read-only Secret Service lookups (1.x `core/auth.py` `SecretToolStore.lookup`), used
-//! for Codex's keyring copy of its sign-in.
+//! for the keyring copies of the Codex, Copilot and Cursor sign-ins.
 //!
 //! - `secret-tool lookup <attr> <value>...` with argv made of attribute names and values
 //!   only (never a secret), stdin closed, stderr dropped, the child environment of
@@ -11,7 +11,7 @@
 
 use std::ffi::OsString;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -45,23 +45,13 @@ pub struct SecretTool {
     timeout: Duration,
 }
 
-fn is_executable_file(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_file())
-        && rustix::fs::access(p, rustix::fs::Access::EXEC_OK).is_ok()
-}
-
 impl SecretTool {
     /// `secret-tool` from the first absolute `search_path` entry that has it (1.x
     /// `shutil.which`), run with `env` (the process environment; `HEARTHWIRE_*` is
     /// dropped at spawn).
     pub fn find(search_path: &str, env: Vec<(OsString, OsString)>) -> Option<Self> {
-        let exe = search_path
-            .split(':')
-            .filter(|d| d.starts_with('/'))
-            .map(|d| Path::new(d).join("secret-tool"))
-            .find(|p| is_executable_file(p))?;
         Some(Self {
-            exe,
+            exe: crate::program::find("secret-tool", search_path)?,
             env,
             timeout: TIMEOUT,
         })
@@ -116,14 +106,13 @@ impl KeyringLookup for SecretTool {
                 _ => break None,
             }
         };
-        let Some(status) = status.filter(|s| s.success()) else {
+        if !status.is_some_and(|s| s.success()) {
             let pid = rustix::process::Pid::from_child(&child);
             let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
             let _ = child.kill();
             let _ = child.wait();
             return None;
-        };
-        let _ = status;
+        }
         let mut out = out?;
         if out.expose().len() > MAX_OUTPUT || std::str::from_utf8(out.expose()).is_err() {
             return None;
@@ -138,6 +127,7 @@ mod tests {
     use super::*;
     use crate::storage::tests::scratch;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
 
     fn tool(dir: &Path, script: &str) -> SecretTool {
         let p = dir.join("secret-tool");

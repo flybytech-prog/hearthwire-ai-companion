@@ -84,13 +84,13 @@ use crate::ctx::{AccountHome, Context, Plan};
 /// The "not logged in" reading of a provider with no home to look in (no HOME at all).
 fn not_logged_in(p: ProviderId) -> Reading {
     Reading::unauthenticated(match p {
-        ProviderId::Claude => "Not logged in. Run `claude` to authenticate.",
-        ProviderId::Codex => "Not logged in. Run `codex` to authenticate.",
-        ProviderId::Grok => "Not logged in. Run `grok login`.",
-        ProviderId::Cursor => "Not logged in. Sign in through Cursor.",
-        ProviderId::Devin => "Not logged in. Run `devin auth login`.",
-        ProviderId::Antigravity => "Not logged in. Sign in through Antigravity.",
-        ProviderId::Copilot => "Not logged in. Sign in to GitHub Copilot or run `gh auth login`.",
+        ProviderId::Claude => crate::claude::NOT_LOGGED_IN,
+        ProviderId::Codex => crate::codex::NOT_LOGGED_IN,
+        ProviderId::Grok => crate::grok::NOT_LOGGED_IN,
+        ProviderId::Cursor => crate::cursor::NOT_LOGGED_IN,
+        ProviderId::Devin => crate::devin::NOT_LOGGED_IN,
+        ProviderId::Antigravity => crate::antigravity::NOT_LOGGED_IN,
+        ProviderId::Copilot => crate::copilot::NOT_LOGGED_IN,
     })
 }
 
@@ -153,8 +153,9 @@ fn files_in(provider: ProviderId, dir: &Path) -> Vec<PathBuf> {
     }
 }
 
-/// The variable of a provider's env home.
-fn env_name(provider: ProviderId) -> Option<&'static str> {
+/// The variable that names a provider's home, as 1.x reads it, plus `GROK_HOME` (2.0,
+/// 037c: Omarchy selects a Grok account by it).
+pub fn env_name(provider: ProviderId) -> Option<&'static str> {
     match provider {
         ProviderId::Claude => Some("CLAUDE_CONFIG_DIR"),
         ProviderId::Codex => Some("CODEX_HOME"),
@@ -227,24 +228,6 @@ fn default_account(
     })
 }
 
-/// The accounts of `provider` (module docs). Empty when no home is known. Nothing is
-/// read ahead: each provider reads its sign-in when it fetches (`Plan::Fetch`), except
-/// what Omarchy's busy registry lock leaves `Plan::CachedOnly`.
-pub fn accounts(
-    provider: ProviderId,
-    env: &dyn EnvValues,
-    home: Option<&Path>,
-) -> Vec<AccountHome> {
-    listed(
-        provider,
-        env,
-        home,
-        hw_core::storage::Owner::current(),
-        crate::registry::REGISTRY_LOCK_WAIT,
-        None,
-    )
-}
-
 /// What reads a Claude sign-in ahead (`claude::read_ahead`; a test passes one that also
 /// looks at the lock).
 pub(crate) type ReadAheadFn = dyn Fn(&Path, hw_core::storage::Owner) -> crate::ctx::SignIn;
@@ -272,7 +255,7 @@ pub fn accounts_for_run(
     )
 }
 
-fn listed(
+pub(crate) fn listed(
     provider: ProviderId,
     env: &dyn EnvValues,
     home: Option<&Path>,
@@ -552,7 +535,6 @@ pub fn reports(
     home: Option<&Path>,
     providers: &[ProviderId],
     schema3: bool,
-    first_only: bool,
 ) -> Vec<Report> {
     // Plan §2.5, 037c review L5: 1.x's Antigravity token cache goes on every usage run
     // (2.0 reads Antigravity only through `agy`), whether or not Antigravity is read.
@@ -562,7 +544,7 @@ pub fn reports(
         env,
         home,
         providers,
-        (schema3, first_only),
+        schema3,
         crate::registry::REGISTRY_LOCK_WAIT,
         &read_account,
     )
@@ -573,7 +555,7 @@ fn reports_with(
     env: &dyn EnvValues,
     home: Option<&Path>,
     providers: &[ProviderId],
-    (schema3, first_only): (bool, bool),
+    schema3: bool,
     registry_wait: std::time::Duration,
     read: &ReadFn,
 ) -> Vec<Report> {
@@ -584,7 +566,7 @@ fn reports_with(
     let mut jobs = Vec::new();
     for &p in providers {
         // 037c review M2: v2 prints only the first account, so only it is read.
-        let homes = if first_only {
+        let homes = if !schema3 {
             first_account(p, env, home)
         } else {
             let mut homes = accounts_for_run(p, env, home, ctx.owner, registry_wait);
@@ -625,6 +607,7 @@ fn reports_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::accounts;
     use std::collections::BTreeMap;
 
     struct Env(BTreeMap<&'static str, String>);
@@ -662,7 +645,7 @@ mod tests {
             &Env(BTreeMap::new()),
             Some(&home),
             &providers,
-            (true, false),
+            true,
             crate::registry::REGISTRY_LOCK_WAIT,
             &read,
         );
@@ -906,7 +889,7 @@ mod tests {
             &env,
             Some(&home),
             &providers,
-            (false, true),
+            false,
             crate::registry::REGISTRY_LOCK_WAIT,
             &read,
         );
@@ -932,7 +915,7 @@ mod tests {
             &env,
             Some(&home),
             &providers,
-            (true, false),
+            true,
             crate::registry::REGISTRY_LOCK_WAIT,
             &read,
         );
@@ -955,9 +938,37 @@ mod tests {
         let dirs = dirs_in(&s);
         let t = Script::default();
         let ctx = context(&t, &dirs, ts("2027-01-15T00:00:00Z"), &[]);
-        let got = reports(&ctx, &Env(BTreeMap::new()), None, &[], true, false);
+        let got = reports(&ctx, &Env(BTreeMap::new()), None, &[], true);
         assert!(got.is_empty());
         assert!(!app.join(crate::cache::LEGACY_AGY_CACHE).exists());
+    }
+
+    /// 055 (037 M3): without any home, each provider says its own sentence.
+    #[test]
+    fn no_home_is_each_providers_own_sentence() {
+        use crate::testkit::{Script, context, dirs_in, scratch, ts};
+        let dirs = dirs_in(&scratch("run-nohome"));
+        let t = Script::default();
+        let ctx = context(&t, &dirs, ts("2027-01-15T00:00:00Z"), &[]);
+        let own = |p: ProviderId| match p {
+            ProviderId::Claude => "`claude`",
+            ProviderId::Codex => "`codex`",
+            ProviderId::Grok => "`grok login`",
+            ProviderId::Cursor => "through Cursor",
+            ProviderId::Devin => "`devin auth login`",
+            ProviderId::Antigravity => "through Antigravity",
+            ProviderId::Copilot => "GitHub Copilot",
+        };
+        for schema3 in [false, true] {
+            let none = Env(BTreeMap::new());
+            let got = reports(&ctx, &none, None, &ProviderId::ALL, schema3);
+            assert_eq!(got.len(), ProviderId::ALL.len());
+            for r in got {
+                let said = r.message.as_ref().map_or("", |m| m.as_str());
+                assert!(said.starts_with("Not logged in. "), "{said}");
+                assert!(said.contains(own(r.provider)), "{said}");
+            }
+        }
     }
 
     /// 037c review L1: an env variable that names the default folder (`~/.claude`, also
@@ -1304,7 +1315,7 @@ mod tests {
             &env,
             Some(&home),
             &[ProviderId::Claude],
-            (true, false),
+            true,
             short,
             &read_account,
         );
@@ -1430,7 +1441,7 @@ mod tests {
                 &env,
                 Some(&home),
                 &[ProviderId::Claude],
-                (true, false),
+                true,
                 short,
                 &read_account,
             )
@@ -1476,7 +1487,7 @@ mod tests {
             &Env(vars),
             Some(&home),
             &[ProviderId::Claude],
-            (true, false),
+            true,
             short,
             &read_account,
         );
@@ -1517,7 +1528,7 @@ mod tests {
             &env,
             Some(&home),
             &[ProviderId::Claude],
-            (true, false),
+            true,
             short,
             &read_account,
         );

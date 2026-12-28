@@ -1,9 +1,8 @@
-//! Task 038: what the desktop commands may never do, read from the source; and the one
-//! rule that must stay different from the network code's.
+//! Task 038: what the desktop commands may never do, read from the source; and whom
+//! the chat page trusts with a local port.
 
 mod common;
 
-use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 
 use common::{code, non_test, non_test_files, root, strings};
@@ -222,11 +221,11 @@ fn only_the_environment_chooses_the_front_end() {
     assert_eq!(holders, ["frontend.rs"]);
 }
 
-/// 036 review I4: the chat page trusts root and the `ollama` account too; the check before
-/// a credential goes out (hw-net) trusts this user alone.
+/// 036 review I4: the chat page trusts root and the `ollama` account too, and nobody else;
+/// each of them gets its own word.
 #[test]
-fn the_two_port_rules_stay_different() {
-    let d = std::env::temp_dir().join(format!("hw-two-rules-{}", std::process::id()));
+fn who_the_chat_page_trusts_with_a_local_port() {
+    let d = std::env::temp_dir().join(format!("hw-port-rule-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     std::fs::write(d.join("passwd"), "ollama:x:970:970::/:/bin/false\n").unwrap();
@@ -242,11 +241,11 @@ fn the_two_port_rules_stay_different() {
     } else {
         "7F000001"
     };
-    for (uid, word, ours) in [
-        (1000, "self", true),
-        (0, "system", false),
-        (970, "system", false),
-        (1001, "other", false),
+    for (uid, word) in [
+        (1000, "self"),
+        (0, "system"),
+        (970, "system"),
+        (1001, "other"),
     ] {
         let table = format!(
             "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   \
@@ -255,9 +254,6 @@ fn the_two_port_rules_stay_different() {
         std::fs::write(d.join("tcp"), table).unwrap();
         let reply = portowner::run(11434, None, &places);
         assert_eq!(reply.get("owner").and_then(J::as_str), Some(word), "{uid}");
-        let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        let net = hw_net::portowner::only_ours(&d, local, 11434, 1000);
-        assert_eq!(net, Ok(ours), "{uid}");
     }
     std::fs::remove_dir_all(&d).unwrap();
 }

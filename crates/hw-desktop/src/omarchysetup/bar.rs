@@ -225,21 +225,24 @@ pub(super) fn write_files(
     Ok(())
 }
 
-/// Puts the written files back, the manifest first; the order it did it in.
+/// The undo's order: the manifest, written last, goes first.
+pub(super) fn undo_order(written: &[usize]) -> impl Iterator<Item = usize> + '_ {
+    written.iter().rev().copied()
+}
+
+/// Puts the written files back.
 pub(super) fn unwrite_files(
     dir: &PrivateDir,
     packaged: &Files,
     current: &Files,
     written: &[usize],
-) -> Vec<usize> {
-    let order: Vec<usize> = written.iter().rev().copied().collect();
-    for &i in &order {
+) {
+    for i in undo_order(written) {
         let _ = match &current[i] {
             None => delete(dir, BAR_FILES[i]),
             Some(old) => swap(dir, BAR_FILES[i], old, FILE_MODE, packaged[i].as_deref()),
         };
     }
-    order
 }
 
 fn plugins_folder(run: &Run<'_>) -> Res<Option<PrivateDir>> {
@@ -279,24 +282,50 @@ pub(super) fn add_bar(run: &Run<'_>, record: &mut Record) -> Res<()> {
     if done.is_ok() {
         return done;
     }
-    // The undo disables first. When that fails after an enable was tried, the id may be in
-    // shell.json; deleting our folder then would leave an orphan nobody can clean. So every
-    // file stays, recorded as a cleanup left to do: the next Add adopts the files, Remove
-    // disables first.
-    let tool = &tools.omarchy;
-    if enabling && plugin(run, tool, &tools.omarchy_path, "disable", Kind::Undo).is_err() {
-        let mut on_disk = hashes(&current);
-        for i in written {
-            on_disk[i] = packaged[i].as_deref().map(sha);
-        }
-        let _ = record.save(|s| s.bar = Some(Bar::Cleanup(on_disk, None)));
-        return done;
-    }
-    unwrite_files(&dir, &packaged, &current, &written);
-    if made {
-        let _ = plugins.rmdir_at(PLUGIN_DIR);
-    }
+    let install = Install {
+        plugins,
+        dir,
+        made,
+        packaged,
+        current,
+        tools,
+    };
+    install.undo(run, record, &written, enabling);
     done
+}
+
+/// What `add_bar` works on, for its undo.
+struct Install {
+    plugins: PrivateDir,
+    /// Our plugin folder; `made`: by this run.
+    dir: PrivateDir,
+    made: bool,
+    packaged: Files,
+    /// What was there before.
+    current: Files,
+    tools: Tools,
+}
+
+impl Install {
+    /// The undo disables first (`enabling`: an enable was tried). When that fails, the id
+    /// may be in shell.json; deleting our folder then would leave an orphan nobody can
+    /// clean. So every file stays, recorded as a cleanup left to do: the next Add adopts the
+    /// files, Remove disables first.
+    fn undo(&self, run: &Run<'_>, record: &mut Record, written: &[usize], enabling: bool) {
+        let (tool, path) = (&self.tools.omarchy, &self.tools.omarchy_path);
+        if enabling && plugin(run, tool, path, "disable", Kind::Undo).is_err() {
+            let mut on_disk = hashes(&self.current);
+            for &i in written {
+                on_disk[i] = self.packaged[i].as_deref().map(sha);
+            }
+            let _ = record.save(|s| s.bar = Some(Bar::Cleanup(on_disk, None)));
+            return;
+        }
+        unwrite_files(&self.dir, &self.packaged, &self.current, written);
+        if self.made {
+            let _ = self.plugins.rmdir_at(PLUGIN_DIR);
+        }
+    }
 }
 
 /// Our bar file and its temporaries in `<state>/hearthwire/bar`; the folder if empty. The

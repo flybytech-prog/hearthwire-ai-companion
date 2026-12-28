@@ -42,8 +42,6 @@ const MIGRATE_DROPPED: &str = "hearthwire: --migrate is gone; 1.3 moves the data
 const NO_CLOCK: &str = "hearthwire: the system clock is out of range";
 const NOT_PRINTED: &str = "hearthwire: the snapshot could not be printed";
 const PANIC: &str = "hearthwire: internal error";
-/// design-http-allowlist.md §7: the run goes on with an empty list.
-const HTTP_ALLOW_INVALID: &str = "hearthwire: http allowlist is invalid; plain http stays off";
 #[cfg(feature = "test-transport")]
 const BAD_FIXTURES: &str = "hearthwire: the test fixtures could not be read";
 
@@ -170,7 +168,6 @@ struct OptIns<'a> {
 /// A usage run on the providers (037a).
 fn provider_run(
     inputs: &RunInputs<'_>,
-    http_allow: &hw_net::HttpAllow,
     opt: &OptIns<'_>,
     schema3: bool,
     providers: Option<&[ProviderId]>,
@@ -190,7 +187,6 @@ fn provider_run(
         refresh: opt.refresh.to_vec(),
         session_bus: opt.session_bus.to_vec(),
         bus_address: inputs.bus_address.clone(),
-        http_allow,
         owner: hw_core::storage::Owner::current(),
         version: env!("CARGO_PKG_VERSION"),
         search_path: inputs.env.search_path(),
@@ -198,21 +194,11 @@ fn provider_run(
         read_lock_timeout: hw_core::lock::DEFAULT_TIMEOUT,
         memo: hw_providers::ctx::Memo::default(),
     };
-    // v2 (1.x): one entry per provider, the account 1.x read (`run`'s first); a v2 run
-    // reads only that one (037c review M2).
-    let first_only = !schema3;
     // 037c review M1: what a provider's program leaves behind (agy's detached helpers)
     // becomes this process's child, so `program::run` can kill and reap it. Turned on
     // after the login-shell capture above (its own daemons are not ours to end).
     let _ = hw_core::program::adopt_orphans();
-    let reports = hw_providers::run::reports(
-        &ctx,
-        inputs.env,
-        home.as_deref(),
-        &wanted,
-        schema3,
-        first_only,
-    );
+    let reports = hw_providers::run::reports(&ctx, inputs.env, home.as_deref(), &wanted, schema3);
     // Every reading is in, so no child of ours is still at work: whatever is left was
     // left behind by a run.
     hw_core::program::reap_adopted();
@@ -225,12 +211,7 @@ fn provider_run(
 }
 
 /// A real usage run: the system clock, the login shell, `secret-tool`, https.
-fn live_run(
-    http_allow: &hw_net::HttpAllow,
-    opt: &OptIns<'_>,
-    schema3: bool,
-    providers: Option<&[ProviderId]>,
-) -> Outcome {
+fn live_run(opt: &OptIns<'_>, schema3: bool, providers: Option<&[ProviderId]>) -> Outcome {
     let Some(now) = system_now() else {
         return Outcome::Fail(NO_CLOCK, 1);
     };
@@ -256,7 +237,7 @@ fn live_run(
         now,
         bus_address,
     };
-    provider_run(&inputs, http_allow, opt, schema3, providers)
+    provider_run(&inputs, opt, schema3, providers)
 }
 
 /// A recorded usage run (`--test-fixtures DIR` without synthetic data).
@@ -264,7 +245,6 @@ fn live_run(
 fn fixture_run(
     dir: &std::path::Path,
     now: Timestamp,
-    http_allow: &hw_net::HttpAllow,
     opt: &OptIns<'_>,
     schema3: bool,
     providers: Option<&[ProviderId]>,
@@ -281,7 +261,7 @@ fn fixture_run(
         now,
         bus_address: None,
     };
-    provider_run(&inputs, http_allow, opt, schema3, providers)
+    provider_run(&inputs, opt, schema3, providers)
 }
 
 /// A hidden first argument that is not for whoever gave it: like any unknown option.
@@ -331,15 +311,6 @@ fn run(given: &[std::ffi::OsString]) -> Outcome {
         (cli::Command::Desktop(d), None) => return reply(desktop::run(d, &env, mode)),
         _ => {}
     }
-    // Parsed once at start (design §3); the providers get `&http_allow` in their context.
-    let http_allow = match args.http_allow.as_deref().map(hw_net::HttpAllow::parse) {
-        None => hw_net::HttpAllow::empty(),
-        Some(Ok(list)) => list,
-        Some(Err(_)) => {
-            let _ = writeln!(std::io::stderr(), "{HTTP_ALLOW_INVALID}");
-            hw_net::HttpAllow::empty()
-        }
-    };
     #[cfg(feature = "test-transport")]
     let scenario = match args.fixtures.as_deref().map(scenario).transpose() {
         Ok(s) => s,
@@ -388,13 +359,13 @@ fn run(given: &[std::ffi::OsString]) -> Outcome {
                     Some(snapshot) => usage_run(snapshot.clone(), schema3, providers),
                     #[cfg(feature = "test-transport")]
                     None => match args.fixtures.as_deref() {
-                        Some(dir) => fixture_run(dir, s.now, &http_allow, &opt, schema3, providers),
+                        Some(dir) => fixture_run(dir, s.now, &opt, schema3, providers),
                         None => Outcome::Fail(BAD_FIXTURES, 2),
                     },
                     #[cfg(not(feature = "test-transport"))]
                     None => Outcome::Fail(BAD_ARGS, 2),
                 },
-                None => live_run(&http_allow, &opt, schema3, providers),
+                None => live_run(&opt, schema3, providers),
             };
             if let Outcome::Print(p) = &mut outcome
                 && let Some(publish) = &mut p.publish

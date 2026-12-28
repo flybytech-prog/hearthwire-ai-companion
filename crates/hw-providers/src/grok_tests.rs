@@ -58,7 +58,7 @@ fn fx(tag: &str, text: &str) -> Fx {
     let s = scratch(tag);
     let h = s.join("home");
     std::fs::create_dir_all(h.join(".grok")).unwrap();
-    let home = crate::run::accounts(ProviderId::Grok, &NoEnv, Some(&h)).remove(0);
+    let home = crate::testkit::accounts(ProviderId::Grok, &NoEnv, Some(&h)).remove(0);
     let path = home.files[0].clone();
     write(&path, text);
     Fx {

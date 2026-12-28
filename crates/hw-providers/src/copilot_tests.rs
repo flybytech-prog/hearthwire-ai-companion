@@ -53,7 +53,7 @@ struct Fx {
 fn fx(tag: &str) -> Fx {
     let s = scratch(tag);
     let h = s.join("home");
-    let home = crate::run::accounts(ProviderId::Copilot, &NoEnv, Some(&h)).remove(0);
+    let home = crate::testkit::accounts(ProviderId::Copilot, &NoEnv, Some(&h)).remove(0);
     let [apps, hosts, yml] = <[PathBuf; 3]>::try_from(home.files.clone()).unwrap();
     std::fs::create_dir_all(apps.parent().unwrap()).unwrap();
     std::fs::create_dir_all(yml.parent().unwrap()).unwrap();

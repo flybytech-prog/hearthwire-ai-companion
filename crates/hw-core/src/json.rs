@@ -8,7 +8,7 @@
 //! 3. NaN, Infinity and numbers out of the f64 range are refused (1.x `json.loads`
 //!    accepted `NaN`/`Infinity`; 2.0 refuses them, plan §2.1);
 //! 4. duplicate keys are refused (plain `serde_json::Value` keeps the last one silently);
-//! 5. the top-level type is checked (`Top::Object` / `Top::Array`);
+//! 5. the top-level type is checked (`Top::Object`);
 //! 6. trailing data after the value is refused.
 
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -34,7 +34,6 @@ impl Limits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Top {
     Object,
-    Array,
     Any,
 }
 
@@ -211,7 +210,6 @@ pub fn parse(bytes: &[u8], limits: Limits, top: Top) -> Result<Value, JsonError>
     d.end().map_err(|_| JsonError::Invalid)?;
     let ok = match top {
         Top::Object => v.is_object(),
-        Top::Array => v.is_array(),
         Top::Any => true,
     };
     if ok { Ok(v) } else { Err(JsonError::WrongType) }
@@ -244,7 +242,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(v["c"], "x");
-        assert!(parse(b"[1]", L, Top::Array).is_ok());
+        assert!(parse(b"[1]", L, Top::Any).is_ok());
         assert!(parse(b" 3 ", L, Top::Any).is_ok());
         assert!(parse_object(br#"{"k":1}"#, L).unwrap().contains_key("k"));
     }
@@ -378,7 +376,6 @@ mod tests {
     #[test]
     fn top_level_type_checked() {
         assert_eq!(parse(b"[]", L, Top::Object), Err(JsonError::WrongType));
-        assert_eq!(parse(b"{}", L, Top::Array), Err(JsonError::WrongType));
         assert_eq!(parse(b"\"s\"", L, Top::Object), Err(JsonError::WrongType));
         assert_eq!(parse_object(b"null", L), Err(JsonError::WrongType));
     }

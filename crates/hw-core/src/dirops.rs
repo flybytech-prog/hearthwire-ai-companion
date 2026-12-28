@@ -314,16 +314,18 @@ impl PrivateDir {
         Ok(Listing { stream, owner })
     }
 
-    /// Opens the folder `name` of ours below this one for reading, whatever its bytes are
-    /// (a listing's name); never through a link, never changed.
+    /// Opens the folder `name` below this one for reading, whatever its bytes are (a
+    /// listing's name); never through a link, never changed. No owner check: the caller
+    /// looks at `meta()` if it matters.
     pub fn open_dir_os(&self, name: &OsStr) -> io::Result<Self> {
         open_dir_in(self.fd().as_fd(), name, self.owner())
     }
 
     /// Deletes `name` and everything below it (1.x `webdata.remove_entry`): a link is
     /// unlinked, never followed; each folder is opened with `O_NOFOLLOW` relative to its
-    /// parent's handle, so a folder swapped for a link meanwhile is refused. A folder of
-    /// another user is `NotOwned`; a missing name is fine.
+    /// parent's handle, so a folder swapped for a link meanwhile is refused. The top
+    /// folder of another user is `NotOwned` (folders below it are not looked at, as in 1.x);
+    /// a missing name is fine.
     pub fn remove_tree(&self, name: &OsStr) -> Result<(), StorageError> {
         single(name).map_err(|_| StorageError::BadName)?;
         let Some(m) = self.stat_os(name).map_err(|_| StorageError::Io)? else {
@@ -471,6 +473,8 @@ fn open_in(dir: BorrowedFd<'_>, name: &str, how: How) -> io::Result<File> {
     Ok(File::from(fd))
 }
 
+/// Opens a folder without an owner check: `owner` is only what the handle expects of what
+/// is in it.
 fn open_dir_in(dir: BorrowedFd<'_>, name: &OsStr, owner: Owner) -> io::Result<PrivateDir> {
     single(name)?;
     let fd = rustix::fs::openat(

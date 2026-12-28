@@ -133,13 +133,13 @@ const MAX_VALUE_BYTES: i64 = 1024 * 1024;
 
 const QUOTA_CHANGED: &str = "Cursor quota response changed.";
 /// 037c (decision 11): an answer refused by the transport (over the size cap, or not a
-/// readable reply) has its own sentence; 037b used the changed-response one meanwhile.
+/// readable reply) has its own sentence.
 const WORDS: NetWords = NetWords {
     who: "Cursor",
     unreachable: "Cursor could not be reached.",
     unreadable: "Cursor returned unreadable usage data.",
 };
-const NOT_LOGGED_IN: &str = "Not logged in. Sign in through Cursor.";
+pub(crate) const NOT_LOGGED_IN: &str = "Not logged in. Sign in through Cursor.";
 const SEALED: &str = "Cursor's editor sign-in is encrypted and can't be read. Signing in to the Cursor CLI (`agent login`) may help.";
 const RATE_LIMITED: &str = "Cursor is rate limited. Try again later.";
 const NO_SUBSCRIPTION: &str = "No active Cursor subscription.";

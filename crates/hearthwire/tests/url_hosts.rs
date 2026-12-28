@@ -69,10 +69,7 @@ fn provider_urls_are_in_their_own_host_set() {
         ),
         (
             hw_providers::devin::HOSTS,
-            &[
-                hw_providers::devin::USAGE_URL,
-                hw_providers::devin::DEFAULT_SERVER,
-            ][..],
+            &[hw_providers::devin::USAGE_URL],
         ),
     ] {
         for &url in urls {

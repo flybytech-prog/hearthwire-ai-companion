@@ -155,7 +155,7 @@ const WORDS: NetWords = NetWords {
     unreachable: "Antigravity could not be reached.",
     unreadable: "Antigravity returned unreadable usage data.",
 };
-const NOT_LOGGED_IN: &str = "Not logged in. Sign in through Antigravity.";
+pub(crate) const NOT_LOGGED_IN: &str = "Not logged in. Sign in through Antigravity.";
 const SESSION_EXPIRED: &str = "Antigravity session expired. Sign in again.";
 const RATE_LIMITED: &str = "Antigravity is rate limited. Try again later.";
 const CHANGED: &str = "Antigravity quota response changed.";
@@ -497,11 +497,6 @@ pub fn map(root: &Map<String, Value>, now: Timestamp) -> Reading {
         return Reading::errored(CHANGED, FailureKind::InvalidResponse);
     }
     Reading::ok_usage(None, windows, None, now)
-}
-
-/// The account folder below a HOME (tests and the golden runner).
-pub fn folder_in(home: &Path) -> PathBuf {
-    home.join(AGY_FOLDER)
 }
 
 #[cfg(test)]

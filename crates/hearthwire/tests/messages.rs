@@ -1,4 +1,4 @@
-//! Plan §2.5 / design-http-allowlist.md test 15: every message constant is a fixed
+//! Plan §2.5: every message constant is a fixed
 //! sentence with no URL, host, path, server text, format placeholder or token-like content.
 //!
 //! How the constants are found: a source scan (tests/common) of every non-test file under
@@ -90,8 +90,7 @@ fn every_message_constant_is_a_safe_fixed_sentence() {
     );
     for need in [
         "MSG_NET_REDIRECT",
-        "MSG_NET_PLAIN_HTTP",
-        "MSG_ALLOW_INVALID",
+        "MSG_NET_HTTPS_REQUIRED",
         "MSG_STORAGE_SYMLINK",
         "MSG_LOCK_TIMEOUT",
         "MSG_JSON_TOO_DEEP",

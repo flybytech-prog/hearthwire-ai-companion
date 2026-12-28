@@ -47,13 +47,13 @@ pub const HOSTS: HostSet = HostSet {
 
 const QUOTA_CHANGED: &str = "Grok quota response changed.";
 /// 037c (decision 11): an answer refused by the transport (over the size cap, or not a
-/// readable reply) has its own sentence; 037b used the changed-response one meanwhile.
+/// readable reply) has its own sentence.
 const WORDS: NetWords = NetWords {
     who: "Grok",
     unreachable: "Grok could not be reached.",
     unreadable: "Grok returned unreadable usage data.",
 };
-const NOT_LOGGED_IN: &str = "Not logged in. Run `grok login`.";
+pub(crate) const NOT_LOGGED_IN: &str = "Not logged in. Run `grok login`.";
 const UNREADABLE_SIGN_IN: &str = "Grok sign-in data could not be read.";
 const RATE_LIMITED: &str = "Grok is rate limited. Try again later.";
 const NO_WEEKLY: &str = "Grok weekly quota is unavailable for this account.";

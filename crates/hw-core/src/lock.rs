@@ -326,14 +326,6 @@ impl ToolLock {
     }
 }
 
-/// What is at a mkdir-lock path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MkdirState {
-    Free,
-    Held,
-    Stale,
-}
-
 /// The identity of one lock folder as seen once: device, inode and mtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Seen {
@@ -457,21 +449,6 @@ fn look_stale(path: &Path, rules: MkdirRules, owner: Owner) -> Result<Option<See
         let age = SystemTime::now().duration_since(mtime).unwrap_or_default();
         (age > rules.stale).then_some(seen)
     }))
-}
-
-/// Looks at `path` (lstat, never followed): free, held (fresh) or stale-looking.
-pub fn mkdir_lock_state(
-    path: &Path,
-    rules: MkdirRules,
-    owner: Owner,
-) -> Result<MkdirState, LockError> {
-    if look(path, owner)?.is_none() {
-        return Ok(MkdirState::Free);
-    }
-    Ok(match look_stale(path, rules, owner)? {
-        Some(_) => MkdirState::Stale,
-        None => MkdirState::Held,
-    })
 }
 
 /// A held mkdir lock: its mtime is refreshed every `stale / 4` until it drops; dropping
@@ -801,6 +778,29 @@ mod tests {
             AtFlags::SYMLINK_NOFOLLOW,
         )
         .unwrap();
+    }
+
+    /// What is at a mkdir-lock path.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum MkdirState {
+        Free,
+        Held,
+        Stale,
+    }
+
+    /// Looks at `path` (lstat, never followed): free, held (fresh) or stale-looking.
+    fn mkdir_lock_state(
+        path: &Path,
+        rules: MkdirRules,
+        owner: Owner,
+    ) -> Result<MkdirState, LockError> {
+        if look(path, owner)?.is_none() {
+            return Ok(MkdirState::Free);
+        }
+        Ok(match look_stale(path, rules, owner)? {
+            Some(_) => MkdirState::Stale,
+            None => MkdirState::Held,
+        })
     }
 
     #[test]

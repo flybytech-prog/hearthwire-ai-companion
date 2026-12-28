@@ -52,9 +52,8 @@ use hw_core::tool::{Call, Done, requested};
 
 use crate::agentspanel::STATE_DIR;
 use crate::base::{
-    self, Env, FOREIGN_WRITE, Fail, LockRule, OS_ERROR, Res, Sys, check_stop, delete,
-    hidden_temp_name, is_temp_tail, open_shared, os, read_strict, refuse, replace_expected, sweep,
-    unsafe_file,
+    self, Env, FOREIGN_WRITE, Fail, LockRule, OS_ERROR, Res, Sys, check_stop, delete, is_temp_tail,
+    open_shared, os, read_strict, refuse, replace_expected, sweep, unsafe_file,
 };
 use crate::hash;
 use crate::json::J;
@@ -317,10 +316,8 @@ fn sha(data: &[u8]) -> String {
 
 /// `.<name>.hearthwire-<16 hex>.tmp`: the temporary of a file of the user's folders.
 fn setup_temp(name: &str) -> Res<String> {
-    hidden_temp_name(name).map(|t| {
-        let tail = t.len() - ".0123456789abcdef.tmp".len();
-        format!("{}.hearthwire-{}", &t[..tail], &t[tail + 1..])
-    })
+    let hex = os(dirops::random_hex())?;
+    Ok(format!(".{name}.hearthwire-{hex}.tmp"))
 }
 
 /// A temporary a killed run left in one of our folders.

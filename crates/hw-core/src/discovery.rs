@@ -13,6 +13,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::program::is_executable_file;
+
 /// What to look for, for one provider.
 #[derive(Debug, Clone, Copy)]
 pub struct ProviderProbe<'a> {
@@ -49,11 +51,6 @@ pub fn expand_home(text: &str, home: Option<&Path>) -> Option<PathBuf> {
         PathBuf::from(text)
     };
     p.is_absolute().then_some(p)
-}
-
-fn is_executable_file(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_file())
-        && rustix::fs::access(p, rustix::fs::Access::EXEC_OK).is_ok()
 }
 
 /// The ids of the installed providers, in probe (catalog) order.

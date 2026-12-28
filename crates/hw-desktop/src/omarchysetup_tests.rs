@@ -211,7 +211,7 @@ impl World {
         State::parse(&fs::read(self.state_file()).unwrap_or_default())
     }
     fn key(&self) -> Option<String> {
-        self.state().keybind.map(|k| k.key)
+        self.state().keybind.map(|k| k.key.canonical())
     }
 
     // --- the tools -----------------------------------------------------------------------
@@ -2221,8 +2221,9 @@ fn the_order_of_the_plugin_files() {
     write_files(&dir, &packaged, &current, &mut written).unwrap();
     assert_eq!(written, [1, 2, MANIFEST]);
     assert_eq!(plugin_files(Some(&dir)).unwrap(), packaged);
-    let order = unwrite_files(&dir, &packaged, &current, &written);
+    let order: Vec<usize> = undo_order(&written).collect();
     assert_eq!(order, [MANIFEST, 2, 1]);
+    unwrite_files(&dir, &packaged, &current, &written);
     assert_eq!(plugin_files(Some(&dir)).unwrap(), current);
     // Nothing differs: nothing is written.
     let mut none = Vec::new();
@@ -2407,6 +2408,34 @@ fn remove_deletes_the_bar_file() {
     symlink(&elsewhere, w.state_dir().join("bar")).unwrap();
     assert_eq!(w.remove(Item::Bar), error("unsafe-file"));
     assert_eq!(read(&elsewhere.join("usage.json")), b"theirs");
+}
+
+/// The bytes 1.x writes, for every kind of entry (055: the key is held parsed).
+#[test]
+fn the_state_files_bytes_come_back_the_same() {
+    let sha = "0a".repeat(32);
+    let cleanup = r#"{"pluginId":"hearthwire.usage","files":{"BarLogic.js":"SHA"},"enabled":null,"pending":"cleanup"}"#;
+    for (key, bar) in [
+        ("SUPER+CTRL+ALT+U", "null"),
+        ("SUPER+CTRL+ALT+SHIFT+0", cleanup),
+        ("ALT+SHIFT+F12", "null"),
+        ("CTRL+Z", cleanup),
+    ] {
+        let text = format!(
+            r#"{{"format":"hearthwire-omarchy-setup","version":1,"keybind":{{"key":"{key}","sha256":"SHA"}},"autostart":{{"sha256":"SHA"}},"bar":{bar}}}"#
+        )
+        .replace("SHA\"", &format!("{sha}\""));
+        let state = State::parse(text.as_bytes());
+        assert!(state.keybind.is_some(), "{key}");
+        assert_eq!(state.text(), text);
+    }
+    // Not in its one form: no keybind.
+    for key in ["CTRL+SUPER+U", "super+u", "SUPER + U", "U", ""] {
+        let text = format!(
+            r#"{{"format":"hearthwire-omarchy-setup","version":1,"keybind":{{"key":"{key}","sha256":"{sha}"}},"autostart":null,"bar":null}}"#
+        );
+        assert_eq!(State::parse(text.as_bytes()), State::default(), "{key}");
+    }
 }
 
 #[test]

@@ -489,7 +489,7 @@ pub(super) fn add_keybind(run: &Run<'_>, record: &mut Record, key: Option<&str>)
         if !recorded(record) {
             // A kill between our writes and the state file left our exact module unrecorded:
             // it is ours byte for byte. Anything else is not ours, or edited since.
-            let key = Key::of_module(module).ok_or(UNSAFE)?.canonical();
+            let key = Key::of_module(module).ok_or(UNSAFE)?;
             let sha = sha(module);
             record.save(|s| s.keybind = Some(Keybind { key, sha }))?;
         }
@@ -500,7 +500,7 @@ pub(super) fn add_keybind(run: &Run<'_>, record: &mut Record, key: Option<&str>)
     }
     let key = key.and_then(Key::parse).ok_or(Fail::Code("bad-key"))?;
     let old = hypr.module.as_ref().and(record.state.keybind.as_ref());
-    let old = old.and_then(|k| Key::parse(&k.key));
+    let old = old.map(|k| k.key);
     if old == Some(key) {
         return Ok(());
     }
@@ -602,7 +602,7 @@ impl Change<'_> {
         };
         let done = match settled(self.run, Some(&self.baseline), reloads, &loaded) {
             Ok(None) => {
-                let key = self.key.canonical();
+                let key = self.key;
                 let sha = sha(&self.key.module());
                 record.save(|s| s.keybind = Some(Keybind { key, sha }))
             }
@@ -646,7 +646,7 @@ pub(super) fn remove_keybind(run: &Run<'_>, record: &mut Record) -> Res<()> {
             let r = reloads.insert(Reloads::new(run, run.env.which(HYPRCTL).ok())?);
             run.require(CHANGE_MINIMUM)?;
             // Our recorded key; for a module the user edited, any bind of ours.
-            gone = installed.filter(|_| ours).and_then(|k| Key::parse(&k.key));
+            gone = installed.filter(|_| ours).map(|k| k.key);
             // The block goes first: nothing requires the module then.
             if blocks == 1 {
                 backup(run, &hypr.dir, CONFIG_NAME, &hypr.config)?;
@@ -684,7 +684,7 @@ pub(super) fn keybind_status(run: &Run<'_>, state: &State) -> Option<Key> {
     let installed = state.keybind.as_ref()?;
     let (hypr, _) = open_hypr(run).ok()??;
     let whole = sha(hypr.module.as_ref()?) == installed.sha && count(&hypr.config, BLOCK) == 1;
-    Key::parse(&installed.key).filter(|_| whole)
+    whole.then_some(installed.key)
 }
 
 /// Whether another bind has our installed key. `None` when hyprctl can't tell or the

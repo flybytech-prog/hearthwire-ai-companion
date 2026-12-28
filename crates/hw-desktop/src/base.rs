@@ -8,7 +8,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use hw_core::dirops::{self, How, Meta};
@@ -445,6 +445,19 @@ pub fn replace_expected(
 /// `<name>.<16 hex>.tmp`: the temporary of the 1.x data files.
 pub fn temp_name(name: &str) -> Res<String> {
     Ok(format!("{name}.{}.tmp", os(dirops::random_hex())?))
+}
+
+/// The path without links, also when its last folders do not exist yet (Python's
+/// `realpath`): the first vault `create` must name the cipher folder as every later run
+/// does.
+pub fn real_path(p: &Path) -> PathBuf {
+    if let Ok(done) = std::fs::canonicalize(p) {
+        return done;
+    }
+    match (p.parent(), p.components().next_back()) {
+        (Some(parent), Some(Component::Normal(last))) => real_path(parent).join(last),
+        _ => p.to_owned(),
+    }
 }
 
 /// `.<name>.<16 hex>.tmp`: the temporary of the 1.x records and state files.

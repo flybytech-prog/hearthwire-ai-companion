@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 
 use hw_core::dirops;
 
-use crate::base::Env;
+use crate::base::{Env, real_path};
+use crate::config::PLUGIN;
 use crate::json::J;
 
 const PROGRAM: &str = "hearthwire";
-const PLUGIN_ID: &str = "io.github.flybytechprog.hearthwire";
 const MAX_OS_RELEASE_BYTES: u64 = 64 * 1024;
 
 /// Where to look (Linux: `Places::real`; tests: their own tree).
@@ -68,23 +68,12 @@ fn home_dir(env: &Env) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
-/// The path with its links resolved as far as it exists (Python's `realpath`).
-fn resolve(p: &Path) -> PathBuf {
-    if let Ok(r) = std::fs::canonicalize(p) {
-        return r;
-    }
-    match (p.parent(), p.file_name()) {
-        (Some(d), Some(n)) if d != p => resolve(d).join(n),
-        _ => p.to_path_buf(),
-    }
-}
-
 /// Absolute folders, resolved, each once; the working folder is never one of them.
 fn usable(paths: &[PathBuf], places: &Places) -> Vec<PathBuf> {
-    let here = places.current_dir.as_deref().map(resolve);
+    let here = places.current_dir.as_deref().map(real_path);
     let mut out: Vec<PathBuf> = Vec::new();
     for p in paths.iter().filter(|p| p.is_absolute()) {
-        let r = resolve(p);
+        let r = real_path(p);
         if Some(&r) != here.as_ref() && !out.contains(&r) {
             out.push(r);
         }
@@ -119,7 +108,7 @@ fn has_package(lib: &Path) -> bool {
 fn has_plasmoid(data: &Path) -> bool {
     let p = data
         .join("plasma/plasmoids")
-        .join(PLUGIN_ID)
+        .join(PLUGIN)
         .join("metadata.json");
     dirops::stat(&p).is_ok_and(|m| m.is_file())
 }
@@ -151,12 +140,16 @@ fn data_dirs(env: &Env, places: &Places) -> (Option<PathBuf>, Vec<PathBuf>) {
 
 /// The first os-release file that exists; `None` when it is refused or unreadable.
 fn read_os_release(places: &Places) -> Option<Vec<u8>> {
-    let roots: Vec<PathBuf> = places.os_release_roots.iter().map(|r| resolve(r)).collect();
+    let roots: Vec<PathBuf> = places
+        .os_release_roots
+        .iter()
+        .map(|r| real_path(r))
+        .collect();
     for path in &places.os_release {
         // Follow the last component even when its target is missing (a dangling link).
         let real = match std::fs::read_link(path) {
-            Ok(t) => resolve(&path.parent()?.join(t)),
-            Err(_) => resolve(path),
+            Ok(t) => real_path(&path.parent()?.join(t)),
+            Err(_) => real_path(path),
         };
         if !roots.iter().any(|r| real.starts_with(r) && real != *r) {
             return None;
@@ -252,7 +245,7 @@ pub fn run(env: &Env, places: &Places) -> J {
         .as_deref()
         .filter(|p| p.file_name() == Some(OsStr::new(PROGRAM)))
         .and_then(Path::parent)
-        .map(resolve);
+        .map(real_path);
     let helper = match folder {
         Some(d) if user_bin.contains(&d) => "user",
         Some(d) if system_bin.contains(&d) => "system",

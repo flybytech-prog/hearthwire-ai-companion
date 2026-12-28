@@ -47,13 +47,14 @@ pub const HOSTS: HostSet = HostSet {
 
 const CHANGED: &str = "Copilot usage response changed.";
 /// 037c (decision 11): an answer refused by the transport (over the size cap, or not a
-/// readable reply) has its own sentence; 037b used the changed-response one meanwhile.
+/// readable reply) has its own sentence.
 const WORDS: NetWords = NetWords {
     who: "Copilot",
     unreachable: "GitHub Copilot could not be reached.",
     unreadable: "Copilot returned unreadable usage data.",
 };
-const NOT_LOGGED_IN: &str = "Not logged in. Sign in to GitHub Copilot or run `gh auth login`.";
+pub(crate) const NOT_LOGGED_IN: &str =
+    "Not logged in. Sign in to GitHub Copilot or run `gh auth login`.";
 const RATE_LIMITED: &str = "GitHub Copilot is rate limited. Try again later.";
 const TOKEN_EXPIRED: &str = "GitHub token expired. Run `gh auth login` again.";
 const UNAVAILABLE: &str = "Copilot usage data is unavailable for this account.";

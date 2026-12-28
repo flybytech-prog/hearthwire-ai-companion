@@ -447,8 +447,9 @@ fn a_strangers_file_is_never_read() {
     let theirs = dir.expecting(other).unwrap();
     assert_eq!(items(&dir).unwrap().len(), 1);
     assert!(items(&theirs).unwrap().is_empty());
-    assert!(read(&dir, "prompt-1.txt", 9).is_some());
-    assert!(read(&theirs, "prompt-1.txt", 9).is_none());
+    let read = |d| base::read_strict(d, "prompt-1.txt", 9);
+    assert!(read(&dir).unwrap().is_some());
+    assert_eq!(read(&theirs), Err(Fail::Code("unsafe-file")));
     l.done();
 }
 

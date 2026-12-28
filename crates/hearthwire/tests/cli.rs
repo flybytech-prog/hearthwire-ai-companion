@@ -186,63 +186,18 @@ fn bad_fixtures_get_one_fixed_sentence() {
     );
 }
 
-const HTTP_ALLOW_INVALID: &[u8] = b"hearthwire: http allowlist is invalid; plain http stays off\n";
-
-/// design-http-allowlist.md test 9: `--http-allow` twice or empty is a usage error.
+/// 055: the helper speaks https only, so there is no list of plain-http hosts any more.
 #[test]
-fn http_allow_twice_or_empty_is_a_usage_error() {
+fn http_allow_is_an_unknown_option() {
     for args in [
-        &["--catalog", "--http-allow="][..],
-        &["--catalog", "--http-allow=a.lan", "--http-allow=b.lan"][..],
-        &["--catalog", "--http-allow=a.lan", "--http-allow=a.lan"][..],
-        &["--catalog", "--http-allow"][..],
+        &["--json", "--http-allow=nas.lan:8080"][..],
+        &["--catalog", "--http-allow", "127.0.0.1"][..],
+        &["--http-allow="][..],
     ] {
         fails_with(
             args,
             2,
             b"hearthwire: unknown, repeated or invalid option\n",
         );
-    }
-}
-
-/// Design §7: an invalid list prints one fixed sentence (never the entry) and the run goes
-/// on with an empty list; a valid one says nothing.
-#[test]
-fn an_invalid_http_allow_list_is_one_fixed_sentence() {
-    for bad in [
-        "NAS.lan",
-        "169.254.169.254",
-        "secret-token-value.lan:99999",
-        "a,,b",
-    ] {
-        let out = run(&["--catalog", &format!("--http-allow={bad}")]);
-        assert_eq!(out.status.code(), Some(0), "{bad}");
-        assert_eq!(out.stderr, HTTP_ALLOW_INVALID, "{bad}");
-        let all = [out.stdout.as_slice(), out.stderr.as_slice()].concat();
-        assert!(!String::from_utf8_lossy(&all).contains(bad), "{bad} echoed");
-    }
-    let out = run(&["--catalog", "--http-allow=nas.lan:8080,10.0.0.2"]);
-    assert_eq!(out.status.code(), Some(0));
-    assert!(out.stderr.is_empty());
-}
-
-/// Design test 8: the list is read from argv only; no environment variable is read.
-#[test]
-fn http_allow_is_never_read_from_the_environment() {
-    for var in [
-        "HEARTHWIRE_HTTP_ALLOW",
-        "HEARTHWIRE_HTTP_ALLOWLIST",
-        "HTTP_ALLOW",
-        "HTTP_ALLOWLIST",
-        "httpAllowlist",
-    ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_hearthwire"))
-            .arg("--catalog")
-            .env_clear()
-            .env(var, "NOT,,VALID")
-            .output()
-            .expect("run hearthwire");
-        assert_eq!(out.status.code(), Some(0), "{var}");
-        assert!(out.stderr.is_empty(), "{var} was read");
     }
 }

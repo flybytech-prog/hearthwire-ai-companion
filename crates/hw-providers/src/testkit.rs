@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use hw_contract::catalog::ProviderId;
 use hw_contract::time::Timestamp;
+use hw_core::discovery::EnvValues;
 use hw_core::keyring::NoKeyring;
 use hw_core::lock::MkdirRules;
 use hw_core::secret::Secret;
@@ -16,9 +18,8 @@ use hw_core::storage::{Owner, XdgDirs};
 use hw_core::transport::{
     HostSet, Method, NetError, Reply, Request, Transport, check_request, kept_headers,
 };
-use hw_net::HttpAllow;
 
-use crate::ctx::{Context, Memo};
+use crate::ctx::{AccountHome, Context, Memo};
 
 pub fn ts(text: &str) -> Timestamp {
     Timestamp::parse_iso_z(text).expect("a fixture time")
@@ -159,8 +160,6 @@ impl Transport for Script {
     }
 }
 
-pub static ALLOW: std::sync::LazyLock<HttpAllow> = std::sync::LazyLock::new(HttpAllow::empty);
-
 /// Fast lock rules for tests.
 pub const RULES: MkdirRules = MkdirRules {
     stale: Duration::from_millis(400),
@@ -182,7 +181,6 @@ pub fn context<'a>(
         refresh: refresh.to_vec(),
         session_bus: Vec::new(),
         bus_address: None,
-        http_allow: &ALLOW,
         owner: Owner::current(),
         version: "0.0.0",
         search_path: String::new(),
@@ -214,5 +212,21 @@ pub fn jwt(exp: i64) -> String {
         "{}.{}.",
         b64(br#"{"alg":"none"}"#),
         b64(format!(r#"{{"exp":{exp}}}"#).as_bytes())
+    )
+}
+
+/// The accounts of `provider` as a run lists them, nothing read ahead.
+pub fn accounts(
+    provider: ProviderId,
+    env: &dyn EnvValues,
+    home: Option<&Path>,
+) -> Vec<AccountHome> {
+    crate::run::listed(
+        provider,
+        env,
+        home,
+        Owner::current(),
+        crate::registry::REGISTRY_LOCK_WAIT,
+        None,
     )
 }

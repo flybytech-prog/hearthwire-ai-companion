@@ -33,8 +33,8 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::io::{self, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -452,7 +452,7 @@ impl PrivateDir {
         let Some(file) = self.open_file(name, max_bytes)? else {
             return Ok(None);
         };
-        read_capped(file, max_bytes).map(Some)
+        read_capped(&file, max_bytes).map(Some)
     }
 
     /// A folder handle that is already checked (dirops.rs).
@@ -467,17 +467,10 @@ impl PrivateDir {
 
 /// Reads at most `max_bytes` from `file`; more is `TooLarge` (the file may have grown
 /// since `open_file` looked at its size).
-fn read_capped(file: File, max_bytes: u64) -> Result<Vec<u8>, StorageError> {
-    {
-        let mut out = Vec::new();
-        file.take(max_bytes.saturating_add(1))
-            .read_to_end(&mut out)
-            .map_err(from_io)?;
-        if out.len() as u64 > max_bytes {
-            return Err(StorageError::TooLarge);
-        }
-        Ok(out)
-    }
+fn read_capped(file: &File, max_bytes: u64) -> Result<Vec<u8>, StorageError> {
+    crate::dirops::read_capped(file, max_bytes)
+        .map_err(from_io)?
+        .ok_or(StorageError::TooLarge)
 }
 
 impl PrivateDir {
@@ -521,7 +514,7 @@ impl PrivateDir {
                 } else {
                     None
                 };
-                match read_capped(file, cap) {
+                match read_capped(&file, cap) {
                     Ok(b) => {
                         handle = dup;
                         Some(Some(b))
@@ -626,23 +619,9 @@ impl PrivateDir {
     /// UTF-8 is left out too). Nothing is opened or followed (037c: the 1.x Antigravity
     /// cache's temporary files are found by name).
     pub fn names(&self) -> Result<Vec<String>, StorageError> {
-        let dir = rustix::fs::Dir::read_from(&self.fd).map_err(from_errno)?;
-        let mut out = Vec::new();
-        for entry in dir {
-            let entry = entry.map_err(from_errno)?;
-            let Ok(name) = entry.file_name().to_str() else {
-                continue;
-            };
-            if name != "." && name != ".." {
-                out.push(name.to_owned());
-            }
-        }
-        Ok(out)
-    }
-
-    /// The handle as `AsFd` (for `flock` and friends).
-    pub fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
-        self.fd.as_fd()
+        let entries = self.entries().map_err(from_io)?;
+        let name = |e: crate::dirops::Entry| e.name.into_string().ok();
+        Ok(entries.into_iter().filter_map(name).collect())
     }
 }
 
@@ -958,7 +937,7 @@ pub(crate) mod tests {
             .unwrap()
             .write_all(b"grown")
             .unwrap();
-        assert_eq!(read_capped(f, 11), Err(StorageError::TooLarge));
+        assert_eq!(read_capped(&f, 11), Err(StorageError::TooLarge));
     }
 
     /// A link planted at the temp name is never followed or truncated (O_EXCL|O_NOFOLLOW).

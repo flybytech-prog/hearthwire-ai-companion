@@ -54,7 +54,7 @@ fn fx(tag: &str, text: &str) -> Fx {
     let s = scratch(tag);
     let h = s.join("home");
     std::fs::create_dir_all(h.join(".claude")).unwrap();
-    let home = crate::run::accounts(ProviderId::Claude, &NoEnv, Some(&h)).remove(0);
+    let home = crate::testkit::accounts(ProviderId::Claude, &NoEnv, Some(&h)).remove(0);
     let path = home.files[0].clone();
     write(&path, text);
     Fx {
@@ -895,6 +895,48 @@ fn a_non_finite_or_huge_expiry_is_never_written() {
     // No expiry: the old value stays as written.
     let keep = saved_bytes(&before, "a", "r", None).unwrap();
     assert!(String::from_utf8_lossy(keep.expose()).contains("\"expiresAt\":0,"));
+}
+
+/// 055 (037 M4): the exact bytes written back, for a plain file and for each hex form: key
+/// order, unknown keys and non-ASCII text kept, compact. What is no document gives none.
+#[test]
+fn the_written_back_bytes_are_exact() {
+    let plain = "{ \"zeta\": [1, 2.50, null],\n \"claudeAiOauth\": {\"scopes\": [\"a\"], \
+                 \"refreshToken\": \"old-r\", \"accessToken\": \"old-a\", \"expiresAt\": 5, \
+                 \"note\": \"\u{e9}\\n\"}, \"alpha\": true}\n";
+    let want = "{\"zeta\":[1,2.50,null],\"claudeAiOauth\":{\"scopes\":[\"a\"],\
+                \"refreshToken\":\"new-r\",\"accessToken\":\"new-a\",\"expiresAt\":1800000000000,\
+                \"note\":\"\u{e9}\\n\"},\"alpha\":true}";
+    let hex: String = plain.bytes().map(|b| format!("{b:02x}")).collect();
+    let saved = |raw: &str| {
+        saved_bytes(raw.as_bytes(), "new-a", "new-r", Some(1_800_000_000_000.0))
+            .map(|b| String::from_utf8(b.expose().clone()).unwrap())
+    };
+    for raw in [
+        plain.to_owned(),
+        hex.clone(),
+        hex.to_uppercase(),
+        format!("0x{hex}"),
+        format!("0X{hex}"),
+        format!(" \n0x{hex}\n"),
+    ] {
+        assert_eq!(saved(&raw).as_deref(), Some(want), "{raw}");
+    }
+    for bad in [
+        String::new(),
+        "0x".to_owned(),
+        "abc".to_owned(),
+        hex[1..].to_owned(),
+        format!("{hex}zz"),
+        format!("{hex}7d"),
+        "7b7d".to_owned(),
+        "5b315d".to_owned(),
+        "ff".to_owned(),
+        format!("{plain}{plain}"),
+        "{\"claudeAiOauth\":{},\"claudeAiOauth\":{}}".to_owned(),
+    ] {
+        assert_eq!(saved(&bad), None, "{bad}");
+    }
 }
 
 /// 1.x test_claude_clamps_used_percent_to_0_100_like_every_provider (B7).

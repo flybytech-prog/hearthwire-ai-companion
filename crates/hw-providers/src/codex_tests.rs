@@ -53,7 +53,7 @@ fn fx(tag: &str, text: &str) -> Fx {
     let s = scratch(tag);
     let h = s.join("home");
     std::fs::create_dir_all(h.join(".codex")).unwrap();
-    let home = crate::run::accounts(ProviderId::Codex, &NoEnv, Some(&h)).remove(0);
+    let home = crate::testkit::accounts(ProviderId::Codex, &NoEnv, Some(&h)).remove(0);
     let path = h.join(".codex/auth.json");
     write(&path, text);
     Fx {
@@ -390,7 +390,7 @@ impl KeyringLookup for Keys {
 fn the_keyring_is_read_only() {
     let s = scratch("cx-keyring");
     let dirs = dirs_in(&s);
-    let home = crate::run::accounts(ProviderId::Codex, &NoEnv, Some(&s.join("home"))).remove(0);
+    let home = crate::testkit::accounts(ProviderId::Codex, &NoEnv, Some(&s.join("home"))).remove(0);
     let keys = Keys(
         Mutex::new(vec![Some(doc("cx-acc-1", "cx-ref-1", None).into_bytes())]),
         Mutex::new(vec![]),
