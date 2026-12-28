@@ -56,6 +56,17 @@ pub fn names(p: &Path) -> Vec<String> {
     out
 }
 
+/// What `fusermount3 -u` does; its exit code alone says nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Unmount {
+    Works,
+    /// Exit 0, and it is still mounted.
+    SaysSo,
+    /// Exit 1, and it is gone.
+    Grumbles,
+    Hangs,
+}
+
 /// How the stand-ins behave; each test changes what it needs.
 pub struct Act {
     pub version: Cell<&'static str>,
@@ -71,6 +82,9 @@ pub struct Act {
     pub edit: Cell<(&'static str, &'static str)>,
     /// How often `fusermount3 -u` fails first.
     pub stuck: Cell<u32>,
+    pub unmount: Cell<Unmount>,
+    /// How long the second dialog stays after its answer.
+    pub lingers: Cell<u64>,
     /// `-init` or `-passwd` stops in the middle of its writes and never ends.
     pub hangs: Cell<bool>,
     /// The wrong-passphrase exit comes this long after the first dialog.
@@ -154,8 +168,16 @@ impl Drop for Handle {
         let mut running = self.0.running.borrow_mut();
         running.retain(|r| !Rc::ptr_eq(r, &self.1));
         self.0.live.set(running.len());
+        drop(running);
         if self.1.code.get().is_none() {
             self.0.cut.borrow_mut().push(self.1.name.clone());
+            if self.1.name != "gocryptfs" {
+                // A dialog may take the whole grace; everything else goes on meanwhile.
+                self.0
+                    .clock
+                    .set(self.0.clock.get() + Duration::from_millis(300));
+                self.step_all();
+            }
         }
     }
 }
@@ -213,8 +235,12 @@ impl World {
                     w.act.stuck.set(w.act.stuck.get() - 1);
                     return Some(1);
                 }
-                w.drop_mount(&last);
-                Some(0)
+                match w.act.unmount.get() {
+                    Unmount::Hangs => return None,
+                    Unmount::SaysSo => return Some(0),
+                    Unmount::Works | Unmount::Grumbles => w.drop_mount(&last),
+                }
+                Some(i32::from(w.act.unmount.get() == Unmount::Grumbles))
             }),
             "gocryptfs" if has("-init") => {
                 assert!(names(Path::new(&last)).is_empty(), "-init in a used folder");
@@ -277,7 +303,7 @@ impl World {
                     {
                         std::fs::File::from(fd).write_all(b"x\n").unwrap();
                     }
-                    (ms >= 220).then_some(code)
+                    (ms >= 200 + w.act.lingers.get()).then_some(code)
                 })
             }
         }
@@ -504,6 +530,8 @@ impl Rig {
                 shows: Cell::new(true),
                 edit: Cell::new(("", "")),
                 stuck: Cell::new(0),
+                unmount: Cell::new(Unmount::Works),
+                lingers: Cell::new(20),
                 hangs: Cell::new(false),
                 wrong_after: Cell::new(300),
                 trusted: Cell::new(true),

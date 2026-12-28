@@ -14,6 +14,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -21,7 +22,7 @@ use std::time::{Duration, Instant};
 use hw_desktop::base::{Env, Fail, error_reply};
 use hw_desktop::vaultmount::Places;
 use hw_vault::Operation;
-use rustix::process::{Pid, Signal, kill_process, setsid};
+use rustix::process::{Pid, Signal, kill_process, set_parent_process_death_signal, setsid};
 
 const LONG: Duration = Duration::from_secs(25);
 const NAP: Duration = Duration::from_millis(5);
@@ -38,6 +39,20 @@ fn main() -> ExitCode {
     }
     match words.first().map(String::as_str) {
         Some("front") => front(&args[2..]),
+        // Started by a program that had the stop signals blocked: the mask outlives an exec.
+        Some("blocked-front") => {
+            hw_core::tool::hold_stop_signals().unwrap();
+            become_self(&["front", &words[1]])
+        }
+        Some(role @ ("claims-signal" | "claims-session")) => {
+            if role == "claims-signal" {
+                set_parent_process_death_signal(Some(Signal::TERM)).unwrap();
+            } else {
+                setsid().unwrap();
+            }
+            let parent = std::os::unix::process::parent_id().to_string();
+            become_self(&[hw_vault::WORKER_ARGUMENT, &parent, &words[1]])
+        }
         // The file is gone by the time it starts its worker.
         Some("late-front") => {
             stand_in::hold("late");
@@ -50,6 +65,11 @@ fn main() -> ExitCode {
         Some(hw_vault::WORKER_ARGUMENT) => worker(&args[2], &words[2]),
         _ => cases(&words),
     }
+}
+
+fn become_self(args: &[&str]) -> ExitCode {
+    let e = Command::new("/proc/self/exe").args(args).exec();
+    panic!("{e}");
 }
 
 fn print(bytes: &[u8]) {
@@ -416,6 +436,19 @@ impl Home {
         child
     }
 
+    /// The same, started by a program that ignored these signals.
+    fn held_with(&self, ignored: &str, op: &str, point: &str) -> Child {
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c")
+            .arg(format!("trap '' {ignored}; exec \"$0\" front {op}"))
+            .arg(&self.own)
+            .env_clear();
+        self.dress(&mut c, point);
+        let child = c.spawn().unwrap();
+        until(point, || self.lines("at") == [point]);
+        child
+    }
+
     /// Every process of the run is gone, but the daemon of an open folder.
     fn over(&self) {
         until("the end of the run", || {
@@ -598,17 +631,47 @@ fn a_killed_front_that_waited_for_the_lock() {
 /// parent is not.
 fn a_killed_front_with_sigterm_ignored() {
     let h = Home::locked();
-    let mut c = Command::new("/bin/sh");
-    c.arg("-c")
-        .arg("trap '' TERM; exec \"$0\" front unlock")
-        .arg(&h.own)
-        .env_clear();
-    h.dress(&mut c, "dialog-unlock");
-    let child = c.spawn().unwrap();
-    until("the dialog", || !h.lines("at").is_empty());
-    kill(child);
+    kill(h.held_with("TERM", "unlock", "dialog-unlock"));
     h.over();
     assert!(!h.mounted());
+}
+
+/// Whichever stop signal is left, the worker gets it: the front passes on all three.
+fn a_stop_signal_with_the_others_ignored() {
+    for (ignored, signal) in [
+        ("HUP INT", Signal::TERM),
+        ("TERM INT", Signal::HUP),
+        ("TERM HUP", Signal::INT),
+    ] {
+        let h = Home::locked();
+        let child = h.held_with(ignored, "unlock", "dialog-unlock");
+        send(&child, signal);
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(reply(&out, 143), INTERRUPTED);
+        h.over();
+        assert!(!h.mounted());
+    }
+}
+
+/// 1.x test_a_blocked_sigterm_is_still_forwarded, and a killed front in that state.
+fn a_front_started_with_the_stop_signals_blocked() {
+    for killed in [false, true] {
+        let h = Home::locked();
+        let child = h
+            .command("blocked-front", "unlock", "dialog-unlock")
+            .spawn()
+            .unwrap();
+        until("the dialog", || h.lines("at") == ["dialog-unlock"]);
+        if killed {
+            kill(child);
+        } else {
+            send(&child, Signal::TERM);
+            let out = child.wait_with_output().unwrap();
+            assert_eq!(reply(&out, 143), INTERRUPTED);
+        }
+        h.over();
+        assert!(!h.mounted());
+    }
 }
 
 /// The front waits for the undo, passes the one reply on and exits 143.
@@ -673,8 +736,10 @@ fn a_replaced_program_file() {
     assert!(h.conf().as_deref() == Some("one"));
 }
 
-/// Neither hidden argument does anything for whoever else gives it.
-fn the_hidden_arguments_are_for_us_only() {
+/// The worker argument does nothing for whoever else gives it, whatever part of a worker it
+/// has. The relay runs its one exact command line, into a pipe, for any caller, and nothing
+/// else.
+fn the_worker_is_for_its_front_and_the_relay_for_its_one_line() {
     let h = Home::locked();
     let me = std::process::id().to_string();
     for args in [
@@ -687,6 +752,13 @@ fn the_hidden_arguments_are_for_us_only() {
         let out = c.output().unwrap();
         assert_eq!(out.status.code(), Some(2));
         assert!(out.stdout.is_empty());
+    }
+    // Each with the right parent, but only one of a death signal and a session of its own.
+    for role in ["claims-signal", "claims-session"] {
+        let out = h.command(role, "status", "").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{role}: {said}");
+        assert!(out.stdout.is_empty() && h.pids("pids").is_empty());
     }
     let marker = h.root.join("run/passwd.status");
     let dialog = h.root.join("bin/kdialog");
@@ -738,8 +810,10 @@ const CASES: &[Case] = list![
     a_killed_front_that_waited_for_the_lock,
     a_killed_front_with_sigterm_ignored,
     a_stop_signal_to_the_front,
+    a_stop_signal_with_the_others_ignored,
+    a_front_started_with_the_stop_signals_blocked,
     a_replaced_program_file,
-    the_hidden_arguments_are_for_us_only,
+    the_worker_is_for_its_front_and_the_relay_for_its_one_line,
 ];
 
 /// Runs the cases whose name has one of the words (all without), in libtest's own words.

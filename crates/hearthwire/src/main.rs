@@ -10,7 +10,8 @@
 //! for synthetic scenarios, the provider results (plan §2.2); no login shell is run then.
 //! Task 038: the desktop commands (desktop.rs), and `HEARTHWIRE_FRONTEND` for every command.
 //! Task 039: `--vault` runs in a second process of this program (hw-vault), and two hidden
-//! first arguments, for that worker and for gocryptfs's relay, that only they may use.
+//! first arguments: `--vault-worker` works only for that second process, `--vault-relay` runs
+//! its one exact command line, gocryptfs's, for any caller with a pipe.
 #![forbid(unsafe_code)]
 
 mod cli;
