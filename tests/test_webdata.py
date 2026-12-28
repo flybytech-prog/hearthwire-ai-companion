@@ -1,6 +1,7 @@
 """Chat profile folders (core/webdata.py) and the --web-data CLI."""
 
 import errno
+import itertools
 import json
 import os
 import shutil
@@ -1946,11 +1947,22 @@ def test_a_socket_or_device_lock_entry_counts_as_held(data, capsys, mounted, mon
         def __init__(self, directory):
             self.entries = list(real_scandir(directory)) + [Odd()]
 
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if not self.entries:
+                raise StopIteration
+            return self.entries.pop(0)
+
         def __enter__(self):
-            return iter(self.entries)
+            return self
 
         def __exit__(self, *exc):
             return False
+
+        def close(self):
+            self.entries = []
 
     with monkeypatch.context() as patch:
         patch.setattr(os, "scandir", Listing)
@@ -2040,23 +2052,231 @@ def test_an_unreadable_subfolder_counts_as_held(data, capsys, mounted):
     assert names(container) == ["site-claude"]
 
 
-def test_the_lock_walk_is_bounded(data, capsys, mounted, monkeypatch):
+def test_a_deep_site_can_be_deleted(data, capsys, mounted):
+    """054 / issue #35: 511 folder levels below the site's folder, 1.3.0 stopped at 16."""
     container = make_container(mounted, sites=("claude",), root_files=())
-    deep = container / "site-claude"
-    for level in range(webdata.MAX_LOCK_DEPTH + 1):
-        deep = deep / f"d{level}"
+    deep = (container / "site-claude").joinpath(*["d"] * 511)
     deep.mkdir(parents=True)
+    lock = leveldb(deep)
+    with lock_held(lock):
+        assert web_op(capsys, "remove-site", site="claude") == {"ok": False, "error": "busy"}
+    assert lock.exists()
+    (deep / "d").mkdir()
     assert web_op(capsys, "remove-site", site="claude") == {"ok": False, "error": "os-error"}
-    assert names(container) == ["site-claude"]
-    monkeypatch.setattr(webdata, "MAX_LOCK_DEPTH", webdata.MAX_LOCK_DEPTH + 1)
-    monkeypatch.setattr(webdata, "MAX_LOCK_ENTRIES", 5)
-    assert web_op(capsys, "remove-site", site="claude") == {"ok": False, "error": "os-error"}
-    monkeypatch.setattr(webdata, "MAX_LOCK_ENTRIES", 100)
+    assert lock.exists()
+    (deep / "d").rmdir()
     assert web_op(capsys, "remove-site", site="claude") == {"ok": True}
     assert names(container) == []
 
 
-def test_the_lock_probe_closes_every_descriptor(data, capsys, mounted):
+_FEW_DESCRIPTORS = """
+import os, resource, sys
+from hearthwire.core import webdata
+limit = int(sys.argv[2])
+resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit))
+container = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+site = webdata.open_child_dir(container, "site-claude", create=False)
+held = webdata.site_locks_held(site)
+os.close(site)
+if not held:
+    webdata.remove_entry(container, "site-claude")
+print("held" if held else "deleted")
+"""
+
+
+def clear_with_descriptors(container, limit):
+    """The lock check and the delete in a process that may open only ``limit`` descriptors."""
+    done = subprocess.run(
+        [sys.executable, "-B", "-c", _FEW_DESCRIPTORS, str(container), str(limit)],
+        env={"PATH": os.defpath, "PYTHONPATH": str(Path(webdata.__file__).parents[2])},
+        capture_output=True, text=True, timeout=120,
+    )
+    assert done.stderr == ""
+    return done.stdout.strip()
+
+
+def test_many_folders_side_by_side_need_few_descriptors(data, mounted):
+    container = make_container(mounted, sites=("claude",), root_files=())
+    site = container / "site-claude"
+    for index in range(256):
+        (site / f"db{index}").mkdir()
+    # Listed last, so found only after every other folder was walked.
+    with os.scandir(site) as listing:
+        last = [entry.name for entry in listing if entry.is_dir()][-1]
+    with lock_held(leveldb(site / last)):
+        assert clear_with_descriptors(container, 32) == "held"
+    assert (site / last / "LOCK").exists()
+    assert clear_with_descriptors(container, 32) == "deleted"
+    assert names(container) == []
+
+
+def test_a_deep_site_needs_one_descriptor_per_level(data, mounted):
+    container = make_container(mounted, sites=("claude",), root_files=())
+    (container / "site-claude").joinpath(*["d"] * 511).mkdir(parents=True)
+    # 512 folders and a few more; two per level would need over 1000.
+    assert clear_with_descriptors(container, 540) == "deleted"
+    assert names(container) == []
+
+
+def test_the_lock_walk_is_bounded(data, capsys, mounted, monkeypatch):
+    assert (webdata.MAX_LOCK_DEPTH, webdata.MAX_LOCK_ENTRIES, webdata.MAX_LOCK_SECONDS) == (511, 2_000_000, 30)
+    container = make_container(mounted, sites=("claude",), root_files=())
+    site = container / "site-claude"
+    (site / "a" / "b").mkdir(parents=True)
+    (site / "a" / "b" / "c").write_text("")
+    refused = {"ok": False, "error": "os-error"}
+    # Four entries (with Cookies), two folder levels, one second per look at the clock:
+    # one read at the start, one per entry.
+    for name, limit in (("MAX_LOCK_DEPTH", 1), ("MAX_LOCK_ENTRIES", 3), ("MAX_LOCK_SECONDS", 3)):
+        with monkeypatch.context() as patch:
+            patch.setattr(webdata, "_monotonic", lambda ticks=itertools.count(): next(ticks))
+            patch.setattr(webdata, name, limit)
+            assert web_op(capsys, "remove-site", site="claude") == refused, name
+        assert (site / "a" / "b" / "c").exists()
+    monkeypatch.setattr(webdata, "_monotonic", lambda ticks=itertools.count(): next(ticks))
+    monkeypatch.setattr(webdata, "MAX_LOCK_DEPTH", 2)
+    monkeypatch.setattr(webdata, "MAX_LOCK_ENTRIES", 4)
+    monkeypatch.setattr(webdata, "MAX_LOCK_SECONDS", 4)
+    assert web_op(capsys, "remove-site", site="claude") == {"ok": True}
+    assert names(container) == []
+
+
+def when_opening(monkeypatch, wanted, action, after=False):
+    """Run ``action`` once, right before (or after) the walk opens the folder ``wanted``."""
+    real_open = os.open
+    pending = [action]
+
+    def opening(path, *args, **kwargs):
+        if path != wanted or not pending:
+            return real_open(path, *args, **kwargs)
+        if not after:
+            pending.pop()()
+            return real_open(path, *args, **kwargs)
+        descriptor = real_open(path, *args, **kwargs)
+        pending.pop()()
+        return descriptor
+
+    monkeypatch.setattr(os, "open", opening)
+    return pending
+
+
+def walk(site):
+    descriptor = os.open(site, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return webdata.site_locks_held(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def test_a_folder_that_vanished_before_it_was_opened_is_skipped(data, mounted, monkeypatch):
+    site = make_container(mounted, sites=("claude",), root_files=()) / "site-claude"
+    (site / "db").mkdir()
+    pending = when_opening(monkeypatch, "db", (site / "db").rmdir)
+    assert walk(site) is False
+    assert not pending
+
+
+def test_a_folder_swapped_for_a_link_counts_as_held(data, mounted, monkeypatch, tmp_path):
+    target = outside_target(tmp_path)
+    site = make_container(mounted, sites=("claude",), root_files=()) / "site-claude"
+    (site / "db").mkdir()
+
+    def swap():
+        (site / "db").rmdir()
+        (site / "db").symlink_to(target, target_is_directory=True)
+
+    listed = []
+    real_scandir = os.scandir
+    monkeypatch.setattr(
+        os, "scandir", lambda fd: listed.append(os.path.realpath(f"/proc/self/fd/{fd}")) or real_scandir(fd))
+    pending = when_opening(monkeypatch, "db", swap)
+    assert walk(site) is True
+    assert not pending
+    assert listed == [os.path.realpath(site)]
+    assert_target_intact(target)
+
+
+def test_a_folder_moved_away_during_the_walk_counts_as_held(data, mounted, monkeypatch, tmp_path):
+    """Its ``..`` is then another folder: the walk must not go on there as if it were the site's."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    site = make_container(mounted, sites=("claude",), root_files=()) / "site-claude"
+    (site / "db").mkdir()
+    pending = when_opening(monkeypatch, "db", lambda: (site / "db").rename(elsewhere / "db"), after=True)
+    assert walk(site) is True
+    assert not pending
+    assert names(elsewhere) == ["db"]
+
+
+def test_the_walk_goes_on_in_the_right_folder_after_a_subfolder(data, mounted, monkeypatch):
+    """Whatever the listing order: a lock next to, above and below walked folders is found."""
+    site = make_container(mounted, sites=("claude",), root_files=()) / "site-claude"
+    places = [site.joinpath(*parts) for parts in (("a", "b"), ("a", "c", "d"), ("e",), ("f", "g"), ("a",), ("f",))]
+    for place in places:
+        (place / "empty").mkdir(parents=True)
+        (place / "LOCK").write_text("")
+    probed = []
+    real_probe = webdata._lock_is_held
+
+    def probe(directory, name):
+        probed.append(os.path.realpath(f"/proc/self/fd/{directory}"))
+        return real_probe(directory, name)
+
+    monkeypatch.setattr(webdata, "_lock_is_held", probe)
+    assert walk(site) is False
+    assert sorted(probed) == sorted(os.path.realpath(place) for place in places)
+    for place in places:
+        with lock_held(place / "LOCK"):
+            assert walk(site) is True
+
+
+def test_a_file_system_that_names_no_entry_types_is_walked_too(data, mounted, monkeypatch):
+    """readdir may leave the type out; a DirEntry then looks its name up in the
+    descriptor number the listing was made from, also after a subfolder was walked."""
+    site = make_container(mounted, sites=("claude",), root_files=()) / "site-claude"
+    for name in ("a", "b", "c"):
+        (site / name / name).mkdir(parents=True)
+        (site / name / name / "LOCK").write_text("")
+    real_scandir = os.scandir
+
+    class Untyped:
+        def __init__(self, name, directory):
+            self.name, self.directory = name, directory
+
+        def _is(self, check):
+            try:
+                return check(os.stat(self.name, dir_fd=self.directory, follow_symlinks=False).st_mode)
+            except FileNotFoundError:
+                return False
+
+        def is_dir(self, follow_symlinks=True):
+            return self._is(stat.S_ISDIR)
+
+        def is_file(self, follow_symlinks=True):
+            return self._is(stat.S_ISREG)
+
+    class Listing:
+        def __init__(self, directory):
+            self.real, self.directory = real_scandir(directory), directory
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return Untyped(next(self.real).name, self.directory)
+
+        def close(self):
+            self.real.close()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", Listing)
+        assert walk(site) is False
+        for name in ("a", "b", "c"):
+            with lock_held(site / name / name / "LOCK"):
+                assert walk(site) is True
+
+
+def test_the_lock_probe_closes_every_descriptor(data, capsys, mounted, monkeypatch):
     container = make_container(mounted, sites=("claude",), root_files=())
     for index in range(5):
         leveldb(container / "site-claude", f"db{index}", "x.leveldb")
@@ -2064,6 +2284,9 @@ def test_the_lock_probe_closes_every_descriptor(data, capsys, mounted):
     descriptor = os.open(container / "site-claude", os.O_RDONLY | os.O_DIRECTORY)
     try:
         assert webdata.site_locks_held(descriptor) is False
+        monkeypatch.setattr(webdata, "MAX_LOCK_DEPTH", 1)
+        with pytest.raises(webdata.HelperError):
+            webdata.site_locks_held(descriptor)
     finally:
         os.close(descriptor)
     assert len(os.listdir("/proc/self/fd")) == before

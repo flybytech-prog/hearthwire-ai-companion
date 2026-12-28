@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import stat
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -489,10 +490,15 @@ def site_folder_in_use(folder: str, *, proc_root: Optional[str] = None, uid: Opt
 # us read. An open file description lock (F_OFD_SETLK) conflicts with it
 # too; a flock() lock is separate, so it is probed as well.
 LOCK_NAME = "LOCK"
-# Bounds of the walk: deeper folders or more entries than any profile has
-# mean something odd lives there, so nothing is deleted (os-error).
-MAX_LOCK_DEPTH = 16
-MAX_LOCK_ENTRIES = 200_000
+# Bounds of the walk; beyond them nothing is deleted (os-error). The site's page
+# decides how much there is, so they are far above any real profile; the time
+# is what ends the walk of a slow or endless folder. The front ends must wait
+# longer than MAX_LOCK_SECONDS plus the delete (the app: 180 s; Plasma: no limit).
+MAX_LOCK_DEPTH = 511
+MAX_LOCK_ENTRIES = 2_000_000
+MAX_LOCK_SECONDS = 30
+# Injectable for tests.
+_monotonic = time.monotonic
 _LOCK_FLAGS = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0)
 
 
@@ -534,6 +540,20 @@ def _lock_is_held(directory: int, name: str) -> bool:
         _close(descriptor)
 
 
+def _identity(directory: int) -> tuple[int, int]:
+    info = os.fstat(directory)
+    return info.st_dev, info.st_ino
+
+
+def _go_to(directory: int, name: str) -> None:
+    """Make the descriptor ``directory`` the folder ``name`` below it (or ``..``); no link is followed."""
+    target = os.open(name, _DIR_FLAGS, dir_fd=directory)
+    try:
+        os.dup2(target, directory, inheritable=False)
+    finally:
+        _close(target)
+
+
 def site_locks_held(site: int) -> bool:
     """True when a ``LOCK`` entry below the open ``site`` folder is locked or odd.
 
@@ -545,44 +565,54 @@ def site_locks_held(site: int) -> bool:
     the safe answer; only one of our own processes can plant one in the
     0700 folder, and Clear chat data (``remove``, no probe) still deletes it.
     Walks with directory fds only (``O_NOFOLLOW``), at most MAX_LOCK_DEPTH
-    levels and MAX_LOCK_ENTRIES entries (beyond that: os-error). A folder
-    that can't be read counts as held; one that vanished is skipped.
+    levels, MAX_LOCK_ENTRIES entries and MAX_LOCK_SECONDS (beyond that:
+    os-error). A folder that can't be read counts as held; one that vanished
+    before it was opened is skipped.
+
+    Entries are read one by one, with one open listing per level. Python
+    can't open a name relative to a listing, so one more descriptor is the
+    current folder. It goes back up through ``..``, which must be the folder
+    it came from: else a folder was moved meanwhile, and that counts as held.
     """
+    until = _monotonic() + MAX_LOCK_SECONDS
     seen = 0
-    pending: list[tuple[int, int]] = [(os.dup(site), 0)]
+    # One number for whatever folder is current: a DirEntry of unknown type
+    # looks its name up in the descriptor number its listing was made from.
+    directory = os.dup(site)
+    # The listing and identity of the current folder and of those above it.
+    levels: list[tuple[Iterator[os.DirEntry[str]], tuple[int, int]]] = []
     try:
-        while pending:
-            directory, depth = pending.pop()
-            try:
-                try:
-                    with os.scandir(directory) as entries:
-                        listed = [(entry.name, entry.is_dir(follow_symlinks=False),
-                                   entry.is_file(follow_symlinks=False)) for entry in entries]
-                except OSError:
+        levels.append((os.scandir(directory), _identity(directory)))
+        while True:
+            entry = next(levels[-1][0], None)
+            if entry is None:
+                levels.pop()[0].close()
+                if not levels:
+                    return False
+                _go_to(directory, "..")
+                if _identity(directory) != levels[-1][1]:
                     return True
-                seen += len(listed)
-                if seen > MAX_LOCK_ENTRIES:
+                continue
+            seen += 1
+            if seen > MAX_LOCK_ENTRIES or _monotonic() > until:
+                raise HelperError("os-error")
+            if entry.name == LOCK_NAME:
+                if not entry.is_file(follow_symlinks=False) or _lock_is_held(directory, entry.name):
+                    return True
+            elif entry.is_dir(follow_symlinks=False):
+                if len(levels) > MAX_LOCK_DEPTH:
                     raise HelperError("os-error")
-                for name, is_dir, is_file in listed:
-                    if name == LOCK_NAME:
-                        if not is_file or _lock_is_held(directory, name):
-                            return True
-                    elif is_dir:
-                        if depth + 1 > MAX_LOCK_DEPTH:
-                            raise HelperError("os-error")
-                        try:
-                            child = os.open(name, _DIR_FLAGS, dir_fd=directory)
-                        except FileNotFoundError:
-                            continue
-                        except OSError:
-                            return True
-                        pending.append((child, depth + 1))
-            finally:
-                _close(directory)
+                try:
+                    _go_to(directory, entry.name)
+                except FileNotFoundError:
+                    continue
+                levels.append((os.scandir(directory), _identity(directory)))
+    except OSError:
+        return True
     finally:
-        for directory, _depth in pending:
-            _close(directory)
-    return False
+        for listing, _folder in levels:
+            listing.close()
+        _close(directory)
 
 
 def _container_path(
