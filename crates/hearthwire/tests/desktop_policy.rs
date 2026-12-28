@@ -78,6 +78,88 @@ fn no_network_and_one_way_to_start_a_program() {
     assert_eq!(names, ["serde", "serde_json", "hw-core", "hw-contract"]);
 }
 
+/// Task 039: no passphrase in this process. hw-vault has no way to read a pipe: its ends go
+/// from `std::io::pipe` into `Ends`, which only `Step::start` takes. The one file it reads is
+/// the relay's marker, through `open_read`.
+#[test]
+fn the_vault_code_reads_no_pipe() {
+    let all = sources();
+    let ours: Vec<_> = all
+        .iter()
+        .filter(|(n, _)| n.starts_with("hw-vault/"))
+        .cloned()
+        .collect();
+    assert_eq!(ours.len(), 5);
+    for word in [
+        "Command",
+        ".read(",
+        "read_to_",
+        "read_exact",
+        "read_line",
+        "BufRead",
+        "io::Read",
+        "io::read",
+        "io::copy",
+        "splice",
+        "File::from",
+        "as_fd",
+        "AsFd",
+        "as_raw_fd",
+        "try_clone",
+        "dup",
+        "Stdio",
+        "set_var",
+        "println!",
+        "eprintln!",
+        "print!",
+        "stderr",
+        "hw_net",
+        "adopt_orphans",
+        "reap_adopted",
+    ] {
+        assert_eq!(uses(&ours, word), [""; 0], "{word}");
+    }
+    let count = |word: &str| -> usize { ours.iter().map(|(_, c)| c.matches(word).count()).sum() };
+    // One pipe, one place that takes its ends, one start with the contract's check before it.
+    assert_eq!(count("io::pipe()"), 1);
+    assert_eq!(count("Step::start("), 1);
+    assert_eq!(count("reader"), 2);
+    assert_eq!(count("writer"), 3);
+    assert_eq!(count("read_capped"), 1);
+    assert_eq!(count(".kit.start("), 1);
+    let flow = &ours.iter().find(|(n, _)| n.ends_with("flow.rs")).unwrap().1;
+    let (_, begin) = flow.split_once("fn begin(").unwrap();
+    let begin = &begin[..begin.find("\n    }").unwrap()];
+    let check = begin.find("contract::check(").expect("the check");
+    assert!(check < begin.find(".kit.start(").unwrap());
+    // The relay prints nothing: its stdout is only looked at.
+    let relay = &ours
+        .iter()
+        .find(|(n, _)| n.ends_with("relay.rs"))
+        .unwrap()
+        .1;
+    assert_eq!(count("stdout()"), 1);
+    assert!(relay.contains("dirops::meta(std::io::stdout())"));
+}
+
+/// An open folder's daemon is an orphan by design: only a usage run adopts those (and ends
+/// them), and the front, the worker and the relay come before that point.
+#[test]
+fn only_a_usage_run_adopts_orphans() {
+    let all = sources();
+    let users = ["hearthwire/src/main.rs", "hw-core/src/program.rs"];
+    assert_eq!(uses(&all, "program::adopt_orphans("), users[..1]);
+    let main = &all.iter().find(|(n, _)| n == users[0]).unwrap().1;
+    assert_eq!(main.matches("adopt_orphans(").count(), 1);
+    let (_, body) = main.split_once("fn provider_run(").unwrap();
+    let body = &body[..body.find("\n}").unwrap()];
+    assert!(body.contains("adopt_orphans("));
+    assert_eq!(
+        uses(&all, "run_again("),
+        ["hw-core/src/tool.rs", "hw-vault/src/worker.rs"]
+    );
+}
+
 /// A POSIX lock belongs to the process, and closing any descriptor of the file drops it:
 /// the probe may only look at files we never lock that way. So nobody takes one, and only
 /// the web-data cleanup probes (the browser engine's files, never ours).

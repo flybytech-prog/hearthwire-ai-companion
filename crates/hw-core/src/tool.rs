@@ -13,10 +13,14 @@
 //! - an unfinished one (the timeout, too much output, a stop signal) gets SIGTERM for its
 //!   group, `STOP_GRACE` to go, then SIGKILL, all while it is still unreaped, so the group
 //!   number cannot be another's.
+//!
+//! `Step` (039) is the same for a program whose caller waits itself, `run_again` runs this
+//! program a second time as a worker, and `run_here` is the extpass relay's one call.
 
 use std::ffi::OsString;
 use std::fs::File;
 use std::os::fd::OwnedFd;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -168,6 +172,174 @@ pub fn run(call: Call<'_>) -> Done {
     end.unwrap_or(Done::TimedOut)
 }
 
+/// How long `Step::end` waits for a killed group to be gone.
+const GROUP_GONE: Duration = Duration::from_secs(1);
+
+/// A started program (task 039; 1.x core/vault.py `_spawn` and termination.py). Dropping it
+/// ends it, so no way out of the caller, a panic included, leaves it running.
+#[derive(Debug)]
+pub struct Step {
+    child: Child,
+    pid: Pid,
+    /// Its exit code, once reaped.
+    code: Option<Option<i32>>,
+}
+
+impl Step {
+    /// Starts `argv` (an absolute program) with the rules of this module; `None` when it did
+    /// not start. stdin and stdout are the pipe ends given, else /dev/null; this process
+    /// keeps no copy of them.
+    pub fn start(
+        argv: &[OsString],
+        env: &[(OsString, OsString)],
+        stdin: Option<OwnedFd>,
+        stdout: Option<OwnedFd>,
+    ) -> Option<Self> {
+        let (exe, args) = argv.split_first()?;
+        if !Path::new(exe).is_absolute() {
+            return None;
+        }
+        let mut cmd = Command::new(exe);
+        cmd.args(args)
+            .stdin(stdin.map_or_else(Stdio::null, Stdio::from))
+            .stdout(stdout.map_or_else(Stdio::null, Stdio::from))
+            .stderr(Stdio::null());
+        crate::env::apply_child_env(&mut cmd, env.iter().cloned());
+        Self::supervised(cmd)
+    }
+
+    fn supervised(cmd: Command) -> Option<Self> {
+        let child = hw_sys::spawn::spawn_supervised(cmd, None).ok()?;
+        let pid = Pid::from_child(&child);
+        Some(Self {
+            child,
+            pid,
+            code: None,
+        })
+    }
+
+    /// Whether it ended (it is not reaped by this).
+    pub fn exited(&self) -> bool {
+        self.code.is_some() || exited(self.pid)
+    }
+
+    /// Waits for its end; `None` when a signal ended it. What it left behind (the daemon of
+    /// a mounted folder) is not touched.
+    pub fn code(&mut self) -> Option<i32> {
+        if let Some(code) = self.code {
+            return code;
+        }
+        let code = self.child.wait().ok().and_then(|s| s.code());
+        self.code = Some(code);
+        code
+    }
+
+    /// Ends it when it still runs, with its whole group (module docs), and waits until
+    /// nothing of the group is left (at most a second), so what it was doing is over. One
+    /// that ended by itself is only reaped.
+    pub fn end(&mut self) {
+        if self.code.is_some() {
+            return;
+        }
+        let unfinished = !self.exited();
+        stop(&mut self.child, self.pid);
+        self.code = Some(None);
+        let until = Instant::now() + GROUP_GONE;
+        // Only looked at, never signalled: the number is no longer surely ours.
+        while unfinished
+            && rustix::process::test_kill_process_group(self.pid).is_ok()
+            && Instant::now() < until
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+impl Drop for Step {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// How this program, run a second time, ended.
+#[derive(Debug)]
+pub struct Again {
+    /// `None`: a signal ended it.
+    pub code: Option<i32>,
+    pub out: Vec<u8>,
+    /// A stop signal came and was passed on.
+    pub stopped: bool,
+}
+
+/// The program file that runs, whatever happened to its name since: replaced or deleted by
+/// an upgrade, this still starts the same version.
+const RUNNING: &str = "/proc/self/exe";
+
+/// Runs this program again with `args` and this process's whole environment, and waits for
+/// it. Call `hold_stop_signals` first: a stop signal is passed on (all three, so that one
+/// the other process ignores does not hide it) and the wait goes on. When this process is
+/// killed, the other one gets SIGTERM and another parent (`parent_is`). `None`: not started.
+pub fn run_again(args: &[OsString]) -> Option<Again> {
+    use std::io::Read;
+    let (mut reader, writer) = std::io::pipe().ok()?;
+    let mut cmd = Command::new(RUNNING);
+    cmd.arg0("hearthwire")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(writer));
+    let mut step = Step::supervised(cmd)?;
+    let mut stopped = false;
+    let mut pause = Duration::from_millis(1);
+    while !step.exited() {
+        if !stopped && requested() {
+            stopped = true;
+            for s in [Signal::TERM, Signal::HUP, Signal::INT] {
+                let _ = rustix::process::kill_process(step.pid, s);
+            }
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(20));
+    }
+    let code = step.code();
+    // One short reply: it is all in the pipe. No child of the worker holds the other end.
+    let mut out = Vec::new();
+    let _ = reader.by_ref().take(64 * 1024).read_to_end(&mut out);
+    Some(Again { code, out, stopped })
+}
+
+/// Whether `pid` is this process's parent.
+pub fn parent_is(pid: i32) -> bool {
+    rustix::process::getppid().map(Pid::as_raw_pid) == Some(pid)
+}
+
+/// Whether this process was started by `run_again` in the process `parent`: its parent, a
+/// death signal and a session of its own.
+pub fn is_worker_of(parent: i32) -> bool {
+    parent_is(parent)
+        && rustix::process::parent_process_death_signal() == Ok(Some(Signal::TERM))
+        && rustix::process::getsid(None) == Ok(rustix::process::getpid())
+}
+
+/// The path of the program that runs, while that name still is this same file; `None` when
+/// it was replaced or deleted. For a program that has to start us by name.
+pub fn own_path() -> Option<std::path::PathBuf> {
+    let path = std::fs::read_link(RUNNING).ok()?;
+    let running = crate::dirops::stat(Path::new(RUNNING)).ok()?;
+    let named = crate::dirops::lstat(&path).ok()??;
+    named.same(&running).then_some(path)
+}
+
+/// Runs `argv` in this process's own group and session with this process's stdout, and waits:
+/// the exit code, `None` when a signal ended it. Only for the extpass relay, whose group is
+/// gocryptfs's, so that ending that group ends this program too.
+pub fn run_here(argv: &[OsString]) -> std::io::Result<Option<i32>> {
+    let (exe, args) = argv.split_first().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut cmd = Command::new(exe);
+    cmd.args(args).stdin(Stdio::null()).stderr(Stdio::null());
+    crate::env::apply_child_env(&mut cmd, std::env::vars_os());
+    Ok(cmd.status()?.code())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,5 +486,96 @@ mod tests {
         assert!(runs(pid), "a finished tool's group was signalled");
         let _ = rustix::process::kill_process(Pid::from_raw(pid).unwrap(), Signal::KILL);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn step(exe: &Path, env: &[(OsString, OsString)]) -> Step {
+        for _ in 0..50 {
+            if let Some(s) = Step::start(&[exe.into(), "a b".into()], env, None, None) {
+                return s;
+            }
+            std::thread::sleep(Duration::from_millis(20)); // ETXTBSY, as in `go`.
+        }
+        panic!("not started");
+    }
+
+    fn pid_in(d: &Path) -> i32 {
+        let t0 = Instant::now();
+        loop {
+            let text = std::fs::read_to_string(d.join("tool.pid")).unwrap_or_default();
+            if let Ok(pid) = text.trim().parse() {
+                return pid;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "no pid");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// 039: what a program that ended by itself left in its group stays: the open folder.
+    #[test]
+    fn a_finished_steps_group_is_never_signalled() {
+        let (d, exe) = script("step", "sleep 30 & echo $! > \"$0.pid\"; exit 7\n");
+        let e = env();
+        for look in [true, false] {
+            let mut s = step(&exe, &e);
+            let left = pid_in(&d);
+            let t0 = Instant::now();
+            while !s.exited() {
+                assert!(t0.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if look {
+                assert_eq!((s.code(), s.code()), (Some(7), Some(7)));
+            }
+            s.end();
+            drop(s);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(runs(left), "a finished program's group was signalled");
+            let _ = rustix::process::kill_process(Pid::from_raw(left).unwrap(), Signal::KILL);
+            std::fs::remove_file(d.join("tool.pid")).unwrap();
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 039: dropping an unfinished program ends its group, also one that ignores SIGTERM, and
+    /// comes back only when nothing of it is left to finish what it was doing.
+    #[test]
+    fn a_dropped_step_is_over() {
+        let (d, exe) = script(
+            "drop",
+            "trap '' TERM; (exec sleep 30) & echo $! > \"$0.pid\"; wait; sleep 30\n",
+        );
+        let e = env();
+        let s = step(&exe, &e);
+        let (parent, child) = (s.pid.as_raw_pid(), pid_in(&d));
+        let t0 = Instant::now();
+        drop(s);
+        assert!(!runs(parent) && !runs(child));
+        assert!(t0.elapsed() >= STOP_GRACE && t0.elapsed() < Duration::from_secs(5));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 039: /dev/null where no end is given, none of our variables, no relative program.
+    #[test]
+    fn a_steps_streams_and_environment() {
+        let (d, exe) = script(
+            "streams",
+            "readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2 > \"$0.out\"\n\
+             echo \"$1|$HEARTHWIRE_FRONTEND|$KEEP\" >> \"$0.out\"\n",
+        );
+        assert_eq!(step(&exe, &env()).code(), Some(0));
+        let out = std::fs::read_to_string(d.join("tool.out")).unwrap();
+        assert_eq!(out, "/dev/null\n/dev/null\n/dev/null\na b||1\n");
+        assert!(Step::start(&["true".into()], &env(), None, None).is_none());
+        assert!(Step::start(&[], &env(), None, None).is_none());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 039: no process is a worker just because it says so.
+    #[test]
+    fn a_worker_needs_more_than_the_right_parent() {
+        let parent = i32::try_from(std::os::unix::process::parent_id()).unwrap();
+        assert!(parent_is(parent) && !parent_is(parent + 1) && !parent_is(0));
+        assert!(!is_worker_of(parent));
+        assert_eq!(own_path(), std::env::current_exe().ok());
     }
 }

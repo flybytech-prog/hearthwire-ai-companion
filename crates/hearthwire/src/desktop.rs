@@ -105,6 +105,14 @@ pub fn run(d: &Desktop, env: &Env, mode: Mode) -> (Vec<u8>, u8) {
     line(&reply, code)
 }
 
+/// Runs one `--vault` operation in its worker (hw-vault).
+pub fn vault(op: hw_vault::Operation, env: &Env, worker: &hw_vault::Worker) -> (Vec<u8>, u8) {
+    let places = vaultmount::Places::real(env.owner);
+    let act = std::panic::AssertUnwindSafe(|| hw_vault::run(op, env, &places, worker));
+    let (reply, code) = guarded(act, "os-error");
+    line(&reply, code)
+}
+
 pub fn line(reply: &J, code: u8) -> (Vec<u8>, u8) {
     (format!("{}\n", reply.text()).into_bytes(), code)
 }
