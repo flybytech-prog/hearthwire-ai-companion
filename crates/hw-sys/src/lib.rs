@@ -2,6 +2,8 @@
 //! - `spawn`: supervised child spawn (PDEATHSIG + parent re-check + setsid + fd 3 + no other
 //!   inherited fd) via `pre_exec`,
 //!   and `adopt_orphans` (PR_SET_CHILD_SUBREAPER, no unsafe; 037c review M1).
+//! - `stop` (038): the stop signals held back and looked at between two steps, SIGCHLD at
+//!   its default, no core dumps.
 //!
 //! No FFI: the libfido2 fallback was removed (user decision, round 3). FIDO2 uses the
 //! `fido2-assert` CLI only, so nothing here links libfido2 at build or link time.
@@ -10,6 +12,193 @@
     clippy::undocumented_unsafe_blocks,
     clippy::missing_safety_doc
 )]
+
+pub mod stop {
+    //! Stop signals as a flag (038; 1.x core/termination.py): a desktop command that waits
+    //! for a dialog or checks a change of the user's files must undo its step when it is
+    //! stopped, not die in the middle.
+    //!
+    //! 1.x installed handlers that set a flag. Here no handler exists: `hold` blocks SIGTERM,
+    //! SIGHUP and SIGINT in the calling thread (each thread started later inherits that), so
+    //! a stop signal stays pending, and `requested` asks the kernel whether one is. Nothing
+    //! runs in signal context. A signal that is ignored when `hold` runs (`nohup`) is not
+    //! blocked, so the kernel goes on dropping it. The signals are never unblocked: the run
+    //! prints its reply and ends. A child started by `spawn_supervised` has an empty mask.
+    use super::spawn::SigSet;
+    use std::io;
+
+    const SIG_BLOCK: i32 = 0;
+    const SIG_DFL: usize = 0;
+    const SIG_ERR: usize = usize::MAX;
+    const SIGHUP: u32 = 1;
+    const SIGINT: u32 = 2;
+    const SIGTERM: u32 = 15;
+    const SIGCHLD: i32 = 17;
+
+    unsafe extern "C" {
+        /// Blocks or unblocks signals of the calling thread (POSIX); a thin glibc wrapper.
+        fn pthread_sigmask(how: i32, set: *const SigSet, old: *mut SigSet) -> i32;
+        /// The blocked signals that are pending for this thread or process (POSIX).
+        fn sigpending(set: *mut SigSet) -> i32;
+        /// Sets a signal's disposition (ISO C); used for `SIG_DFL` only, never a handler.
+        fn signal(signum: i32, handler: usize) -> usize;
+    }
+
+    const fn bit(signal: u32) -> u64 {
+        1 << (signal - 1)
+    }
+
+    /// The stop signals: SIGTERM, SIGHUP and SIGINT.
+    const STOP: u64 = bit(SIGTERM) | bit(SIGHUP) | bit(SIGINT);
+
+    /// The signals this process ignores (`SigIgn` of /proc/self/status); none if unreadable.
+    fn ignored() -> u64 {
+        let Ok(text) = std::fs::read_to_string("/proc/self/status") else {
+            return 0;
+        };
+        text.lines()
+            .find_map(|l| l.strip_prefix("SigIgn:"))
+            .and_then(|v| u64::from_str_radix(v.trim(), 16).ok())
+            .unwrap_or(0)
+    }
+
+    /// Holds the stop signals back from now on (module docs). Call it before any thread is
+    /// started.
+    pub fn hold() -> io::Result<()> {
+        let mut set = SigSet([0; 16]);
+        set.0[0] = STOP & !ignored();
+        // SAFETY: a valid pointer to an initialized sigset_t; a NULL `old` is allowed.
+        match unsafe { pthread_sigmask(SIG_BLOCK, &set, std::ptr::null_mut()) } {
+            0 => Ok(()),
+            e => Err(io::Error::from_raw_os_error(e)),
+        }
+    }
+
+    /// Whether a held stop signal has come. False without `hold`.
+    pub fn requested() -> bool {
+        let mut set = SigSet([0; 16]);
+        // SAFETY: a valid pointer to a sigset_t-sized buffer the call fills in.
+        unsafe { sigpending(&mut set) == 0 && set.0[0] & STOP != 0 }
+    }
+
+    /// SIGCHLD back to its default: inherited as ignored, the kernel would reap exited
+    /// children itself, and their exit codes would be lost (1.x task 011d).
+    pub fn default_sigchld() -> bool {
+        // SAFETY: SIG_DFL is a valid disposition for SIGCHLD; no handler is installed.
+        unsafe { signal(SIGCHLD, SIG_DFL) != SIG_ERR }
+    }
+
+    /// RLIMIT_CORE 0/0 for this process and its children (1.x task 017): a core file would
+    /// hold what the helper had in memory. No unsafe (rustix).
+    pub fn no_core_dumps() -> io::Result<()> {
+        use rustix::process::{Resource, Rlimit, setrlimit};
+        Ok(setrlimit(
+            Resource::Core,
+            Rlimit {
+                current: Some(0),
+                maximum: Some(0),
+            },
+        )?)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use rustix::process::{Pid, Signal, kill_process};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        const ROLE: &str = "HW_SYS_TEST_STOP";
+
+        /// Child role, in two steps. The test harness has a main thread of its own that
+        /// `hold` (this thread's mask) cannot reach, so "held" holds and then runs the test
+        /// binary again in its place: exec keeps the mask, and every thread of the second
+        /// one starts with it, as every thread of the helper does. "wait" (or "unheld")
+        /// tells the parent it is ready, waits for a stop signal and reports.
+        #[test]
+        fn stop_role() {
+            let Some(role) = std::env::var_os(ROLE) else {
+                return;
+            };
+            assert!(!requested());
+            if role == "held" {
+                hold().unwrap();
+                let e = Command::new(std::env::current_exe().unwrap())
+                    .args(std::env::args_os().skip(1))
+                    .env(ROLE, "wait")
+                    .exec();
+                panic!("exec: {e}");
+            }
+            assert!(no_core_dumps().is_ok() && default_sigchld());
+            let core = rustix::process::getrlimit(rustix::process::Resource::Core);
+            println!("CORE={:?}/{:?}", core.current, core.maximum);
+            println!("READY");
+            std::io::stdout().flush().unwrap();
+            for _ in 0..100 {
+                if requested() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            println!("REQUESTED={}", requested());
+            // A supervised child's mask is empty again.
+            let mut c = Command::new("grep");
+            c.args(["SigBlk", "/proc/self/status"])
+                .stdout(Stdio::piped());
+            let out = crate::spawn::spawn_supervised(c, None)
+                .unwrap()
+                .wait_with_output()
+                .unwrap();
+            print!("CHILD {}", String::from_utf8_lossy(&out.stdout));
+            std::io::stdout().flush().unwrap();
+        }
+
+        /// (output, whether it ended by itself) of the role, sent `signal` once it said it is
+        /// ready. `prefix` runs in the shell that becomes the role (`exec`: the same pid).
+        fn role(role: &str, signal: Signal, prefix: &str) -> (String, bool) {
+            let mut child = Command::new("sh")
+                .arg("-c")
+                .arg(format!(
+                    "{prefix} exec \"$0\" --exact stop::tests::stop_role --nocapture --test-threads=1"
+                ))
+                .arg(std::env::current_exe().unwrap())
+                .env(ROLE, role)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut out = BufReader::new(child.stdout.take().unwrap());
+            let mut s = String::new();
+            while !s.contains("READY") {
+                assert_ne!(out.read_line(&mut s).unwrap(), 0, "no READY: {s}");
+            }
+            kill_process(Pid::from_child(&child), signal).unwrap();
+            out.read_to_string(&mut s).unwrap();
+            (s, child.wait().unwrap().success())
+        }
+
+        #[test]
+        fn a_held_stop_signal_is_a_flag_not_a_death() {
+            for signal in [Signal::TERM, Signal::HUP, Signal::INT] {
+                let (s, ended) = role("held", signal, "");
+                assert!(ended && s.contains("REQUESTED=true"), "{signal:?}: {s}");
+                assert!(s.contains("CORE=Some(0)/Some(0)"), "{s}");
+                assert!(s.contains("CHILD SigBlk:\t0000000000000000"), "{s}");
+            }
+            // Without `hold` the signal still ends the process (the test has teeth).
+            let (s, ended) = role("unheld", Signal::TERM, "");
+            assert!(!ended && !s.contains("REQUESTED"), "{s}");
+        }
+
+        /// A signal ignored at the start stays ignored (`nohup`).
+        #[test]
+        fn an_ignored_signal_is_not_a_stop() {
+            let (s, ended) = role("held", Signal::HUP, "trap '' HUP;");
+            assert!(ended && s.contains("REQUESTED=false"), "{s}");
+        }
+    }
+}
 
 pub mod spawn {
     //! Rules (audit L3, M1):

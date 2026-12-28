@@ -66,9 +66,8 @@ fn a_usage_run_in_an_empty_home_reports_nothing() {
 fn other_1x_commands_are_not_implemented_yet() {
     for args in [
         &["--version"][..],
-        &["--detect"][..],
         &["--vault", "status"][..],
-        &["--web-data=list"][..],
+        &["--vault=unlock", "--method=wallet"][..],
     ] {
         fails_with(args, 2, b"hearthwire: not yet implemented\n");
     }

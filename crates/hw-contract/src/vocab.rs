@@ -6,7 +6,8 @@
 //! output stays byte-exact; the two templates carry only an HTTP status number. New in
 //! 2.0: `PAUSED`, the one message of a `paused` provider (037 decision 6); `INSTALL_AGY`
 //! and five "<Name> returned unreadable usage data." sentences (037 decision 11);
-//! `AGY_KEYRING_HINT`, which names the `AGY_BUS_SETTING` opt-in (037 decisions 16, 19).
+//! `AGY_KEYRING_HINT`, which names the `AGY_BUS_SETTING` opt-in (037 decisions 16, 19);
+//! `OMARCHY_SWITCHING` and `AGY_BUS_REFUSED` (038 decision 2).
 
 use std::fmt;
 
@@ -79,13 +80,24 @@ pub const AGY_BUS_SETTING: &str = "Let Antigravity use the session bus";
 pub const AGY_KEYRING_HINT: &str = "Not logged in. Sign in through Antigravity. A sign-in kept \
      in the desktop keyring needs the setting \"Let Antigravity use the session bus\".";
 
+/// Antigravity's sign-in prompt when the opt-in is on but the helper's session bus address
+/// was refused or missing, so `agy` ran without the bus (038 decision 2).
+pub const AGY_BUS_REFUSED: &str = "Antigravity could not use the session bus.";
+
+/// Omarchy's account registry lock was busy (a switch) or unsafe, so nothing of its
+/// accounts was read: Claude, Codex and Grok show the last good reading (038 decision 2).
+pub const OMARCHY_SWITCHING: &str = "Omarchy is switching accounts. The last numbers are shown.";
+
 /// The 1.x fixed sentences, word for word (and the per-provider forms of
 /// core/snapshot.py's two f-strings, expanded for the seven display names), plus
 /// `PAUSED`, and the 037c sentences (037 decision 11): `INSTALL_AGY` and the "returned
-/// unreadable usage data" sentence of Copilot, Cursor, Devin, Grok and Antigravity.
+/// unreadable usage data" sentence of Copilot, Cursor, Devin, Grok and Antigravity; and
+/// 038's `OMARCHY_SWITCHING` and `AGY_BUS_REFUSED`.
 pub const SENTENCES: &[&str] = &[
     // 2.0: the read-only default and a skipped refresh (037 decisions 5 and 6).
     PAUSED,
+    // 2.0: Omarchy's registry lock is busy or unsafe (Claude, Codex, Grok; 038 decision 2).
+    OMARCHY_SWITCHING,
     // claude.py
     "Claude could not be reached.",
     "Claude is rate limited. Try again later.",
@@ -162,6 +174,8 @@ pub const SENTENCES: &[&str] = &[
     "Not logged in. Sign in through Antigravity.",
     // 2.0: agy without the session bus cannot read a keyring sign-in (037 decision 16).
     AGY_KEYRING_HINT,
+    // 2.0: the bus opt-in is on, but the address was refused (038 decision 2).
+    AGY_BUS_REFUSED,
     // core/snapshot.py: "{display_name} could not be refreshed." per catalog name
     "Claude Code could not be refreshed.",
     "Codex could not be refreshed.",
@@ -277,7 +291,10 @@ impl<'de> Deserialize<'de> for Message {
 
 #[cfg(test)]
 mod tests {
-    use super::{AGY_BUS_SETTING, AGY_KEYRING_HINT, INSTALL_AGY, Message, PAUSED, SENTENCES};
+    use super::{
+        AGY_BUS_REFUSED, AGY_BUS_SETTING, AGY_KEYRING_HINT, INSTALL_AGY, Message,
+        OMARCHY_SWITCHING, PAUSED, SENTENCES,
+    };
 
     /// 037 decision 6: one fixed `paused` sentence, in the vocabulary, provider-neutral.
     #[test]
@@ -357,6 +374,31 @@ mod tests {
         );
         // The plain sentence stays (agy run with the bus, or without its folder).
         assert!(Message::fixed("Not logged in. Sign in through Antigravity.").is_some());
+    }
+
+    /// 038 decision 2: the two sentences that name what is really in the way (037 reused
+    /// 1.x's "another process" and "Not logged in" ones there).
+    #[test]
+    fn the_038_sentences_are_vocabulary_sentences() {
+        assert_eq!(
+            OMARCHY_SWITCHING,
+            "Omarchy is switching accounts. The last numbers are shown."
+        );
+        assert_eq!(
+            AGY_BUS_REFUSED,
+            "Antigravity could not use the session bus."
+        );
+        for s in [OMARCHY_SWITCHING, AGY_BUS_REFUSED] {
+            assert_eq!(SENTENCES.iter().filter(|x| **x == s).count(), 1, "{s}");
+            assert_eq!(
+                Message::fixed(s).map(|m| m.as_str().to_owned()),
+                Some(s.to_owned())
+            );
+            assert_eq!(
+                Message::parse(s).map(|m| m.as_str().to_owned()),
+                Some(s.to_owned())
+            );
+        }
     }
 
     #[test]

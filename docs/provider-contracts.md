@@ -221,9 +221,8 @@ Accounts (2.0). Each provider lists, in this order:
    it is still busy, or the lock file is not a regular file of the current
    user, the registry is read without the lock for its list only (folders and
    labels), and none of its accounts is read or fetched in that run: each
-   shows its last good numbers, marked stale, with "Claude Code is being read
-   by another process. Try again shortly." (Codex and Grok: "... is being
-   refreshed by another process. Try again shortly."). An account with no
+   shows its last good numbers, marked stale, with "Omarchy is switching
+   accounts. The last numbers are shown." An account with no
    last good reading is left out, unless that would leave no card at all; then
    the first one shows that sentence alone. Accounts the registry does not
    list (an env folder, a default folder the registry does not name) are read
@@ -405,6 +404,14 @@ three-digit HTTP status from 100 to 599:
 - `<who> token refresh failed (<status>).`, where `<who>` is `Claude` or
   `Codex`.
 
+Claude Code, Codex and Grok when Omarchy's registry lock is busy or not a
+regular file of the current user (new in 2.0; `failure_kind: transient`; see
+Accounts above):
+
+```text
+Omarchy is switching accounts. The last numbers are shown.
+```
+
 Any provider that is `paused` (new in 2.0; `failure_kind: authentication`):
 
 ```text
@@ -508,11 +515,8 @@ refreshed token", "credentials could not be updated" and "is being
 refreshed", Cursor's "could not refresh its session", "session could not be
 saved" and "session expired", Antigravity's "could not refresh its session",
 or the "<who> token refresh failed (<status>)." template. They stay in the
-list for the 1.x helper. "Codex is being refreshed by another process. Try
-again shortly." and Grok's sentence of the same form are still shown, but
-only for an account whose Omarchy registry lock is busy (see Accounts above);
-Claude's busy sentence there is "Claude Code is being read by another
-process. Try again shortly."
+list for the 1.x helper, and so do "Codex is being refreshed by another
+process. Try again shortly." and Grok's sentence of the same form.
 
 Antigravity:
 
@@ -526,6 +530,7 @@ Antigravity session expired. Sign in again.
 Install Antigravity's CLI.
 Not logged in. Sign in through Antigravity.
 Not logged in. Sign in through Antigravity. A sign-in kept in the desktop keyring needs the setting "Let Antigravity use the session bus".
+Antigravity could not use the session bus.
 ```
 
 The five "returned unreadable usage data" sentences of Copilot, Cursor,
@@ -537,7 +542,9 @@ but has the wrong shape. "Install Antigravity's CLI." is an `error` with no
 failure kind. The keyring hint (new in 2.0) is the `unauthenticated` sentence
 of an agy that asked for a sign-in while the session-bus setting was off
 (with the setting on it is the plain "Not logged in. Sign in through
-Antigravity.", also when the helper's bus address was refused).
+Antigravity."). "Antigravity could not use the session bus." (new in 2.0,
+`unauthenticated` too) is the same case with the setting on but the helper's
+bus address refused or missing.
 
 Any provider, when its check fails unexpectedly (`transient`):
 
@@ -636,6 +643,38 @@ sign-in itself.
 
 Neither option holds a secret. An unknown id in either one is refused the
 same way as an unknown option.
+
+### Desktop commands
+
+The 2.0 helper has the 1.x commands described below (`--detect`,
+`--web-data`, `--prompts`, `--read-dropped`, `--port-owner`,
+`--install-info`, `--usage-history`, `--settings-backup`,
+`--chat-http-warned`, `--omarchy-setup`, `--agents-panel`), with the same
+options, replies, exit codes, front-end rules and files: 1.3 and 2.0 read
+each other's. `--vault` is not in it yet. What differs:
+
+- A usage error prints one fixed sentence on stderr and never names an option
+  or a value. `--data` and `--migrate` have their own; both are refused in
+  every form (exit 2, nothing on stdout). 2.0 does not move the data of
+  release 1.0; 1.3 does.
+- `--settings-backup` also knows `sessionBus`: `""` (the default) or
+  `antigravity`. 1.3 reads a backup of 2.0 and drops that key (it counts as
+  one dropped setting).
+- `--usage-history` can also reply `applet-not-found` and `bad-frontend`.
+- `--agents-panel stale` (the app's quit) marks Hearthwire's records in
+  Omarchy's Agents panel out of date and keeps their numbers. Reply
+  `{"ok":true,"marked":N}`, or `unsafe-file` / `os-error` as for `clear`.
+- The records (see [Agents-panel records](#agents-panel-records)):
+  - a limit of a session, weekly or monthly window also has
+    `"title":"Session"`, `"Weekly"` or `"Monthly"`;
+  - `usageStatusText` is `Limits paused` for a paused provider and
+    `Sign-in expired` for every sign-in problem;
+  - `limitsStale` is also true for numbers kept past a failed check;
+  - a provider with two or more accounts also has `accounts`, one entry each:
+    `label` (`Account 1`, `Account 2`, ...: never an account's name),
+    `limits`, `stale`, `fetchedAt`, `usageStatusText` and `authHelpText`. The
+    fields above it describe the primary account. Only a run with
+    `--schema=3` reads more than one account.
 
 ### Runtime requirements
 
@@ -885,8 +924,8 @@ isolation:
   at once, with "Not logged in. Sign in through Antigravity. A sign-in kept in
   the desktop keyring needs the setting "Let Antigravity use the session bus"."
   when the setting is off, or "Not logged in. Sign in through Antigravity."
-  when it is on (also when the helper's bus address was refused, since the
-  hint would name a setting that is already on).
+  when it is on, or "Antigravity could not use the session bus." when it is
+  on but the helper's bus address was refused or missing.
 - When agy exits, its process group is killed and only what is already in
   the pipes is read, for 200 ms: a process that left agy's session and keeps
   a pipe open cannot turn an answer into a timeout.

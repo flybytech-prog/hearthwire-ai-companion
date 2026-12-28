@@ -8,9 +8,11 @@
 //! what a provider's program left behind (`hw_core::program`). In a `test-transport` build,
 //! `--test-fixtures DIR` gives the clock, the recorded answers (`transport.json`) and,
 //! for synthetic scenarios, the provider results (plan §2.2); no login shell is run then.
+//! Task 038: the desktop commands (desktop.rs), and `HEARTHWIRE_FRONTEND` for every command.
 #![forbid(unsafe_code)]
 
 mod cli;
+mod desktop;
 mod discovery;
 
 use std::io::Write;
@@ -18,11 +20,13 @@ use std::process::ExitCode;
 
 // Declared now so Cargo.lock and vendor/ hold the approved graph (task 034); used from
 // each crate's own phase on.
-use hw_desktop as _;
 use hw_update as _;
 use hw_vault as _;
 
+use hw_contract::catalog::ProviderId;
+use hw_contract::model::Snapshot;
 use hw_contract::time::Timestamp;
+use hw_desktop::base::{Env, error_reply};
 
 /// stderr carries fixed sentences only (plan §2.5).
 const NOT_YET: &str = "hearthwire: not yet implemented";
@@ -31,6 +35,9 @@ const SCHEMA_WITH_CATALOG: &str = "hearthwire: --schema applies to usage runs on
 /// 037 audit L2 (`cli::ArgError::ClaudeRefreshHeldBack`).
 const CLAUDE_REFRESH_HELD_BACK: &str =
     "hearthwire: --refresh=claude is held back until it can take all of Claude Code's locks";
+const DATA_REFUSED: &str =
+    "hearthwire: --data is not accepted; --settings-backup export reads the settings itself";
+const MIGRATE_DROPPED: &str = "hearthwire: --migrate is gone; 1.3 moves the data of release 1.0";
 const NO_CLOCK: &str = "hearthwire: the system clock is out of range";
 const NOT_PRINTED: &str = "hearthwire: the snapshot could not be printed";
 const PANIC: &str = "hearthwire: internal error";
@@ -41,8 +48,31 @@ const BAD_FIXTURES: &str = "hearthwire: the test fixtures could not be read";
 
 /// A run's result: bytes for stdout, or a fixed sentence and an exit status.
 enum Outcome {
-    Print(Vec<u8>),
+    Print(Printed),
     Fail(&'static str, u8),
+}
+
+struct Printed {
+    bytes: Vec<u8>,
+    code: u8,
+    /// What the files of a usage run are written from, once the reply is out.
+    publish: Option<Box<Publish>>,
+}
+
+struct Publish {
+    snapshot: Snapshot,
+    requested: Vec<ProviderId>,
+    /// A recorded run's own time; `None`: the clock, once the reply is out.
+    now: Option<Timestamp>,
+}
+
+/// A reply that no file is written after.
+fn reply((bytes, code): (Vec<u8>, u8)) -> Outcome {
+    Outcome::Print(Printed {
+        bytes,
+        code,
+        publish: None,
+    })
 }
 
 fn system_now() -> Option<Timestamp> {
@@ -60,12 +90,7 @@ fn scenario(dir: &std::path::Path) -> Result<hw_contract::fixture::Scenario, Out
     hw_contract::fixture::Scenario::parse(&bytes).map_err(|_| Outcome::Fail(BAD_FIXTURES, 2))
 }
 
-fn usage_run(
-    snapshot: &hw_contract::model::Snapshot,
-    schema3: bool,
-    providers: Option<&[hw_contract::catalog::ProviderId]>,
-) -> Outcome {
-    let mut snapshot = snapshot.clone();
+fn usage_run(mut snapshot: Snapshot, schema3: bool, providers: Option<&[ProviderId]>) -> Outcome {
     if let Some(ids) = providers {
         snapshot.reports.retain(|r| ids.contains(&r.provider));
     }
@@ -75,7 +100,36 @@ fn usage_run(
     } else {
         hw_contract::v2::SnapshotV2::from_model(&snapshot).to_bytes()
     };
-    bytes.map_or(Outcome::Fail(NOT_PRINTED, 1), Outcome::Print)
+    let Ok(bytes) = bytes else {
+        return Outcome::Fail(NOT_PRINTED, 1);
+    };
+    // 1.x task 015: only a run that names its providers may ask for the files.
+    let publish = providers.map(|ids| {
+        Box::new(Publish {
+            snapshot,
+            requested: ids.to_vec(),
+            now: None,
+        })
+    });
+    Outcome::Print(Printed {
+        bytes,
+        code: 0,
+        publish,
+    })
+}
+
+/// `--catalog` and `--detect`: no provider is read, only which ones are installed.
+fn catalog(now: Timestamp, installed: Vec<ProviderId>) -> Outcome {
+    let snapshot = Snapshot {
+        generated_at: now,
+        installed,
+        reports: Vec::new(),
+    };
+    usage_run(snapshot, false, None)
+}
+
+fn detect(now: Timestamp, env: &hw_core::env::LoginShellEnv<'_>) -> Outcome {
+    catalog(now, discovery::installed(env, env.home().as_deref()))
 }
 
 /// A login shell that is never run (fixture runs: the scenario's HOME only).
@@ -108,8 +162,8 @@ struct RunInputs<'a> {
 
 /// The user's opt-ins (`--refresh=IDS`, `--session-bus=IDS`).
 struct OptIns<'a> {
-    refresh: &'a [hw_contract::catalog::ProviderId],
-    session_bus: &'a [hw_contract::catalog::ProviderId],
+    refresh: &'a [ProviderId],
+    session_bus: &'a [ProviderId],
 }
 
 /// A usage run on the providers (037a).
@@ -118,9 +172,8 @@ fn provider_run(
     http_allow: &hw_net::HttpAllow,
     opt: &OptIns<'_>,
     schema3: bool,
-    providers: Option<&[hw_contract::catalog::ProviderId]>,
+    providers: Option<&[ProviderId]>,
 ) -> Outcome {
-    use hw_contract::catalog::ProviderId;
     let home = inputs.env.home();
     let installed = discovery::installed(inputs.env, home.as_deref());
     let wanted: Vec<ProviderId> = ProviderId::ALL
@@ -162,12 +215,12 @@ fn provider_run(
     // Every reading is in, so no child of ours is still at work: whatever is left was
     // left behind by a run.
     hw_core::program::reap_adopted();
-    let snapshot = hw_contract::model::Snapshot {
+    let snapshot = Snapshot {
         generated_at: inputs.now,
         installed,
         reports,
     };
-    usage_run(&snapshot, schema3, None)
+    usage_run(snapshot, schema3, providers)
 }
 
 /// A real usage run: the system clock, the login shell, `secret-tool`, https.
@@ -175,7 +228,7 @@ fn live_run(
     http_allow: &hw_net::HttpAllow,
     opt: &OptIns<'_>,
     schema3: bool,
-    providers: Option<&[hw_contract::catalog::ProviderId]>,
+    providers: Option<&[ProviderId]>,
 ) -> Outcome {
     let Some(now) = system_now() else {
         return Outcome::Fail(NO_CLOCK, 1);
@@ -213,7 +266,7 @@ fn fixture_run(
     http_allow: &hw_net::HttpAllow,
     opt: &OptIns<'_>,
     schema3: bool,
-    providers: Option<&[hw_contract::catalog::ProviderId]>,
+    providers: Option<&[ProviderId]>,
 ) -> Outcome {
     let Ok(transport) = hw_core::test_transport::FixtureTransport::load(dir) else {
         return Outcome::Fail(BAD_FIXTURES, 2);
@@ -238,7 +291,20 @@ fn run(args: &[std::ffi::OsString]) -> Outcome {
         Err(cli::ArgError::ClaudeRefreshHeldBack) => {
             return Outcome::Fail(CLAUDE_REFRESH_HELD_BACK, 2);
         }
+        Err(cli::ArgError::DataRefused) => return Outcome::Fail(DATA_REFUSED, 2),
+        Err(cli::ArgError::MigrateDropped) => return Outcome::Fail(MIGRATE_DROPPED, 2),
     };
+    if args.command == cli::Command::NotYet {
+        return Outcome::Fail(NOT_YET, 2);
+    }
+    // 1.x task 011: a front end we don't know runs nothing at all.
+    let env = Env::from_process();
+    let Ok(mode) = hw_desktop::frontend::mode(&env) else {
+        return reply(desktop::line(&error_reply("bad-frontend"), 2));
+    };
+    if let cli::Command::Desktop(d) = &args.command {
+        return reply(desktop::run(d, &env, mode));
+    }
     // Parsed once at start (design §3); the providers get `&http_allow` in their context.
     let http_allow = match args.http_allow.as_deref().map(hw_net::HttpAllow::parse) {
         None => hw_net::HttpAllow::empty(),
@@ -264,24 +330,33 @@ fn run(args: &[std::ffi::OsString]) -> Outcome {
         session_bus: &args.session_bus,
     };
     match args.command {
-        cli::Command::NotYet => Outcome::Fail(NOT_YET, 2),
+        // Answered above.
+        cli::Command::NotYet | cli::Command::Desktop(_) => Outcome::Fail(NOT_YET, 2),
         #[cfg(feature = "test-transport")]
-        cli::Command::Probe => {
-            Outcome::Print(format!("{}\n", hw_core::test_transport::MARKER).into_bytes())
-        }
-        cli::Command::Catalog => {
+        cli::Command::Probe => reply((
+            format!("{}\n", hw_core::test_transport::MARKER).into_bytes(),
+            0,
+        )),
+        cli::Command::Catalog | cli::Command::Detect => {
             let Some(now) = scenario.as_ref().map(|s| s.now).or_else(system_now) else {
                 return Outcome::Fail(NO_CLOCK, 1);
             };
-            hw_contract::catalog_snapshot(now)
-                .to_bytes()
-                .map_or(Outcome::Fail(NOT_PRINTED, 1), Outcome::Print)
+            if args.command == cli::Command::Catalog {
+                return catalog(now, Vec::new());
+            }
+            #[cfg(feature = "test-transport")]
+            if scenario.is_some() {
+                let dirs = hw_core::storage::XdgDirs::from_env();
+                return detect(now, &hw_core::env::LoginShellEnv::new(dirs, &NoShell, None));
+            }
+            let shell = hw_core::env::StdShellRunner;
+            detect(now, &hw_core::env::LoginShellEnv::from_process(&shell))
         }
         cli::Command::Usage { schema3, providers } => {
             let providers = providers.as_deref();
-            match scenario.as_ref() {
+            let mut outcome = match scenario.as_ref() {
                 Some(s) => match s.synthetic.as_ref() {
-                    Some(snapshot) => usage_run(snapshot, schema3, providers),
+                    Some(snapshot) => usage_run(snapshot.clone(), schema3, providers),
                     #[cfg(feature = "test-transport")]
                     None => match args.fixtures.as_deref() {
                         Some(dir) => fixture_run(dir, s.now, &http_allow, &opt, schema3, providers),
@@ -291,7 +366,13 @@ fn run(args: &[std::ffi::OsString]) -> Outcome {
                     None => Outcome::Fail(NOT_YET, 2),
                 },
                 None => live_run(&http_allow, &opt, schema3, providers),
+            };
+            if let Outcome::Print(p) = &mut outcome
+                && let Some(publish) = &mut p.publish
+            {
+                publish.now = scenario.as_ref().map(|s| s.now);
             }
+            outcome
         }
     }
 }
@@ -301,14 +382,24 @@ fn main() -> ExitCode {
     std::panic::set_hook(Box::new(|_| {
         let _ = writeln!(std::io::stderr(), "{PANIC}");
     }));
+    // 1.x tasks 017 and 011d, for every command: no core file with what is in memory, and
+    // the exit codes of our own children. Neither can fail in a way that should stop a run.
+    let _ = hw_core::tool::no_core_dumps();
+    let _ = hw_core::tool::default_sigchld();
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     match run(&args) {
-        Outcome::Print(bytes) => {
+        Outcome::Print(p) => {
             let mut out = std::io::stdout().lock();
-            if out.write_all(&bytes).and_then(|()| out.flush()).is_err() {
+            if out.write_all(&p.bytes).and_then(|()| out.flush()).is_err() {
                 return ExitCode::from(1);
             }
-            ExitCode::SUCCESS
+            if let Some(p) = p.publish
+                && let Some(now) = p.now.or_else(system_now)
+            {
+                let env = Env::from_process();
+                hw_desktop::agentspanel::publish(&env, &p.snapshot, &p.requested, now);
+            }
+            ExitCode::from(p.code)
         }
         Outcome::Fail(sentence, code) => {
             let _ = writeln!(std::io::stderr(), "{sentence}");

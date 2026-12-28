@@ -51,8 +51,8 @@
 //!   the run at once (`Ran::Stopped`): "Not logged in", with the keyring hint
 //!   (`AGY_KEYRING_HINT`, which names the opt-in) when the opt-in is off (review-d L2:
 //!   by the setting, not by whether the address was accepted). Opted in, it is the plain
-//!   "Not logged in", also when the helper's address was refused (the hint would name a
-//!   setting that is already on).
+//!   "Not logged in"; opted in but with the helper's address refused or missing, it is
+//!   `AGY_BUS_REFUSED` (038 decision 2: the hint would name a setting that is already on).
 //! - At most `MAX_PARALLEL` (2) agy runs at once (review L6), the others wait for a slot.
 //!   Two, because each agy is a whole JavaScript runtime that may start helpers of its
 //!   own; one would make a run with a hanging agy take 30 s per account.
@@ -94,7 +94,7 @@ use std::time::Duration;
 
 use hw_contract::catalog::{MetricId, ProviderId};
 use hw_contract::time::Timestamp;
-use hw_contract::vocab::{AGY_KEYRING_HINT, FailureKind, INSTALL_AGY};
+use hw_contract::vocab::{AGY_BUS_REFUSED, AGY_KEYRING_HINT, FailureKind, INSTALL_AGY};
 use hw_core::json::Limits;
 use hw_core::program::{self, Ran, Scratch};
 use serde_json::{Map, Value};
@@ -245,6 +245,17 @@ pub fn child_env(
     ]
 }
 
+/// What the user's opt-in came to for one run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bus {
+    /// Not opted in (the default): agy runs without the session bus.
+    Off,
+    /// Opted in, and the helper's address was accepted.
+    Used,
+    /// Opted in, but the address was refused or missing: agy runs without the bus.
+    Refused,
+}
+
 /// Reads one Antigravity account through `agy` (module docs).
 pub fn fetch(ctx: &Context<'_>, home: &AccountHome) -> Reading {
     fetch_with(ctx, home, TIMEOUT)
@@ -258,19 +269,23 @@ pub(crate) fn fetch_with(ctx: &Context<'_>, home: &AccountHome, timeout: Duratio
     let Some(folder) = account_folder(home, ctx.owner) else {
         return Reading::unauthenticated(NOT_LOGGED_IN);
     };
-    let opted_in = ctx.session_bus_on(ProviderId::Antigravity);
     let bus = session_bus(ctx);
+    let opt_in = match (ctx.session_bus_on(ProviderId::Antigravity), bus.is_some()) {
+        (false, _) => Bus::Off,
+        (true, true) => Bus::Used,
+        (true, false) => Bus::Refused,
+    };
     // The keyring marker's stand-in goes in only with the bus, and only when the user has
     // the marker (module docs, 037 decision 21). Looked at once: the stamp and the run
     // use the same answer.
     let marker = bus.is_some() && has_unified_session(home, ctx.owner);
     let stamp = || {
         Some(
-            match (opted_in, bus.is_some(), marker) {
-                (false, _, _) => "no-bus",
-                (true, true, true) => "bus+marker",
-                (true, true, false) => "bus-nomarker",
-                (true, false, _) => "bus-refused",
+            match (opt_in, marker) {
+                (Bus::Off, _) => "no-bus",
+                (Bus::Used, true) => "bus+marker",
+                (Bus::Used, false) => "bus-nomarker",
+                (Bus::Refused, _) => "bus-refused",
             }
             .to_owned(),
         )
@@ -293,15 +308,7 @@ pub(crate) fn fetch_with(ctx: &Context<'_>, home: &AccountHome, timeout: Duratio
     if let Some(paced) = turn.as_ref().and_then(pacing::Turn::paced) {
         return paced.clone();
     }
-    let reading = run_agy(
-        ctx,
-        &agy,
-        &folder,
-        bus.as_deref(),
-        marker,
-        opted_in,
-        timeout,
-    );
+    let reading = run_agy(ctx, &agy, &folder, bus.as_deref(), marker, opt_in, timeout);
     match &turn {
         Some(t) => t.settle(reading, false, stamp),
         None => reading,
@@ -316,7 +323,7 @@ fn run_agy(
     folder: &Path,
     bus: Option<&OsStr>,
     marker: bool,
-    opted_in: bool,
+    opt_in: Bus,
     timeout: Duration,
 ) -> Reading {
     let _slot = RUNS.take();
@@ -350,18 +357,17 @@ fn run_agy(
         SIGN_IN_PROMPT,
     );
     drop(scratch);
-    outcome(ran, opted_in, ctx.now)
+    outcome(ran, opt_in, ctx.now)
 }
 
-/// What a run gave, as a reading (module docs). `opted_in`: the user let agy use the
-/// session bus (review-d L2: the setting, whether or not the address was accepted).
-pub fn outcome(ran: Ran, opted_in: bool, now: Timestamp) -> Reading {
+/// What a run gave, as a reading (module docs). `opt_in`: the setting and what came of it.
+pub fn outcome(ran: Ran, opt_in: Bus, now: Timestamp) -> Reading {
     let (success, out) = match ran {
         Ran::Stopped => {
-            return Reading::unauthenticated(if opted_in {
-                NOT_LOGGED_IN
-            } else {
-                AGY_KEYRING_HINT
+            return Reading::unauthenticated(match opt_in {
+                Bus::Off => AGY_KEYRING_HINT,
+                Bus::Used => NOT_LOGGED_IN,
+                Bus::Refused => AGY_BUS_REFUSED,
             });
         }
         Ran::TimedOut | Ran::NotStarted => {

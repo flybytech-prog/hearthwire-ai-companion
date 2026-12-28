@@ -11,6 +11,7 @@
 // a later phase on.
 use time as _;
 
+pub mod dirops;
 pub mod discovery;
 pub mod env;
 pub mod foreign;
@@ -20,6 +21,7 @@ pub mod lock;
 pub mod program;
 pub mod secret;
 pub mod storage;
+pub mod tool;
 pub mod transport;
 pub mod url;
 

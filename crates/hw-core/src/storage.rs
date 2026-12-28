@@ -454,6 +454,11 @@ impl PrivateDir {
         };
         read_capped(file, max_bytes).map(Some)
     }
+
+    /// A folder handle that is already checked (dirops.rs).
+    pub(crate) fn from_checked(fd: OwnedFd, owner: Owner) -> Self {
+        Self { fd, owner }
+    }
 }
 
 /// Reads at most `max_bytes` from `file`; more is `TooLarge` (the file may have grown
