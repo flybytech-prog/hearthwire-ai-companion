@@ -1,5 +1,5 @@
 //! What one usage run hands every provider: the transport, the folders, the clock, the
-//! refresh opt-ins, the user's http allowlist, and the account being checked.
+//! refresh opt-ins, and the account being checked.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -13,7 +13,6 @@ use hw_core::lock::MkdirRules;
 use hw_core::secret::Secret;
 use hw_core::storage::{Dirs, Owner};
 use hw_core::transport::Transport;
-use hw_net::HttpAllow;
 
 /// The refresh tokens this run already sent (1.x `_sent_refresh_tokens`): in memory only,
 /// never written, zeroized on drop. A token is never sent twice.
@@ -50,10 +49,6 @@ pub struct Context<'a> {
     /// The helper's own `DBUS_SESSION_BUS_ADDRESS` as given, read only when a provider is
     /// opted in, and checked by hw-core's `session_bus` before any use (`antigravity.rs`).
     pub bus_address: Option<String>,
-    /// The user's plain-http allowlist (design-http-allowlist.md). 037a: Claude and Codex
-    /// have no endpoint override, so neither uses it; the providers of 037b/c that have
-    /// an http-capable override take it from here.
-    pub http_allow: &'a HttpAllow,
     pub owner: Owner,
     /// The helper version (Codex's `User-Agent`).
     pub version: &'a str,

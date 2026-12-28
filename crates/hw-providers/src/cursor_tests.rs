@@ -76,7 +76,7 @@ struct Fx {
 fn fx(tag: &str) -> Fx {
     let s = scratch(tag);
     let h = s.join("home");
-    let home = crate::run::accounts(ProviderId::Cursor, &NoEnv, Some(&h)).remove(0);
+    let home = crate::testkit::accounts(ProviderId::Cursor, &NoEnv, Some(&h)).remove(0);
     let [db, legacy_db, cli, legacy_cli] = <[PathBuf; 4]>::try_from(home.files.clone()).unwrap();
     Fx {
         dirs: dirs_in(&s),

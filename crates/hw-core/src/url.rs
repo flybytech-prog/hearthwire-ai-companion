@@ -1,4 +1,5 @@
-//! The strict URL parser of every request (design-http-allowlist.md §4-§6).
+//! The strict URL parser of every request (design-http-allowlist.md §4; the allowlist
+//! itself is gone, 055: `transport::check_target` sends https only).
 //!
 //! It accepts only canonical `http://` / `https://` URLs, so each host has one spelling
 //! and our reading of a URL is the only one that matters: a request is always built from
@@ -12,7 +13,7 @@
 //! not in its RFC 5952 form, with a zone id, or in an IPv4-mapped / IPv4-compatible form.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
@@ -36,7 +37,7 @@ impl Scheme {
 }
 
 /// A canonical host: a lowercase DNS name, an IPv4 address or an IPv6 address.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Host {
     Name(String),
     V4(Ipv4Addr),
@@ -66,7 +67,8 @@ impl Host {
         let last = labels[labels.len() - 1];
         if !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()) {
             // Reads as an IPv4 number: only the canonical dotted quad is accepted.
-            return parse_ipv4(text).map(Self::V4).ok_or(UrlError);
+            // Four decimal octets, no leading zeros: std refuses everything else.
+            return text.parse().map(Self::V4).map_err(|_| UrlError);
         }
         // WHATWG "ends in a number": a `0x…` last label is read as IPv4 by browsers.
         if last.starts_with("0x") && last[2..].bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -78,24 +80,6 @@ impl Host {
             }
         }
         Ok(Self::Name(text.to_owned()))
-    }
-
-    /// The address, for a literal.
-    pub fn ip(&self) -> Option<IpAddr> {
-        match self {
-            Self::Name(_) => None,
-            Self::V4(a) => Some(IpAddr::V4(*a)),
-            Self::V6(a) => Some(IpAddr::V6(*a)),
-        }
-    }
-
-    /// `127.0.0.0/8`, `::1` or the exact name `localhost` (RFC 6761 §6.3; never looked up).
-    pub fn is_loopback(&self) -> bool {
-        match self {
-            Self::Name(n) => n == "localhost",
-            Self::V4(a) => a.is_loopback(),
-            Self::V6(a) => *a == Ipv6Addr::LOCALHOST,
-        }
     }
 }
 
@@ -116,26 +100,6 @@ fn embeds_ipv4_spelling(a: Ipv6Addr) -> bool {
     let mapped = s[..5] == [0, 0, 0, 0, 0] && s[5] == 0xffff;
     let compat = s[..6] == [0; 6] && a != Ipv6Addr::UNSPECIFIED && a != Ipv6Addr::LOCALHOST;
     mapped || compat
-}
-
-/// Exactly four decimal octets 0..=255, no leading zeros.
-fn parse_ipv4(text: &str) -> Option<Ipv4Addr> {
-    let parts: Vec<&str> = text.split('.').collect();
-    if parts.len() != 4 {
-        return None;
-    }
-    let mut o = [0u8; 4];
-    for (i, p) in parts.iter().enumerate() {
-        if p.is_empty()
-            || p.len() > 3
-            || !p.bytes().all(|b| b.is_ascii_digit())
-            || (p.len() > 1 && p.starts_with('0'))
-        {
-            return None;
-        }
-        o[i] = p.parse().ok()?;
-    }
-    Some(Ipv4Addr::from(o))
 }
 
 /// A decimal port 1..=65535 with no sign and no leading zero.
@@ -295,15 +259,6 @@ mod tests {
         assert_eq!(u.request_string(), "http://192.168.1.20:8080/");
         let u = Url::parse("http://[fd12:3456::7]:11434/api").unwrap();
         assert_eq!(u.request_string(), "http://[fd12:3456::7]:11434/api");
-        assert!(Url::parse("http://localhost/").unwrap().host.is_loopback());
-        assert!(Url::parse("http://127.8.9.1/").unwrap().host.is_loopback());
-        assert!(Url::parse("http://[::1]/").unwrap().host.is_loopback());
-        assert!(
-            !Url::parse("http://localhost.lan/")
-                .unwrap()
-                .host
-                .is_loopback()
-        );
         assert!(Url::parse("http://xn--nxasmq6b.lan/").is_ok());
     }
 

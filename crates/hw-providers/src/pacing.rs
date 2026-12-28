@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::base::Reading;
 use crate::cache::StoredReading;
-use crate::parse::{DEFAULT_RETRY_DELAY_US, add_micros, micros};
+use crate::parse::{DEFAULT_RETRY_DELAY_US, add_micros};
 
 const VERSION: u8 = 1;
 const MAX_BYTES: u64 = 64 * 1024;
@@ -259,17 +259,18 @@ impl Turn {
     }
 }
 
-/// Microseconds from `a` to `b` (test helper and the cache's age).
-pub fn between(a: Timestamp, b: Timestamp) -> i64 {
-    micros(b) - micros(a)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::base::window;
+    use crate::parse::micros;
     use crate::testkit::{dirs_in, scratch, ts};
     use hw_contract::catalog::MetricId;
+
+    /// Microseconds from `a` to `b`.
+    fn between(a: Timestamp, b: Timestamp) -> i64 {
+        micros(b) - micros(a)
+    }
 
     const R: Rules = Rules {
         interval_us: 15 * 60 * 1_000_000,

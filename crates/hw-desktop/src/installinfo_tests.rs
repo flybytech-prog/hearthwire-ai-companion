@@ -53,7 +53,7 @@ impl Fx {
                 .root
                 .join(data)
                 .join("plasma/plasmoids")
-                .join(PLUGIN_ID)
+                .join(PLUGIN)
                 .join("metadata.json"),
             b"{}",
         );
@@ -176,12 +176,12 @@ fn metadata_must_be_a_file() {
     let at = f
         .root
         .join("home/.local/share/plasma/plasmoids")
-        .join(PLUGIN_ID);
+        .join(PLUGIN);
     std::fs::create_dir_all(at.join("metadata.json")).unwrap();
     assert_eq!(f.get("user_plasmoid"), J::Bool(false));
     std::fs::remove_dir_all(&at).unwrap();
     f.plasmoid("work");
-    symlink(f.root.join("work/plasma/plasmoids").join(PLUGIN_ID), &at).unwrap();
+    symlink(f.root.join("work/plasma/plasmoids").join(PLUGIN), &at).unwrap();
     assert_eq!(f.get("user_plasmoid"), J::Bool(true));
 }
 

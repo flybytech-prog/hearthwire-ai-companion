@@ -39,7 +39,6 @@ use crate::base::{
 use crate::ctx::{AccountHome, Context};
 use crate::parse::{non_empty, number, provider_datetime, retry_datetime};
 
-pub const DEFAULT_SERVER: &str = "https://server.codeium.com";
 /// The usage call below a server (1.x `f"{server}/{SERVICE}/GetUserStatus"`).
 pub const SERVICE_PATH: &str = "/exa.seat_management_pb.SeatManagementService/GetUserStatus";
 /// The usage URL on the default server.
@@ -64,7 +63,7 @@ const WORDS: NetWords = NetWords {
     unreachable: "Devin could not be reached.",
     unreadable: "Devin returned unreadable usage data.",
 };
-const NOT_LOGGED_IN: &str = "Not logged in. Run `devin auth login`.";
+pub(crate) const NOT_LOGGED_IN: &str = "Not logged in. Run `devin auth login`.";
 const SESSION_EXPIRED: &str = "Devin session expired. Run `devin auth login`.";
 const RATE_LIMITED: &str = "Devin is rate limited. Try again later.";
 const CHANGED: &str = "Devin quota response changed.";

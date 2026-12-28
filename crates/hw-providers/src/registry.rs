@@ -88,14 +88,8 @@ pub struct Listing {
     /// The lock was busy past the wait, or unsafe: `entries` were read without it, for
     /// the list only; none of them may be read or fetched this run.
     pub busy: bool,
-    guard: Option<hw_core::lock::SharedFlock>,
-}
-
-impl Listing {
-    /// Whether Omarchy's registry lock is held by this listing (tests).
-    pub fn holds_lock(&self) -> bool {
-        self.guard.is_some()
-    }
+    /// Held, never read.
+    _guard: Option<hw_core::lock::SharedFlock>,
 }
 
 /// The registry's file name of `provider`; `None` for a provider Omarchy keeps no
@@ -206,18 +200,12 @@ pub fn listing_at(
     let Some(lock) = lock_name(provider).and_then(|n| path.parent().map(|d| d.join(n))) else {
         return Listing::default();
     };
-    match hw_core::lock::SharedFlock::acquire_foreign(&lock, owner, wait) {
-        Ok(guard) => Listing {
-            entries: entries_at(path, owner, home, provider),
-            busy: false,
-            guard,
-        },
-        // Busy or unsafe: the list only, without the lock; nothing of it is read.
-        Err(_) => Listing {
-            entries: entries_at(path, owner, home, provider),
-            busy: true,
-            guard: None,
-        },
+    // Busy or unsafe (`Err`): the list only, without the lock; nothing of it is read.
+    let locked = hw_core::lock::SharedFlock::acquire_foreign(&lock, owner, wait);
+    Listing {
+        entries: entries_at(path, owner, home, provider),
+        busy: locked.is_err(),
+        _guard: locked.ok().flatten(),
     }
 }
 
@@ -239,6 +227,13 @@ mod tests {
     use super::*;
     use crate::testkit::scratch;
     use std::collections::BTreeMap;
+
+    impl Listing {
+        /// Whether Omarchy's registry lock is held by this listing.
+        fn holds_lock(&self) -> bool {
+            self._guard.is_some()
+        }
+    }
 
     struct Env(BTreeMap<&'static str, String>);
     impl EnvValues for Env {

@@ -95,9 +95,6 @@ impl Method {
 pub enum Target {
     /// A vendor URL: https only, and its host must be in the caller's `HostSet`.
     Declared(String),
-    /// A user's endpoint override (env/config): it must pass the `trusted_endpoint` rule
-    /// (https to anywhere, or http to loopback only); checked again at send time.
-    Override(String),
 }
 
 /// What a request is for: it sets the longest deadline it may declare.
@@ -157,21 +154,6 @@ impl Request {
             timeout,
             purpose: Purpose::TokenRefresh,
             keep_headers: &[],
-        }
-    }
-
-    /// True when the request carries a header, a body or a query string (possible
-    /// credentials: a `?key=` style API puts its key in the URL; 036 audit N1). A target
-    /// that does not parse counts as carrying data (fail closed).
-    pub fn carries_data(&self) -> bool {
-        !self.headers.is_empty() || self.body.is_some() || self.target_has_query()
-    }
-
-    fn target_has_query(&self) -> bool {
-        match &self.target {
-            Target::Declared(t) | Target::Override(t) => {
-                Url::parse(t).map_or(true, |u| u.query.is_some())
-            }
         }
     }
 }
@@ -257,14 +239,6 @@ pub enum NetError {
     HttpsRequired,
     /// The host is not in the caller's `HostSet`.
     HostNotAllowed,
-    /// An override that fails `trusted_endpoint`.
-    UntrustedEndpoint,
-    /// Plain http to a host that is not on the user's list, or that resolves to a
-    /// refused address.
-    PlainHttpNotAllowed,
-    /// A loopback http request with sign-in data whose port is not ours (another uid,
-    /// or no listener).
-    PlainHttpCredential,
     /// The request declared a longer deadline than its purpose allows.
     DeadlineTooLong,
     /// The fixture transport has no answer for the request.
@@ -285,11 +259,6 @@ pub enum NetError {
 
 pub const MSG_NET_HTTPS_REQUIRED: &str = "this request must use https";
 pub const MSG_NET_HOST_NOT_ALLOWED: &str = "this host is not allowed for this request";
-pub const MSG_NET_UNTRUSTED: &str =
-    "the endpoint override must use https, or http to this computer only";
-pub const MSG_NET_PLAIN_HTTP: &str = "plain http is not allowed for this host";
-pub const MSG_NET_PLAIN_CREDENTIAL: &str =
-    "sign-in data is never sent over plain http to another computer";
 pub const MSG_NET_DEADLINE: &str = "this request asked to wait longer than allowed";
 pub const MSG_NET_NO_FIXTURE: &str = "the test fixtures have no answer for this request";
 pub const MSG_NET_REDIRECT: &str = "redirect refused";
@@ -305,9 +274,6 @@ impl NetError {
             Self::BadUrl
             | Self::HttpsRequired
             | Self::HostNotAllowed
-            | Self::UntrustedEndpoint
-            | Self::PlainHttpNotAllowed
-            | Self::PlainHttpCredential
             | Self::DeadlineTooLong
             | Self::NoFixture => Class::Refused,
             Self::Redirect(_) | Self::Status(_) => Class::Status,
@@ -318,19 +284,11 @@ impl NetError {
         }
     }
 
-    /// Only a pure transport failure advises a retry (Omarchy `retryAdvised`).
-    pub fn retry_advised(self) -> bool {
-        self.class() == Class::Transport
-    }
-
     pub fn message(self) -> &'static str {
         match self {
             Self::BadUrl => crate::url::MSG_URL_INVALID,
             Self::HttpsRequired => MSG_NET_HTTPS_REQUIRED,
             Self::HostNotAllowed => MSG_NET_HOST_NOT_ALLOWED,
-            Self::UntrustedEndpoint => MSG_NET_UNTRUSTED,
-            Self::PlainHttpNotAllowed => MSG_NET_PLAIN_HTTP,
-            Self::PlainHttpCredential => MSG_NET_PLAIN_CREDENTIAL,
             Self::DeadlineTooLong => MSG_NET_DEADLINE,
             Self::NoFixture => MSG_NET_NO_FIXTURE,
             Self::Redirect(_) => MSG_NET_REDIRECT,
@@ -348,34 +306,17 @@ pub trait Transport {
     fn send(&self, hosts: &HostSet, request: &Request) -> Result<Reply, NetError>;
 }
 
-/// The `trusted_endpoint` rule for overrides (Omarchy, plan §2.5): https to any canonical
-/// host, or http to loopback only (`127.0.0.0/8`, `[::1]`, `localhost`). Userinfo, a
-/// fragment and every non-canonical form are refused by the parser.
-pub fn trusted_endpoint(text: &str) -> Result<Url, NetError> {
-    let url = Url::parse(text).map_err(|_| NetError::UntrustedEndpoint)?;
-    match url.scheme {
-        Scheme::Https => Ok(url),
-        Scheme::Http if url.host.is_loopback() => Ok(url),
-        Scheme::Http => Err(NetError::UntrustedEndpoint),
-    }
-}
-
-/// The checks every transport makes before any socket opens: a declared target is https
-/// with a host in `hosts`; an override passes `trusted_endpoint`.
+/// The checks every transport makes before any socket opens: https, and a host in `hosts`.
 pub fn check_target(hosts: &HostSet, target: &Target) -> Result<Url, NetError> {
-    match target {
-        Target::Declared(text) => {
-            let url = Url::parse(text).map_err(|_| NetError::BadUrl)?;
-            if url.scheme != Scheme::Https {
-                return Err(NetError::HttpsRequired);
-            }
-            if !hosts.allows(&url.host.to_string(), url.effective_port()) {
-                return Err(NetError::HostNotAllowed);
-            }
-            Ok(url)
-        }
-        Target::Override(text) => trusted_endpoint(text),
+    let Target::Declared(text) = target;
+    let url = Url::parse(text).map_err(|_| NetError::BadUrl)?;
+    if url.scheme != Scheme::Https {
+        return Err(NetError::HttpsRequired);
     }
+    if !hosts.allows(&url.host.to_string(), url.effective_port()) {
+        return Err(NetError::HostNotAllowed);
+    }
+    Ok(url)
 }
 
 /// The request's total deadline: its `timeout`, when within its purpose's cap (a
@@ -409,14 +350,11 @@ mod tests {
     };
 
     #[test]
-    fn only_transport_failures_are_retry_advised() {
+    fn only_transport_failures_are_of_class_transport() {
         let all = [
             NetError::BadUrl,
             NetError::HttpsRequired,
             NetError::HostNotAllowed,
-            NetError::UntrustedEndpoint,
-            NetError::PlainHttpNotAllowed,
-            NetError::PlainHttpCredential,
             NetError::DeadlineTooLong,
             NetError::NoFixture,
             NetError::Redirect(302),
@@ -426,8 +364,8 @@ mod tests {
             NetError::CutShort,
             NetError::Invalid,
         ];
-        let advised: Vec<_> = all.iter().filter(|e| e.retry_advised()).collect();
-        assert_eq!(advised, [&NetError::Transport]);
+        let transport = all.iter().filter(|e| e.class() == Class::Transport);
+        assert_eq!(transport.collect::<Vec<_>>(), [&NetError::Transport]);
         // Review M3 / design §7: a body over the cap is invalid_response, not cut short.
         assert_eq!(NetError::TooLarge.class(), Class::Invalid);
         assert_eq!(NetError::CutShort.class(), Class::CutShort);
@@ -461,39 +399,6 @@ mod tests {
                 check_target(&HOSTS, &Target::Declared(url.into())),
                 Err(err),
                 "{url}"
-            );
-        }
-    }
-
-    /// trusted_endpoint: https anywhere, http only to loopback, never userinfo.
-    #[test]
-    fn trusted_endpoint_rule() {
-        for ok in [
-            "https://anywhere.example/v1",
-            "https://10.0.0.5:8443/",
-            "http://127.0.0.1:11434/api",
-            "http://127.9.9.9/",
-            "http://[::1]:8080/",
-            "http://localhost:3000/x",
-        ] {
-            assert!(trusted_endpoint(ok).is_ok(), "{ok}");
-            assert!(check_target(&HOSTS, &Target::Override(ok.into())).is_ok());
-        }
-        for bad in [
-            "http://192.168.1.2/",
-            "http://example.test/",
-            "http://localhost.example/",
-            "http://[::2]/",
-            "http://user@127.0.0.1/",
-            concat!("https://user:pw", "@anywhere.example/"),
-            "file:///etc/passwd",
-            "http://0.0.0.0/",
-            "http://[::ffff:127.0.0.1]/",
-        ] {
-            assert_eq!(
-                trusted_endpoint(bad),
-                Err(NetError::UntrustedEndpoint),
-                "{bad}"
             );
         }
     }
@@ -597,23 +502,6 @@ mod tests {
         let shown = format!("{r:?}");
         assert!(!shown.contains("fixture-"), "{shown}");
         assert!(shown.contains("x-session"), "{shown}");
-    }
-
-    /// 036 audit N1: a header, a body or a query string is data; an unparsable target is
-    /// data too (fail closed); a bare URL is not.
-    #[test]
-    fn a_query_string_counts_as_data() {
-        let t = |u: &str| Request::get(Target::Override(u.into()));
-        assert!(!t("http://127.0.0.1:8080/api").carries_data());
-        assert!(t("http://127.0.0.1:8080/api?key=fixture").carries_data());
-        assert!(t("http://127.0.0.1:8080/?").carries_data());
-        assert!(t("not a url").carries_data());
-        let d = Request::get(Target::Declared("https://api.vendor.test/u?x=1".into()));
-        assert!(d.carries_data());
-        let mut h = t("http://127.0.0.1:8080/api");
-        h.headers
-            .push(("authorization", Secret::new("fixture".to_owned())));
-        assert!(h.carries_data());
     }
 
     #[test]

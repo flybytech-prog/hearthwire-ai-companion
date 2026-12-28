@@ -4,6 +4,8 @@
 //! the field, never the record; plan §7). Times are `hw_contract::time::Timestamp`
 //! (UTC, microseconds, years 1..=9999, as Python's `datetime`).
 
+use std::borrow::Cow;
+
 use hw_contract::time::Timestamp;
 use serde_json::{Map, Value};
 
@@ -396,28 +398,34 @@ pub fn jwt_expiration(token: &str) -> Option<Timestamp> {
     provider_datetime(jwt_payload(token)?.get("exp")?)
 }
 
-/// 1.x `decode_json_with_hex_fallback`: a JSON object, or hex text (optionally `0x`)
-/// of one. The strict JSON rules apply (no duplicate key, depth and size caps).
-pub fn json_or_hex(bytes: &[u8]) -> Option<Map<String, Value>> {
-    let limits = hw_core::json::Limits::DEFAULT;
-    if let Ok(m) = hw_core::json::parse_object(bytes, limits) {
-        return Some(m);
-    }
+/// The JSON bytes of a document: hex text (optionally `0x`) decoded, anything else as it
+/// is. Not parsed yet: `json_or_hex` does that. (A JSON object is never hex text.)
+fn json_bytes(bytes: &[u8]) -> Option<Cow<'_, [u8]>> {
     let text = std::str::from_utf8(bytes).ok()?.trim();
     let hex = text
         .strip_prefix("0x")
         .or_else(|| text.strip_prefix("0X"))
         .unwrap_or(text);
     if hex.is_empty() || hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
+        return Some(Cow::Borrowed(bytes));
     }
-    let raw: Vec<u8> = (0..hex.len())
+    (0..hex.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
-        .collect::<Result<_, _>>()
-        .ok()?;
-    std::str::from_utf8(&raw).ok()?;
-    hw_core::json::parse_object(&raw, limits).ok()
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+        .collect::<Option<Vec<u8>>>()
+        .map(Cow::Owned)
+}
+
+/// 1.x `decode_json_with_hex_fallback`: a JSON object, or hex text (optionally `0x`)
+/// of one. The strict JSON rules apply (no duplicate key, depth and size caps).
+pub fn json_or_hex(bytes: &[u8]) -> Option<Map<String, Value>> {
+    hw_core::json::parse_object(&json_bytes(bytes)?, hw_core::json::Limits::DEFAULT).ok()
+}
+
+/// The JSON text of what `json_or_hex` accepts, key order as written.
+pub fn json_text(bytes: &[u8]) -> Option<Vec<u8>> {
+    json_or_hex(bytes)?;
+    json_bytes(bytes).map(Cow::into_owned)
 }
 
 #[cfg(test)]
@@ -440,6 +448,10 @@ mod tests {
         );
         assert!(json_or_hex(b"[1]").is_none());
         assert!(json_or_hex(b"abc").is_none());
+        // Not UTF-8, plain and in hex.
+        assert!(json_or_hex(b"{\"a\":\"\xff\"}").is_none());
+        assert!(json_or_hex(b"7b2261223a22ff227d").is_none());
+        assert!(json_or_hex(b"7b2261223a2266227d").is_some());
         assert_eq!(number(&json!(" 42.5 ")), Some(42.5));
         assert_eq!(number(&json!(true)), None);
         assert_eq!(number(&json!("nan")), None);

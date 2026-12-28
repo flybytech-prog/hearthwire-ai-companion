@@ -39,7 +39,7 @@ struct Fx {
 fn fx(tag: &str) -> Fx {
     let s = scratch(tag);
     let h = s.join("home");
-    let home = crate::run::accounts(ProviderId::Antigravity, &NoEnv, Some(&h)).remove(0);
+    let home = crate::testkit::accounts(ProviderId::Antigravity, &NoEnv, Some(&h)).remove(0);
     std::fs::create_dir_all(&home.home).unwrap();
     std::fs::write(home.home.join("marker"), "agy-own-file\n").unwrap();
     let (bin, rec) = (s.join("bin"), s.join("rec"));

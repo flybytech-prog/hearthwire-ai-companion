@@ -189,15 +189,6 @@ fn items(dir: &PrivateDir) -> Res<Items> {
     Ok(out)
 }
 
-/// A regular file of ours of at most `max` bytes, never through a link; else `None`.
-fn read(dir: &PrivateDir, name: &str, max: u64) -> Option<Vec<u8>> {
-    let (file, m) = base::open_read(dir, name).ok().flatten()?;
-    if !m.is_file() || m.uid != dir.owner().0 {
-        return None;
-    }
-    dirops::read_capped(&file, max).ok().flatten()
-}
-
 /// The saved text of a file's bytes, else `too-long`, `not-text` or (only space) `cancelled`.
 fn decode(data: Vec<u8>, kind: Kind) -> Res<String> {
     if data.len() as u64 > kind.max_bytes() {
@@ -230,7 +221,9 @@ fn personas(dir: &PrivateDir, items: &Items) -> Personas {
         let known = Model::parse(model).is_some() && items.get(&id) == Some(&Kind::Persona);
         known.then(|| (model.clone(), id))
     };
-    read(dir, PERSONAS_FILE, MAX_PERSONAS_BYTES)
+    base::read_strict(dir, PERSONAS_FILE, MAX_PERSONAS_BYTES)
+        .ok()
+        .flatten()
         .and_then(|d| json::parse(&d, 16, Repeats::LastWins))
         .as_ref()
         .and_then(J::as_obj)
@@ -367,7 +360,8 @@ fn list(desk: Desk<'_>) -> Res<J> {
                 break;
             }
             // Unreadable or odd files are skipped, never shown.
-            let data = read(&lib.dir, &kind.file(id), kind.max_bytes());
+            let data = base::read_strict(&lib.dir, &kind.file(id), kind.max_bytes());
+            let data = data.ok().flatten();
             let Some(Ok(text)) = data.map(|d| decode(d, kind)) else {
                 continue;
             };

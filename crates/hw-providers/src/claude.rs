@@ -32,8 +32,8 @@ use crate::ctx::{AccountHome, Context, Plan, SignIn};
 use crate::ojson;
 use crate::pacing;
 use crate::parse::{
-    cents_to_dollars, json_or_hex, micros, non_empty, number, provider_datetime, retry_datetime,
-    title_case,
+    cents_to_dollars, json_or_hex, json_text, micros, non_empty, number, provider_datetime,
+    retry_datetime, title_case,
 };
 use crate::refresh::{self, LockFail, Posted, Stop};
 
@@ -58,7 +58,7 @@ const WORDS: NetWords = NetWords {
     unreachable: "Claude could not be reached.",
     unreadable: "Claude returned unreadable usage data.",
 };
-const NOT_LOGGED_IN: &str = "Not logged in. Run `claude` to authenticate.";
+pub(crate) const NOT_LOGGED_IN: &str = "Not logged in. Run `claude` to authenticate.";
 const RELOGIN: &str = "Re-login for live usage. Run `claude` and sign in again.";
 const TOKEN_EXPIRED: &str = "Token expired. Run `claude` to log in again.";
 const SESSION_EXPIRED: &str = "Session expired. Run `claude` to log in again.";
@@ -256,26 +256,6 @@ fn signed_out(path: &std::path::Path, ctx: &Context<'_>) -> bool {
             std::str::from_utf8(raw.expose()).is_ok() && json_or_hex(raw.expose()).is_some()
         }
     }
-}
-
-/// The document's JSON text (the file itself, or its hex form decoded).
-fn json_text(raw: &[u8]) -> Option<Vec<u8>> {
-    if hw_core::json::parse_object(raw, hw_core::json::Limits::DEFAULT).is_ok() {
-        return Some(raw.to_vec());
-    }
-    let doc = json_or_hex(raw)?;
-    // Hex: decode again to keep the key order of the encoded text.
-    let text = std::str::from_utf8(raw).ok()?.trim();
-    let hex = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))
-        .unwrap_or(text);
-    let bytes: Vec<u8> = (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
-        .collect::<Option<_>>()?;
-    drop(doc);
-    Some(bytes)
 }
 
 /// 1.x `ClaudeAuthStore.save`'s bytes: the document with the new tokens and expiry, key

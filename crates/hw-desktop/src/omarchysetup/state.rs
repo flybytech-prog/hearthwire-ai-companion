@@ -10,7 +10,7 @@ use crate::json::{J, Repeats, parse};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Keybind {
-    pub(super) key: String,
+    pub(super) key: Key,
     pub(super) sha: String,
 }
 
@@ -88,7 +88,7 @@ impl State {
             return Self::default();
         }
         let keybind = v.get("keybind").and_then(|k| {
-            let key = Key::parse(k.get("key")?.as_str()?)?.canonical();
+            let key = Key::parse(k.get("key")?.as_str()?)?;
             let sha = sha_text(k.get("sha256"))?;
             k.has_exactly(&["key", "sha256"])
                 .then_some(Keybind { key, sha })
@@ -115,7 +115,12 @@ impl State {
             }
             J::obj(o)
         };
-        let keybind = |k: &Keybind| J::obj([("key", J::str(&k.key)), ("sha256", J::str(&k.sha))]);
+        let keybind = |k: &Keybind| {
+            J::obj([
+                ("key", J::str(k.key.canonical())),
+                ("sha256", J::str(&k.sha)),
+            ])
+        };
         J::obj([
             ("format", J::str("hearthwire-omarchy-setup")),
             ("version", J::Int(1)),

@@ -9,13 +9,13 @@
 
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hw_core::dirops::Meta;
 use hw_core::storage::{APP_DIR, Access, Dirs, Owner, PrivateDir, XdgDirs};
 
-use crate::base::{self, Env, Fail, Held, LockRule, OS_ERROR, Res, Sys, os, refuse};
+use crate::base::{self, Env, Fail, Held, LockRule, OS_ERROR, Res, Sys, os, real_path, refuse};
 use crate::frontend::{self, Mode};
 use crate::json::J;
 use crate::mountinfo::{self, MOUNTINFO, Mount};
@@ -73,18 +73,6 @@ pub struct Verified {
     _held: Held,
 }
 
-/// The path without links, also when its last folders do not exist yet (Python's
-/// `realpath`): the first `create` must name the cipher folder as every later run does.
-fn real(p: &Path) -> PathBuf {
-    if let Ok(done) = std::fs::canonicalize(p) {
-        return done;
-    }
-    match (p.parent(), p.components().next_back()) {
-        (Some(parent), Some(Component::Normal(last))) => real(parent).join(last),
-        _ => p.to_owned(),
-    }
-}
-
 /// Where the encrypted folder is, links resolved.
 #[derive(Debug, Clone)]
 pub struct Paths {
@@ -97,7 +85,7 @@ pub struct Paths {
 
 pub fn paths(env: &Env) -> Res<Paths> {
     let runtime = runtime(&env.dirs)?;
-    let data = real(&env.data()?);
+    let data = real_path(&env.data()?);
     let below = |base: &Path| base.join(APP_DIR).join(VAULT_DIR);
     Ok(Paths {
         cipher: below(&data),
@@ -200,10 +188,7 @@ pub fn verified(env: &Env, places: &Places, sys: &dyn Sys) -> Res<Verified> {
 /// Whether anything at all is mounted at the encrypted folder's mountpoint.
 pub fn is_mounted(env: &Env, places: &Places) -> Res<bool> {
     let path = runtime(&env.dirs)?.join(APP_DIR).join(VAULT_DIR);
-    let mounts = mountinfo::read(&places.mountinfo)?;
-    Ok(mounts
-        .iter()
-        .any(|m| m.point == path.as_os_str().as_bytes()))
+    Ok(top_mount(places, &path)?.is_some())
 }
 
 // --- purge -------------------------------------------------------------------------------
@@ -241,7 +226,7 @@ pub fn purge(env: &Env, places: &Places, sys: &dyn Sys) -> Res<J> {
     };
     let data = env.data()?;
     let below = |base: &Path| base.join(APP_DIR).join(VAULT_DIR);
-    let ciphers = [below(&data), below(&real(&data))];
+    let ciphers = [below(&data), below(&real_path(&data))];
     let is = |field: &[u8], p: &Path| field == p.as_os_str().as_bytes();
     let mounted = |m: &Mount| {
         ciphers.iter().any(|c| is(&m.source, c)) || runtimes.iter().any(|r| is(&m.point, &below(r)))

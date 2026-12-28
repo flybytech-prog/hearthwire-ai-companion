@@ -52,7 +52,7 @@ const WORDS: NetWords = NetWords {
     unreachable: "Codex could not be reached.",
     unreadable: "Codex returned unreadable usage data.",
 };
-const NOT_LOGGED_IN: &str = "Not logged in. Run `codex` to authenticate.";
+pub(crate) const NOT_LOGGED_IN: &str = "Not logged in. Run `codex` to authenticate.";
 const API_KEY: &str = "Usage not available for API key.";
 const TOKEN_EXPIRED: &str = "Token expired. Run `codex` to log in again.";
 const RATE_LIMITED: &str = "Codex is rate limited. Try again later.";

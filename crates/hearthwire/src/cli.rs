@@ -48,9 +48,6 @@ pub struct Args {
     pub command: Command,
     /// `--test-fixtures DIR` (test-transport builds only).
     pub fixtures: Option<std::path::PathBuf>,
-    /// `--http-allow=LIST` as given (design-http-allowlist.md §3: argv only, never env;
-    /// given once, never empty). main.rs parses it into `hw_net::HttpAllow`.
-    pub http_allow: Option<String>,
     /// `--refresh=IDS` (plan Q4, 037): the providers whose credential Hearthwire may
     /// refresh, each once. Empty = read only (the default). Never `claude` (yet):
     /// `ArgError::ClaudeRefreshHeldBack`.
@@ -93,10 +90,9 @@ const FLAGS: [&str; 9] = [
 ];
 
 /// Options with one.
-const VALUES: [&str; 31] = [
+const VALUES: [&str; 30] = [
     "--providers",
     "--schema",
-    "--http-allow",
     "--refresh",
     "--session-bus",
     "--web-data",
@@ -144,7 +140,6 @@ const COMMANDS: [&str; 10] = [
 /// `--help`: every option of this version.
 pub const HELP: &str = "\
 usage: hearthwire [--json] [--schema 3] [--providers IDS] [--refresh IDS] [--session-bus IDS]
-                  [--http-allow LIST]
        hearthwire --catalog | --detect
        hearthwire COMMAND [its options]
        hearthwire --version | --help
@@ -157,7 +152,6 @@ usage run:
   --providers IDS        only these providers, comma-separated
   --refresh IDS          providers whose sign-in may be refreshed (default: none)
   --session-bus IDS      providers whose program may use the session bus (only antigravity)
-  --http-allow LIST      hosts that may be asked over plain http
   --catalog              print the provider list; reads no sign-in, no network
   --detect               the same with the installed providers
 
@@ -425,7 +419,6 @@ fn alone(command: Command) -> Args {
     Args {
         command,
         fixtures: None,
-        http_allow: None,
         refresh: Vec::new(),
         session_bus: Vec::new(),
     }
@@ -510,7 +503,6 @@ fn snapshot(mut g: Given) -> Result<Args, ArgError> {
     g.flag("--json");
     let (catalog, detect) = (g.flag("--catalog"), g.flag("--detect"));
     let schema3 = g.read("--schema", |v| (v == "3").then_some(()))?.is_some();
-    let http_allow = g.read("--http-allow", |v| (!v.is_empty()).then(|| v.to_owned()))?;
     let providers = g.take("--providers");
     let mut ids = |name| -> Result<Vec<ProviderId>, ArgError> {
         let ids = g.take(name).as_deref().map(provider_ids).transpose()?;
@@ -544,7 +536,6 @@ fn snapshot(mut g: Given) -> Result<Args, ArgError> {
     Ok(Args {
         command,
         fixtures,
-        http_allow,
         refresh,
         session_bus,
     })
@@ -683,26 +674,6 @@ mod tests {
         assert!(super::HELP.lines().all(|l| l.len() <= 100));
     }
 
-    /// Design §3: the list rides on argv only, given once, as the user stored it.
-    #[test]
-    fn http_allow_option() {
-        let a = |args: &[&str]| {
-            let v: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
-            parse(&v).map(|a| a.http_allow)
-        };
-        assert_eq!(a(&["--json"]), Ok(None));
-        assert_eq!(
-            a(&["--http-allow=nas.lan:8080,10.0.0.2", "--json"]),
-            Ok(Some("nas.lan:8080,10.0.0.2".into()))
-        );
-        assert_eq!(
-            a(&["--http-allow", "nas.lan", "--catalog"]),
-            Ok(Some("nas.lan".into()))
-        );
-        // An invalid list is the run's business (main.rs), not a usage error.
-        assert_eq!(a(&["--http-allow=NOT VALID"]), Ok(Some("NOT VALID".into())));
-    }
-
     /// 037: `--refresh=IDS`, given once, catalog ids only; default read only.
     #[test]
     fn refresh_option() {
@@ -799,9 +770,8 @@ mod tests {
             &["json"],
             &["-j"],
             &["--http-allow="],
-            &["--http-allow=a.lan", "--http-allow=b.lan"],
-            &["--http-allow"],
-            &["--http-allow", "--json"],
+            &["--http-allow=a.lan"],
+            &["--http-allow", "a.lan", "--json"],
             &["--test-fixtures", "/tmp"],
             &["--test-transport-probe"],
         ] {

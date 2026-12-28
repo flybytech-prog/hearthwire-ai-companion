@@ -33,6 +33,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::json::{Limits, Top};
+use crate::program::is_executable_file;
 use crate::storage::{APP_DIR, Access, Dirs, Expect, Owner, PrivateDir, XdgDirs};
 
 /// The prefix of the variables that are for the helper only (1.x `childenv.PREFIX`).
@@ -233,11 +234,6 @@ fn clean(v: Option<&OsStr>) -> Option<String> {
     (!v.is_empty()).then(|| v.to_owned())
 }
 
-fn is_executable_file(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_file())
-        && rustix::fs::access(p, rustix::fs::Access::EXEC_OK).is_ok()
-}
-
 /// mtime (s, ns) and size of `p`, following links; None when missing.
 fn stamp(p: &Path) -> Value {
     match std::fs::metadata(p) {
@@ -301,14 +297,6 @@ impl<'r> LoginShellEnv<'r> {
             return None;
         }
         clean(self.dirs.var(name)).or_else(|| self.captured().get(name).cloned())
-    }
-
-    /// 1.x `snapshot`.
-    pub fn snapshot(&self) -> BTreeMap<String, String> {
-        SUPPORTED_NAMES
-            .iter()
-            .filter_map(|n| self.value(n).map(|v| ((*n).to_owned(), v)))
-            .collect()
     }
 
     /// 1.x `search_path`: the process PATH, then the login shell's, entries deduplicated.

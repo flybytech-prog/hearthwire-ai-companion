@@ -7,10 +7,9 @@
 //! that is not this computer's, `remote`. Anything that cannot be read or parsed is
 //! `unreadable`, never `none`.
 //!
-//! This is the chat page's rule, NOT `hw_net::portowner::only_ours` (036 review I4): the
-//! credential transport trusts only the session user's own listener, while the chat also
-//! takes Ollama as it is packaged (a system service under root or `ollama`).
-//! `crates/hearthwire/tests/desktop_policy.rs` pins the difference.
+//! This is the chat page's rule (036 review I4): it takes Ollama as it is packaged (a system
+//! service under root or `ollama`), so it is not one for sign-in data. The helper itself
+//! speaks https only. `crates/hearthwire/tests/desktop_policy.rs` pins whom it trusts.
 //!
 //! `--address` is a private added site's host (`private_address`). This computer's own
 //! addresses come from the kernel's tables only (`fib_trie` LOCAL routes, `if_inet6`, the

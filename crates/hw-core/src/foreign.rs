@@ -148,12 +148,6 @@ pub fn open(path: &Path, owner: Owner) -> Result<Option<File>, ForeignError> {
     ours(fd, owner).map(|(file, _)| Some(file))
 }
 
-/// True when `path` does not exist, following links (1.x `signed_out_file`: a dangling
-/// link reads as `FileNotFoundError`, a sign-out).
-pub fn is_missing(path: &Path) -> bool {
-    matches!(rustix::fs::stat(path), Err(Errno::NOENT))
-}
-
 /// 1.x `file_login_stamp`: inode, mtime (ns) and size of the file a sign-in lives in,
 /// following links (`os.stat`). `None` when it cannot be looked at.
 pub fn stamp(path: &Path) -> Option<String> {
@@ -295,8 +289,6 @@ mod tests {
         let d = s.join("dangling.json");
         symlink(s.join("nowhere"), &d).unwrap();
         assert!(read(&d, me).unwrap().is_none());
-        assert!(is_missing(&d));
-        assert!(is_missing(&s.join("missing.json")));
         // A folder, a FIFO: refused at once (never waited on).
         assert_eq!(read(&s, me).map(|_| ()), Err(ForeignError::WrongType));
         let dfd = rustix::fs::open(&s, OFlags::RDONLY, Mode::empty()).unwrap();

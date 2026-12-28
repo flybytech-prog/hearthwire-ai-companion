@@ -1,6 +1,6 @@
-//! The shared provider base (028 R4): provider meta from the catalog, `classify_status`,
-//! `json_object`, `ok_usage`, `clamp_percent`, the transport-class to `failure_kind`
-//! mapping, and the fixed-sentence constructors.
+//! The shared provider base (028 R4): `classify_status`, `json_object`, `ok_usage`,
+//! `clamp_percent`, the transport-class to `failure_kind` mapping, and the fixed-sentence
+//! constructors.
 //!
 //! Every message comes from `hw_contract::vocab`: `msg` takes a sentence that must be in
 //! `SENTENCES` (a source scan in crates/hearthwire/tests/messages.rs checks every literal
@@ -14,23 +14,6 @@ use hw_contract::time::Timestamp;
 use hw_contract::vocab::{FailureKind, Message, Status};
 use hw_core::transport::{Class, NetError, Reply};
 use serde_json::{Map, Value};
-
-/// A provider's catalog meta (1.x `ProviderMeta`: id, display name, icon from the catalog).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Meta {
-    pub id: ProviderId,
-}
-
-impl Meta {
-    pub fn of(id: ProviderId) -> Self {
-        Self { id }
-    }
-
-    /// The catalog display name ("Claude Code").
-    pub fn display(self) -> &'static str {
-        self.id.entry().display_name
-    }
-}
 
 /// A sentence of the vocabulary (`None` for anything else; never server text).
 pub fn msg(sentence: &'static str) -> Option<Message> {

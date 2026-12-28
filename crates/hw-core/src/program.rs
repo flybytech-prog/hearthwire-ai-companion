@@ -284,9 +284,14 @@ pub fn find(name: &str, search_path: &str) -> Option<PathBuf> {
     plain_name(name).ok()?;
     search_dirs(search_path).into_iter().find_map(|d| {
         let p = d.join(name);
-        let file = std::fs::metadata(&p).is_ok_and(|m| m.is_file());
-        (file && rustix::fs::access(&p, rustix::fs::Access::EXEC_OK).is_ok()).then_some(p)
+        is_executable_file(&p).then_some(p)
     })
+}
+
+/// A regular file this process may execute; a link is followed.
+pub(crate) fn is_executable_file(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file())
+        && rustix::fs::access(p, rustix::fs::Access::EXEC_OK).is_ok()
 }
 
 /// The user's own session bus for a run that is allowed it (037d, decision 19): the
