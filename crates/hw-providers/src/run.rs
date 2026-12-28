@@ -1243,7 +1243,10 @@ mod tests {
     /// its own under the lock.
     #[test]
     fn claude_sign_ins_are_read_under_omarchy_s_registry_lock() {
-        use crate::testkit::{Script, context, dirs_in, scratch, ts};
+        use crate::testkit::{Script, context, dirs_in, in_own_process, scratch, ts};
+        if in_own_process("run::tests::claude_sign_ins_are_read_under_omarchy_s_registry_lock") {
+            return;
+        }
         use std::sync::atomic::{AtomicUsize, Ordering};
         let s = scratch("run-readahead");
         let home = s.join("home");
