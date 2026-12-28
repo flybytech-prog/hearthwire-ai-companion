@@ -15,9 +15,12 @@ use hw_core::storage::Owner;
 use hw_core::tool::{Call, Done};
 use hw_desktop::base::{Env, Fail, Sys};
 use hw_desktop::frontend;
+use hw_desktop::json::J;
 use hw_desktop::vaultmount::Places;
 
-use crate::flow::{Ends, Kit, Operation, Proc, run};
+use crate::flow::{Operation, run};
+use crate::programs::{Ends, Kit, Proc};
+use crate::testwallet::{self, Store};
 
 pub const OLD: &str = "old config";
 pub const NEW: &str = "new config";
@@ -110,13 +113,14 @@ pub struct World {
     /// What stopped tools were cut off (by name).
     pub cut: RefCell<Vec<String>>,
     pub act: Act,
+    pub wallet: Store,
 }
 
 /// The fake system: `Kit` on a shared world.
 #[derive(Clone)]
 pub struct Fake(pub Rc<World>);
 
-type Program = Box<dyn FnMut(&World, u64) -> Option<i32>>;
+pub type Program = Box<dyn FnMut(&World, u64) -> Option<i32>>;
 
 /// A running stand-in: at each look at any of them, every one does what is due by then.
 struct Run {
@@ -191,7 +195,8 @@ impl World {
         format!(
             "901 30 0:99 / {} rw,nosuid,nodev shared:1 - fuse.gocryptfs {} rw,user_id={uid},group_id={uid}\n",
             Self::escaped(point),
-            Self::escaped(cipher)
+            // As gocryptfs writes it (mount.go).
+            Self::escaped(&cipher.replace(',', "_"))
         )
     }
 
@@ -212,11 +217,12 @@ impl World {
     fn drop_mount(&self, point: &str) {
         let text = std::fs::read_to_string(self.table()).unwrap();
         let at = format!(" {} ", Self::escaped(point));
-        let left: String = text
-            .split_inclusive('\n')
-            .filter(|l| !l.contains(&at))
-            .collect();
-        std::fs::write(self.table(), left).unwrap();
+        let mut left: Vec<&str> = text.split_inclusive('\n').collect();
+        // The one on top, as fusermount3 does.
+        if let Some(top) = left.iter().rposition(|l| l.contains(&at)) {
+            left.remove(top);
+        }
+        std::fs::write(self.table(), left.concat()).unwrap();
         let _ = std::fs::remove_file(Path::new(point).with_file_name("dead"));
     }
 
@@ -268,9 +274,18 @@ impl World {
                     (ms >= 500).then_some(0)
                 })
             }
+            "openssl" => self.wallet.keygen(ends, self.is_stopped()),
+            "kwallet-query" => self.wallet.query(argv, ends, self.is_stopped()),
+            "gocryptfs" if has("-passwd") && has("-config") => {
+                testwallet::rekey(self.config_of(argv).unwrap(), ends.stdin.unwrap())
+            }
             "gocryptfs" if has("-passwd") => self.passwd(argv, last, ends.stdin.unwrap()),
             "gocryptfs" => {
                 let cipher = argv[argv.len() - 2].clone();
+                let config = self.config_of(argv);
+                if config.is_some() && self.wallet.locked.get() {
+                    self.wallet.note_prompt(self.is_stopped());
+                }
                 // What fusermount3 and gocryptfs insist on.
                 assert_eq!(mode(Path::new(&last)), 0o700);
                 assert!(names(Path::new(&last)).is_empty());
@@ -279,6 +294,15 @@ impl World {
                     let code = w.act.mount_code.get();
                     if code != 0 {
                         return (ms >= 100).then_some(code);
+                    }
+                    if let Some(config) = &config
+                        && !mounted
+                        && ms >= 100
+                    {
+                        match testwallet::slot_mount_code(w, config)? {
+                            0 => {}
+                            code => return Some(code),
+                        }
                     }
                     if !mounted && ms >= 200 {
                         mounted = true;
@@ -305,6 +329,16 @@ impl World {
                 })
             }
         }
+    }
+
+    fn config_of(&self, argv: &[String]) -> Option<String> {
+        let at = argv.iter().position(|a| a == "-config")?;
+        Some(argv[at + 1].clone())
+    }
+
+    /// Whether the stop has come; no look at the flag.
+    pub fn is_stopped(&self) -> bool {
+        self.stop_at.get().is_some_and(|at| self.looks.get() > at)
     }
 
     /// `-passwd`: the relay's marker, an early end for a wrong passphrase, the new one from
@@ -378,9 +412,31 @@ impl Sys for Fake {
         self.0.stop_at.get().is_some_and(|at| n >= at)
     }
     fn run(&self, call: Call<'_>) -> Done {
-        assert_eq!(call.args, ["-version"]);
         assert!(call.out.is_none() && call.max_out <= 4096);
+        // Never cut short by a stop, and never without an end.
+        assert!(call.stop.is_none());
+        let limit = call.timeout.unwrap();
         self.note_env(call.env);
+        if call.exe.ends_with("qdbus6") || call.exe.ends_with("qdbus-qt6") {
+            let stopped = self.0.is_stopped();
+            let name = call.exe.file_name().unwrap().to_str().unwrap();
+            self.0.wallet.program.set(name.to_owned());
+            let (said, took) = self.0.wallet.answer(call.args, limit, stopped);
+            self.0.clock.set(self.0.clock.get() + took);
+            return match said {
+                _ if took >= limit => Done::TimedOut,
+                Some(out) => Done::Exited {
+                    code: Some(0),
+                    out: out.into_bytes(),
+                },
+                // Its errors are on stdout too.
+                None => Done::Exited {
+                    code: Some(2),
+                    out: b"true\n".to_vec(),
+                },
+            };
+        }
+        assert_eq!(call.args, ["-version"]);
         Done::Exited {
             code: Some(0),
             out: self.0.act.version.get().as_bytes().to_vec(),
@@ -407,10 +463,13 @@ impl Kit for Fake {
             .iter()
             .map(|a| a.to_str().unwrap().to_owned())
             .collect();
-        // Every stream but the two ends of a passphrase change is /dev/null.
-        let new_dialog = argv.iter().any(|a| a == crate::contract::PROMPT_NEW);
-        assert_eq!(ends.stdin.is_some(), argv.iter().any(|a| a == "-passwd"));
-        assert_eq!(ends.stdout.is_some(), new_dialog);
+        // Every stream but the ends of a pipe for a passphrase or a key is /dev/null.
+        let has = |words: &[&str]| argv.iter().any(|a| words.contains(&&**a));
+        let mounts = argv[0].ends_with("/gocryptfs") && !has(&["-passwd"]);
+        let takes = has(&["-passwd", "--write-password"]) && !mounts;
+        assert_eq!(ends.stdin.is_some(), takes);
+        let gives = [crate::contract::PROMPT_NEW, "rand", "--read-password"];
+        assert_eq!(ends.stdout.is_some(), has(&gives) && !mounts);
         self.0.calls.borrow_mut().push(argv.clone());
         // What may ask the user starts right after a look at the stop flag; an unmount never
         // depends on it.
@@ -533,6 +592,7 @@ impl Rig {
                 trusted: Cell::new(true),
                 own: RefCell::new(Some("/usr/bin/hearthwire".into())),
             },
+            wallet: Store::new(),
         };
         Self {
             root,
@@ -609,4 +669,86 @@ impl Rig {
     pub fn tools_run(&self) -> Vec<String> {
         self.calls().into_iter().map(|c| c[0].clone()).collect()
     }
+}
+
+/// A fake whose every wait, and every look at the stop flag, is watched.
+pub struct Watch<'a>(pub &'a Fake, pub &'a dyn Fn());
+
+impl Sys for Watch<'_> {
+    fn unix(&self) -> i64 {
+        self.0.unix()
+    }
+    fn mono(&self) -> Duration {
+        self.0.mono()
+    }
+    fn sleep(&self, d: Duration) {
+        self.0.sleep(d);
+        (self.1)();
+    }
+    fn stopped(&self) -> bool {
+        (self.1)();
+        self.0.stopped()
+    }
+    fn run(&self, call: Call<'_>) -> Done {
+        self.0.run(call)
+    }
+}
+
+impl Kit for Watch<'_> {
+    fn start(
+        &self,
+        argv: &[OsString],
+        env: &[(OsString, OsString)],
+        ends: Ends,
+    ) -> Option<Box<dyn Proc>> {
+        self.0.start(argv, env, ends)
+    }
+    fn own_path(&self) -> Option<PathBuf> {
+        self.0.own_path()
+    }
+    fn lstat(&self, path: &Path) -> Option<Meta> {
+        self.0.lstat(path)
+    }
+}
+
+/// Runs `op` on a fresh rig once for each look at the stop flag, the stop at that look, and
+/// once without. `check` gets the rig, the reply and the look.
+pub fn at_every_look(make: impl Fn() -> Rig, op: Operation, check: impl Fn(&Rig, &str, usize)) {
+    let mut at = 0;
+    loop {
+        let r = make();
+        r.fake.0.stop_at.set(Some(at));
+        let reply = r.say(op);
+        check(&r, &reply, at);
+        // The lock is free again, no marker is left, the mountpoint is sealed.
+        assert!(!r.say(Operation::Status).contains("busy"));
+        let files = names(&r.root.join("run/hearthwire"));
+        assert!(
+            files.iter().all(|f| f == "vault" || f == "vault.lock"),
+            "{files:?}"
+        );
+        if !r.mounted() && r.point().exists() {
+            assert_eq!(mode(&r.point()), 0o500, "look {at}");
+        }
+        if r.fake.0.looks.get() <= at {
+            break; // It ended before this look: the undisturbed run.
+        }
+        at += 1;
+    }
+    assert!(at > 5, "only {at} looks");
+}
+
+/// Runs `op`; when `at` ms have passed, `act` is done once.
+pub fn run_with(r: &Rig, op: Operation, at: u64, act: impl Fn()) -> Result<J, Fail> {
+    let start = r.fake.0.clock.get();
+    let did = Cell::new(false);
+    let kit = Watch(&r.fake, &|| {
+        let since = r.fake.0.clock.get() - start;
+        if since >= Duration::from_millis(at) && !did.replace(true) {
+            act();
+        }
+    });
+    let reply = run(op, &r.env, &r.places, &kit);
+    assert!(did.get(), "never came to {at} ms");
+    reply
 }

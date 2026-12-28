@@ -1,6 +1,7 @@
 //! `--web-data prepare|prune|remove-site|remove` (1.x core/webdata.py): the private folders
 //! of the Chat tab's saved sign-ins, inside the verified encrypted folder only
 //! (vaultmount.rs): `web/applet-<N>-g<G>/site-<id>`. There is no unencrypted store.
+//! `--web-data purge` is in hw-vault, which holds the KDE Wallet code.
 //!
 //! Every folder is opened one name at a time from its parent's handle; a link is refused
 //! or unlinked, never followed. A reply is a code, never a path or a name.
@@ -88,24 +89,19 @@ pub enum Operation {
     RemoveSite(Container, Site),
     /// Deletes a widget's containers, except the generation `keep`.
     Remove { applet: u64, keep: Option<u64> },
-    /// The uninstaller's: the whole encrypted folder (vaultmount.rs).
-    Purge,
 }
 
 /// The codes of 1.x's vault and folder steps.
-const ERRORS: [&str; 12] = [
+const ERRORS: [&str; 9] = [
     "applet-not-found",
     "bad-frontend",
     "busy",
-    "legacy-data",
     "no-runtime-dir",
     "not-directory",
-    "not-locked",
     "not-owned",
     "not-verified",
     "os-error",
     "symlink",
-    "wallet-failed",
 ];
 
 pub fn run(op: &Operation, env: &Env, places: &Places, sys: &dyn Sys) -> Res<J> {
@@ -114,7 +110,6 @@ pub fn run(op: &Operation, env: &Env, places: &Places, sys: &dyn Sys) -> Res<J> 
 
 fn go(op: &Operation, env: &Env, places: &Places, sys: &dyn Sys) -> Res<J> {
     let applet = match op {
-        Operation::Purge => return vaultmount::purge(env, places, sys),
         Operation::Prepare(c, _) | Operation::Prune(c, _) | Operation::RemoveSite(c, _) => c.applet,
         Operation::Remove { applet, .. } => *applet,
     };
@@ -134,7 +129,6 @@ fn go(op: &Operation, env: &Env, places: &Places, sys: &dyn Sys) -> Res<J> {
             }
         }
         Operation::Remove { applet, keep } => remove(root, *applet, *keep)?,
-        Operation::Purge => {}
     }
     Ok(J::obj([("ok", J::Bool(true))]))
 }

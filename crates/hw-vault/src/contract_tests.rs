@@ -9,6 +9,8 @@ const K: &str = "/usr/bin/kdialog";
 const OWN: &str = "/usr/bin/hearthwire";
 const C: &str = "/data/hearthwire/vault";
 const M: &str = "/run/hearthwire/vault";
+const SLOT: &str = "/data/hearthwire/vault-keys/wallet.conf";
+const Q: &str = "/usr/bin/kwallet-query";
 const MARKER: &str = "/run/hearthwire/passwd.status";
 
 fn p(s: &str) -> &Path {
@@ -19,8 +21,15 @@ fn words(line: &[&str]) -> Vec<OsString> {
     line.iter().map(OsString::from).collect()
 }
 
+fn known() -> Known<'static> {
+    Known {
+        own: Some(p(OWN)),
+        config: Some(p(SLOT)),
+    }
+}
+
 fn ok(argv: &[OsString], mode: Mode) -> bool {
-    match check(argv, mode, Some(p(OWN))) {
+    match check(argv, mode, known()) {
         Ok(()) => true,
         Err(e) => {
             assert_eq!(e, Fail::Code("os-error"));
@@ -149,8 +158,9 @@ fn the_guard_refuses_everything_else() {
         &["/bin/sh", "-c", "true"],
         &["/usr/bin/fusermount", "-u", M],
         &["/usr/bin/kwallet-query", "-r", "x"],
+        &["/usr/bin/kwallet-query"],
         &["/usr/bin/secret-tool", "lookup"],
-        &["/usr/bin/openssl", "rand", "-hex", "32"],
+        &["/usr/bin/openssl", "rand", "-hex", "33"],
         &[K],
         &[K, "--title", "Hearthwire", "--password", PROMPT_UNLOCK],
     ] {
@@ -200,10 +210,153 @@ fn every_dialog_word_counts() {
     }
     // The relay is this program and no other, only for -passwd, only with the marker.
     let relay = passwd(p(G), p(OWN), p(MARKER), p(K), p(C));
-    assert_eq!(check(&relay, Mode::Plasma, None), Err(OS_ERROR));
-    assert_eq!(check(&relay, Mode::Plasma, Some(p("/x"))), Err(OS_ERROR));
+    for own in [None, Some(p("/x"))] {
+        let known = Known { own, ..known() };
+        assert_eq!(check(&relay, Mode::Plasma, known), Err(OS_ERROR));
+    }
     let other = passwd(p(G), p(OWN), p("/run/hearthwire/vault.lock"), p(K), p(C));
     assert!(!ok(&other, Mode::Plasma));
+}
+
+/// The two shapes with a key slot, word for word.
+fn slot_shapes() -> [Vec<OsString>; 2] {
+    let read = walletcontract::read(p(Q), "kdewallet", walletcontract::ENTRY);
+    [
+        slot_mount(p(G), p(SLOT), &read, p(C), p(M)),
+        rekey(p(G), p(SLOT), p(K), p(C)),
+    ]
+}
+
+#[test]
+fn the_exact_command_lines_with_a_slot() {
+    let x = |words: &[&'static str]| -> Vec<&'static str> {
+        words.iter().flat_map(|w| ["-extpass", *w]).collect()
+    };
+    let read = [
+        Q,
+        "--folder",
+        "Hearthwire",
+        "--read-password",
+        "encrypted-chat-folder",
+        "kdewallet",
+    ];
+    let ask = [K, "--title", "Hearthwire", "--password", PROMPT_CURRENT];
+    let want = [
+        [&[G, "-q", "-nosyslog"][..], &x(&read), &[C, M]].concat(),
+        [&[G, "-passwd", "-q"][..], &x(&ask), &[C]].concat(),
+    ];
+    for (got, want) in slot_shapes().iter().zip(&want) {
+        let at = got.iter().position(|w| w == "-config").unwrap();
+        assert_eq!((at, &*got[at + 1]), (3, OsStr::new(SLOT)));
+        let mut rest = got.clone();
+        rest.drain(at..at + 2);
+        assert_eq!(rest, words(want));
+        assert!(ok(got, Mode::Plasma));
+        // The app never uses KDE Wallet, and has another dialog.
+        assert!(!ok(got, Mode::App));
+    }
+}
+
+/// `-config` only in the two shapes that need it, once, and only with the path this run
+/// computed.
+#[test]
+fn only_the_computed_config_may_be_named() {
+    for shape in slot_shapes() {
+        let at = shape.iter().position(|w| w == "-config").unwrap();
+        for config in [None, Some(p("/data/hearthwire/vault/gocryptfs.conf"))] {
+            let known = Known { config, ..known() };
+            assert_eq!(check(&shape, Mode::Plasma, known), Err(OS_ERROR));
+        }
+        for (i, other) in [
+            (at + 1, "/data/hearthwire/vault-keys/wallet.conf.new"),
+            (
+                at + 1,
+                "/data/hearthwire/vault-keys/../vault-keys/wallet.conf",
+            ),
+            (at, "-config="),
+        ] {
+            let mut bad = shape.clone();
+            bad[i] = other.into();
+            assert!(!ok(&bad, Mode::Plasma), "{other}");
+        }
+        // After the folders, twice, or without its path.
+        let mut last = shape.clone();
+        let two: Vec<OsString> = last.drain(at..at + 2).collect();
+        last.extend(two);
+        assert!(!ok(&last, Mode::Plasma));
+        let mut twice = shape.clone();
+        twice.splice(at..at, words(&["-config", SLOT]));
+        assert!(!ok(&twice, Mode::Plasma));
+        let mut cut = shape.clone();
+        cut.remove(at + 1);
+        assert!(!ok(&cut, Mode::Plasma));
+        // The key never opens the folder's own config, nor changes it.
+        let mut none = shape;
+        none.drain(at..at + 2);
+        assert!(!ok(&none, Mode::Plasma));
+    }
+    for shape in &shapes(K)[..3] {
+        for at in [1, shape.len()] {
+            let mut bad = shape.clone();
+            bad.splice(at..at, words(&["-config", SLOT]));
+            assert!(!ok(&bad, Mode::Plasma), "{bad:?}");
+        }
+    }
+}
+
+/// 1.x test_extpass_may_only_be_the_exact_wallet_read, and never the staged entry.
+#[test]
+fn a_slot_is_opened_by_the_one_wallet_read_only() {
+    let mount = |ask: &[OsString]| slot_mount(p(G), p(SLOT), ask, p(C), p(M));
+    let read = walletcontract::read(p(Q), "kdewallet", walletcontract::ENTRY);
+    assert!(ok(&mount(&read), Mode::Plasma));
+    let staged = walletcontract::read(p(Q), "kdewallet", walletcontract::ENTRY_NEW);
+    let write = walletcontract::write(p(Q), "kdewallet", walletcontract::ENTRY);
+    let relative = walletcontract::read(p("kwallet-query"), "kdewallet", walletcontract::ENTRY);
+    let option = walletcontract::read(p(Q), "--help", walletcontract::ENTRY);
+    let keygen = walletcontract::keygen(p("/usr/bin/openssl"));
+    let question = walletcontract::is_enabled(p("/usr/bin/qdbus6"));
+    let dialog = dialog(p(K), "--password", PROMPT_UNLOCK);
+    for ask in [
+        staged,
+        write,
+        relative,
+        option,
+        keygen,
+        question,
+        dialog,
+        Vec::new(),
+    ] {
+        assert!(!ok(&mount(&ask), Mode::Plasma), "{ask:?}");
+    }
+    for i in 0..read.len() {
+        let mut bad = read.clone();
+        bad[i] = "x".into();
+        assert_eq!(ok(&mount(&bad), Mode::Plasma), i == 5, "word {i}");
+        bad.remove(i);
+        assert!(!ok(&mount(&bad), Mode::Plasma), "word {i}");
+    }
+}
+
+/// What a tool prints is taken only from these: never from one that may print a key.
+#[test]
+fn only_a_question_may_be_answered() {
+    let asks = |argv: &[OsString], mode| check_question(argv, mode).is_ok();
+    let d = p("/usr/bin/qdbus6");
+    assert!(asks(&words(&[G, "-version"]), Mode::App));
+    assert!(asks(&walletcontract::open(d, "kdewallet"), Mode::Plasma));
+    assert!(!asks(&walletcontract::open(d, "kdewallet"), Mode::App));
+    for argv in [
+        walletcontract::read(p(Q), "kdewallet", walletcontract::ENTRY),
+        walletcontract::write(p(Q), "kdewallet", walletcontract::ENTRY),
+        walletcontract::keygen(p("/usr/bin/openssl")),
+        shapes(K)[1].clone(),
+        shapes(K)[3].clone(),
+        slot_shapes()[0].clone(),
+        unmount(p("/usr/bin/fusermount3"), p(M)),
+    ] {
+        assert!(!asks(&argv, Mode::Plasma), "{argv:?}");
+    }
 }
 
 /// Each front end has its own dialog: an absolute kdialog, or the one fixed program.
@@ -228,7 +381,7 @@ fn each_front_end_uses_its_own_dialog_only() {
 /// 1.x test_exit_code_table_matches_the_measured_contract.
 #[test]
 fn the_measured_exit_codes() {
-    use Phase::{Init, Mount, Passwd};
+    use Phase::{Init, Mount, Passwd, Rekey, SlotMount};
     for (phase, table, other) in [
         (Init, &[(6, "exists"), (9, "cancelled")][..], "init-failed"),
         (
@@ -252,6 +405,26 @@ fn the_measured_exit_codes() {
                 (12, "wrong-passphrase"),
             ],
             "os-error",
+        ),
+        (
+            SlotMount,
+            &[
+                (6, "absent"),
+                (9, "wallet-failed"),
+                (11, "not-set-up"),
+                (12, "wallet-mismatch"),
+            ],
+            "mount-failed",
+        ),
+        (
+            Rekey,
+            &[
+                (6, "absent"),
+                (9, "cancelled"),
+                (11, "absent"),
+                (12, "wrong-passphrase"),
+            ],
+            "wallet-write-failed",
         ),
     ] {
         for code in -1..=30 {

@@ -6,24 +6,27 @@
 //!
 //! - a started program is ended by dropping it (`Proc`), its group with it, and only then is
 //!   the mount table looked at, so a mount that was just being made is seen;
-//! - unlock: whatever came up is unmounted and the bare mountpoint sealed;
+//! - unlock: our folder's mount is unmounted, a stranger's never, and a bare mountpoint
+//!   sealed;
 //! - create: what an unfinished `-init` wrote goes, then the folder, but never a config that
 //!   may be another session's (`forget_init`);
 //! - change-passphrase: the marker and a cut-off new config go; the old config was never
-//!   touched, gocryptfs replaces it by one rename.
+//!   touched, gocryptfs replaces it by one rename;
+//! - add-key: the copy and the staged key go, the old slot is back in its place;
+//! - remove-key and destroy go on: they only delete, and a stop just skips the overwrite.
 //!
-//! A gocryptfs that has all it needs and writes gets `FINISH` to end by itself instead.
+//! A program that has all it needs and writes gets `FINISH` to end by itself instead.
+
+mod keyslot;
 
 use std::ffi::OsString;
-use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hw_core::dirops::{self, Meta};
 use hw_core::storage::{APP_DIR, Access, PrivateDir};
-use hw_core::tool::{Call, Done};
 use hw_desktop::base::{
-    self, Env, Fail, LockRule, OS_ERROR, Res, Sys, check_stop, open_read, os, refuse, wait,
+    self, Env, Fail, LockRule, OS_ERROR, Res, check_stop, open_read, os, refuse, wait,
 };
 use hw_desktop::frontend::{self, ASKPASS_PATH, Mode};
 use hw_desktop::json::J;
@@ -33,16 +36,18 @@ use hw_desktop::vaultmount::{
     is_ours, mount_root, top_mount,
 };
 
-use crate::contract::{self, CONF_FILE, CONF_TEMP, MARKER_TEMP, PASSWD_MARKER, Phase};
+use crate::contract::{self, CONF_FILE, CONF_TEMP, Known, MARKER_TEMP, PASSWD_MARKER, Phase};
+use crate::programs::{Ends, Kit, MISSING, Proc, Programs};
+use crate::purge::{self, holds};
+use crate::slot::{self, Slot};
+use crate::wallet::{FAILED, Wallet};
+use crate::walletcontract::{self, ENTRY, PROMPT_TIMEOUT};
 
 /// How long a short tool may take.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 /// After the current-passphrase dialog: a wrong passphrase ends gocryptfs within this, and
 /// the second dialog never opens.
 const PASSWD_GRACE: Duration = Duration::from_secs(1);
-/// What a gocryptfs that is already writing gets after a stop. The front end's kill comes
-/// sooner, but it reaches only the front.
-const FINISH: Duration = Duration::from_secs(10);
 /// How long a config without its diriv gets to become whole, before it counts as a leftover.
 const BEING_MADE: Duration = Duration::from_secs(1);
 /// The browser engine lets go of its files about a second after the chat is closed.
@@ -50,18 +55,14 @@ const UNMOUNT_RETRIES: [Duration; 2] = [Duration::from_millis(500), Duration::fr
 /// The bare mountpoint: writable only right before a mount, so nothing is ever written into
 /// the memory file system below a locked folder. fusermount3 refuses a sealed one.
 const SEALED_MODE: u32 = 0o500;
-const FIRST_LOOK: Duration = Duration::from_millis(1);
-const LOOK: Duration = Duration::from_millis(50);
-
 /// Another widget's dialog may hold the lock for as long as its user takes.
 const PATIENT: LockRule = LockRule {
     wait: Duration::from_secs(10 * 365 * 24 * 3600),
     ..LOCK
 };
 
-const MISSING: Fail = Fail::Code("missing-tool");
-/// A key slot command, or `create` and `destroy` while a slot is there: the next slice (039b). The front
-/// ends show it as "nothing was changed".
+/// The app's keyring slot is the next slice (039b, part B): its commands, and `destroy` while
+/// that slot is there. Nothing was changed.
 const NOT_YET: &str = "not-yet";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,36 +73,15 @@ pub enum Operation {
     Lock,
     ChangePassphrase,
     Destroy,
-    /// `add-key`, `remove-key`, `auto-unlock`, `unlock --method wallet`.
-    Slot,
-}
-
-/// A started program. Dropping it ends it, its whole group with it, when it still runs; one
-/// that ended by itself is only reaped.
-pub trait Proc {
-    fn exited(&self) -> bool;
-    /// Its exit code; `None` when a signal ended it.
-    fn code(&mut self) -> Option<i32>;
-}
-
-/// The pipe ends a program gets; /dev/null where there is none.
-#[derive(Debug, Default)]
-pub struct Ends {
-    pub stdin: Option<OwnedFd>,
-    pub stdout: Option<OwnedFd>,
-}
-
-/// The system of a `--vault` run (`worker::Worker`; tests: a fake with its own time).
-pub trait Kit: Sys {
-    fn start(
-        &self,
-        argv: &[OsString],
-        env: &[(OsString, OsString)],
-        ends: Ends,
-    ) -> Option<Box<dyn Proc>>;
-    /// This program's path, while the name still is the file that runs.
-    fn own_path(&self) -> Option<PathBuf>;
-    fn lstat(&self, path: &Path) -> Option<Meta>;
+    /// Sets the key slot up, or replaces it.
+    AddKey,
+    RemoveKey,
+    /// `unlock --method wallet`.
+    UnlockWallet,
+    /// The same at the start of Plasma: only when nothing would ask for a password.
+    AutoUnlock,
+    /// `--web-data purge` (purge.rs).
+    Purge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,12 +114,23 @@ struct Tools {
     old: bool,
 }
 
+/// What a mount gets its key from.
+#[derive(Clone, Copy)]
+enum Key<'a> {
+    /// The passphrase dialog.
+    Passphrase,
+    /// The slot, and the entry in KDE Wallet's wallet of this name.
+    Wallet(&'a str),
+}
+
 struct Vault<'a> {
+    run: Programs<'a>,
     env: &'a Env,
     places: &'a Places,
     kit: &'a dyn Kit,
     mode: Mode,
     tools: Tools,
+    wallet: Wallet<'a>,
     at: Paths,
 }
 
@@ -148,69 +139,62 @@ fn done() -> Res<J> {
 }
 
 /// Runs one operation: its reply, a fixed code, or `Stopped` with the step undone.
-pub fn run(op: Operation, env: &Env, places: &Places, kit: &dyn Kit) -> Res<J> {
-    if op == Operation::Slot {
-        return refuse(NOT_YET);
-    }
+pub fn run<'a>(op: Operation, env: &'a Env, places: &'a Places, kit: &'a dyn Kit) -> Res<J> {
+    use Operation as Op;
     let mode = frontend::mode(env)?;
-    let v = Vault {
+    let job: fn(&Vault<'a>) -> Res<J> = match op {
+        Op::Status => Vault::status,
+        Op::Create => Vault::create,
+        Op::Unlock => Vault::unlock,
+        Op::Lock => Vault::lock,
+        Op::ChangePassphrase => Vault::change_passphrase,
+        Op::Destroy => Vault::destroy,
+        // It needs no gocryptfs, and also works without a runtime folder.
+        Op::Purge => return purge::purge(env, places, kit),
+        _ if mode == Mode::App => return refuse(NOT_YET),
+        Op::AddKey => Vault::add_key,
+        Op::RemoveKey => Vault::remove_key,
+        Op::UnlockWallet => Vault::unlock_wallet,
+        Op::AutoUnlock => Vault::auto_unlock,
+    };
+    let run = Programs { env, mode, kit };
+    job(&Vault {
+        run,
         env,
         places,
         kit,
         mode,
-        tools: find_tools(env, mode, kit)?,
+        tools: find_tools(run),
+        wallet: Wallet::new(run),
         at: vaultmount::paths(env)?,
-    };
-    match op {
-        Operation::Status => v.status(),
-        Operation::Create => v.create(),
-        Operation::Unlock => v.unlock(),
-        Operation::Lock => v.lock(),
-        Operation::ChangePassphrase => v.change_passphrase(),
-        Operation::Destroy => v.destroy(),
-        Operation::Slot => refuse(NOT_YET),
-    }
+    })
 }
 
 // --- the tools ---------------------------------------------------------------------------
 
-fn find_tools(env: &Env, mode: Mode, kit: &dyn Kit) -> Res<Tools> {
-    let find = |name| hw_core::program::find(name, env.path());
-    let gocryptfs = find(contract::GOCRYPTFS);
-    let old = match &gocryptfs {
-        Some(g) => !is_new(g, env, mode, kit)?,
-        None => false,
-    };
-    let dialog = match mode {
-        Mode::Plasma => find(contract::KDIALOG),
+fn find_tools(run: Programs<'_>) -> Tools {
+    let gocryptfs = run.find(contract::GOCRYPTFS);
+    let old = gocryptfs.as_deref().is_some_and(|g| !is_new(run, g));
+    let dialog = match run.mode {
+        Mode::Plasma => run.find(contract::KDIALOG),
         // Never from PATH, and never kdialog instead.
         Mode::App => {
             let path = Path::new(ASKPASS_PATH);
-            frontend::trusted_program(path, &|p| kit.lstat(p)).then(|| path.to_owned())
+            frontend::trusted_program(path, &|p| run.kit.lstat(p)).then(|| path.to_owned())
         }
     };
-    Ok(Tools {
+    Tools {
         gocryptfs,
         dialog,
-        fusermount: find(contract::FUSERMOUNT),
+        fusermount: run.find(contract::FUSERMOUNT),
         old,
-    })
+    }
 }
 
-/// The one output of a tool that is read: gocryptfs's version line.
-fn is_new(gocryptfs: &Path, env: &Env, mode: Mode, kit: &dyn Kit) -> Res<bool> {
+fn is_new(run: Programs<'_>, gocryptfs: &Path) -> bool {
     let argv = [gocryptfs.as_os_str().to_owned(), contract::VERSION.into()];
-    contract::check(&argv, mode, None)?;
-    let done = kit.run(Call {
-        exe: gocryptfs,
-        args: &[contract::VERSION],
-        env: &env.vars,
-        timeout: Some(TOOL_TIMEOUT),
-        max_out: 4096,
-        out: None,
-        stop: None,
-    });
-    Ok(matches!(done, Done::Exited { code: Some(0), out } if contract::new_enough(&out)))
+    let line = run.ask(&argv, TOOL_TIMEOUT);
+    line.is_some_and(|l| contract::new_enough(l.as_bytes()))
 }
 
 impl Vault<'_> {
@@ -240,64 +224,16 @@ impl Vault<'_> {
         self.tools.dialog.as_deref().ok_or(MISSING)
     }
 
-    /// Everything a mount needs.
-    fn need_all(&self) -> Res<()> {
+    /// What a mount needs beside its key.
+    fn need_mount(&self) -> Res<()> {
         self.gocryptfs()?;
-        self.dialog()?;
         self.tools.fusermount.as_ref().map(drop).ok_or(MISSING)
     }
 
-    // --- programs -------------------------------------------------------------------------
-
-    /// Starts a program that may wait for the user: never after a stop.
-    fn start(&self, argv: &[OsString], own: Option<&Path>, ends: Ends) -> Res<Box<dyn Proc>> {
-        check_stop(self.kit)?;
-        self.begin(argv, own, ends)
-    }
-
-    /// The one place a program of this crate starts, but for `is_new`'s version line: the
-    /// contract's check comes first.
-    fn begin(&self, argv: &[OsString], own: Option<&Path>, ends: Ends) -> Res<Box<dyn Proc>> {
-        contract::check(argv, self.mode, own)?;
-        self.kit.start(argv, &self.env.vars, ends).ok_or(MISSING)
-    }
-
-    /// The exit code (-1: a signal ended it); `None` after `timeout`. With `stoppable`, a
-    /// stop ends the wait, but not when the program had ended first: that step is finished.
-    fn wait(
-        &self,
-        p: &mut dyn Proc,
-        timeout: Option<Duration>,
-        stoppable: bool,
-    ) -> Res<Option<i32>> {
-        let until = timeout.map(|t| self.kit.mono() + t);
-        let mut pause = FIRST_LOOK;
-        while !p.exited() {
-            if stoppable {
-                check_stop(self.kit)?;
-            }
-            let mut nap = pause;
-            if let Some(until) = until {
-                let left = until.saturating_sub(self.kit.mono());
-                if left.is_zero() {
-                    return Ok(None);
-                }
-                nap = nap.min(left);
-            }
-            self.kit.sleep(nap);
-            pause = (pause * 2).min(LOOK);
-        }
-        Ok(Some(p.code().unwrap_or(-1)))
-    }
-
-    /// `wait` for a step that may be past its last question: `writing` says at a stop
-    /// whether it is, and then it gets `FINISH`.
-    fn wait_or_finish(&self, p: &mut dyn Proc, writing: impl FnOnce() -> bool) -> Res<i32> {
-        let code = match self.wait(p, None, true) {
-            Err(Fail::Stopped) if writing() => self.wait(p, Some(FINISH), false)?,
-            other => other?,
-        };
-        code.ok_or(Fail::Stopped)
+    /// Everything a mount with the passphrase needs.
+    fn need_all(&self) -> Res<()> {
+        self.dialog()?;
+        self.need_mount()
     }
 
     // --- the mount ------------------------------------------------------------------------
@@ -310,20 +246,21 @@ impl Vault<'_> {
         top_mount(self.places, &self.at.mountpoint)
     }
 
-    /// One `fusermount3 -u`, never cut short; whether nothing is mounted any more.
-    fn unmount_once(&self) -> Res<bool> {
+    /// One `fusermount3 -u`, never cut short; what is mounted there after it.
+    fn unmount_once(&self) -> Res<Option<Mount>> {
         let program = self.tools.fusermount.as_deref().ok_or(MISSING)?;
         let argv = contract::unmount(program, &self.at.mountpoint);
-        let mut p = self.begin(&argv, None, Ends::default())?;
-        self.wait(&mut *p, Some(TOOL_TIMEOUT), false)?
+        let mut p = self.run.begin(&argv, Known::default(), Ends::default())?;
+        self.run
+            .wait(&mut *p, Some(TOOL_TIMEOUT), false)?
             .ok_or(OS_ERROR)?;
-        Ok(self.mounted()?.is_none())
+        self.mounted()
     }
 
     /// Unmounts, with the retries, and seals; whether it is gone.
     fn take_down(&self, app: &PrivateDir) -> Res<bool> {
         for pause in UNMOUNT_RETRIES.into_iter().map(Some).chain([None]) {
-            if self.unmount_once()? {
+            if self.unmount_once()?.is_none() {
                 Self::seal(app);
                 return Ok(true);
             }
@@ -342,11 +279,26 @@ impl Vault<'_> {
         }
     }
 
-    /// Takes down whatever an unfinished or unverified mount left; best effort.
+    /// The undo of a mount: unmounts what is on top while it is a mount of our folder, with
+    /// `lock`'s retries, and stops at the first that is not. A mount of ours below a
+    /// stranger's stays until that one is gone.
     fn drop_mount(&self, app: &PrivateDir) {
-        match self.mounted() {
-            Ok(None) => Self::seal(app),
-            _ => drop(self.take_down(app)),
+        for pause in [None].into_iter().chain(UNMOUNT_RETRIES.map(Some)) {
+            if let Some(pause) = pause {
+                self.kit.sleep(pause);
+            }
+            match self.mounted() {
+                Ok(None) => return Self::seal(app),
+                Ok(Some(top)) if !is_of(&top, &self.at.cipher) => return,
+                Ok(Some(_)) => {}
+                // Not known: an open folder left behind is worse than one unmount too many.
+                Err(_) => return drop(self.unmount_once()),
+            }
+            match self.unmount_once() {
+                Ok(None) => return Self::seal(app),
+                Ok(Some(_)) => {}
+                Err(_) => return,
+            }
         }
     }
 
@@ -354,7 +306,7 @@ impl Vault<'_> {
     fn clean_dead(&self, app: &PrivateDir) -> Res<()> {
         let dead = Fail::Code("stale-mount");
         self.tools.fusermount.as_ref().ok_or(dead)?;
-        if !self.unmount_once()? {
+        if self.unmount_once()?.is_some() {
             return Err(dead);
         }
         Self::seal(app);
@@ -375,52 +327,55 @@ impl Vault<'_> {
         self.cipher_state()
     }
 
-    /// Whether somebody else mounted there: not gocryptfs, or not our folder. A mount of our
-    /// folder that `is_ours` refuses still counts as this run's, so that it never stays.
-    fn is_strangers(&self, m: &Mount) -> bool {
-        !is_of(m, &self.at.cipher)
-    }
-
-    /// Mounts with the passphrase dialog. Stopped before gocryptfs said it is mounted, or
-    /// not verified after: what came up is unmounted again.
-    fn mount(&self, app: &PrivateDir) -> Res<()> {
+    /// Mounts with `key`. Stopped before gocryptfs said it is mounted, failed, or not
+    /// verified after: what came up is unmounted again.
+    fn mount(&self, app: &PrivateDir, key: Key) -> Res<()> {
         // Stopped between `-init` and here: no dialog, the new folder stays locked.
         check_stop(self.kit)?;
-        let r = self.mount_attempt(app);
-        let strangers = match r {
-            Err(Fail::Stopped) => {
-                matches!(self.mounted(), Ok(Some(top)) if self.is_strangers(&top))
-            }
-            // `mount_attempt` looked already.
-            _ => r == refuse("busy"),
-        };
-        if r.is_err() && !strangers {
+        let mut refused = false;
+        let r = self.mount_attempt(app, key, &mut refused);
+        if r.is_err() && !refused {
             self.drop_mount(app);
         }
         r
     }
 
-    fn mount_attempt(&self, app: &PrivateDir) -> Res<()> {
+    /// `refused`: gocryptfs says that something was mounted there first, and it was. Then
+    /// nothing there is of this run, whoever's it is.
+    fn mount_attempt(&self, app: &PrivateDir, key: Key, refused: &mut bool) -> Res<()> {
         prepare_mountpoint(app)?;
-        let argv = contract::mount(
-            self.gocryptfs()?,
-            self.dialog()?,
-            &self.at.cipher,
-            &self.at.mountpoint,
-        );
-        let mut p = self.start(&argv, None, Ends::default())?;
-        let code = self.wait(&mut *p, None, true)?.unwrap_or(-1);
+        let (gocryptfs, at) = (self.gocryptfs()?, &self.at);
+        let config = slot::path(&at.data, WALLET_SLOT[0]);
+        let (phase, argv, known, limit) = match key {
+            Key::Passphrase => {
+                let argv = contract::mount(gocryptfs, self.dialog()?, &at.cipher, &at.mountpoint);
+                (Phase::Mount, argv, Known::default(), None)
+            }
+            Key::Wallet(name) => {
+                let read = walletcontract::read(self.wallet.query()?, name, ENTRY);
+                let argv =
+                    contract::slot_mount(gocryptfs, &config, &read, &at.cipher, &at.mountpoint);
+                let known = Known {
+                    config: Some(&config),
+                    ..Known::default()
+                };
+                // KDE Wallet may ask for its own password.
+                (Phase::SlotMount, argv, known, Some(PROMPT_TIMEOUT))
+            }
+        };
+        let mut p = self.run.start(&argv, known, Ends::default())?;
+        let code = self.run.wait(&mut *p, limit, true)?.ok_or(FAILED)?;
         let top = self.mounted()?;
         if code != 0 {
-            // Mounted meanwhile, and not by this run: `mount` leaves it alone.
-            let taken = |m| code == contract::EXIT_ALREADY_MOUNTED || self.is_strangers(&m);
-            if top.is_some_and(taken) {
+            *refused = code == contract::EXIT_ALREADY_MOUNTED && top.is_some();
+            let strangers = top.is_some_and(|m| !is_of(&m, &at.cipher));
+            if *refused || strangers {
                 return refuse("busy");
             }
-            return refuse(contract::exit_error(Phase::Mount, code));
+            return refuse(contract::exit_error(phase, code));
         }
         let top = top.ok_or(Fail::Code("mount-failed"))?;
-        let ours = is_ours(&top, &self.at.cipher, self.env.owner)
+        let ours = is_ours(&top, &at.cipher, self.env.owner)
             && matches!(mount_root(app, self.places), Root::Ours(_));
         if ours { Ok(()) } else { refuse("not-verified") }
     }
@@ -503,18 +458,44 @@ impl Vault<'_> {
             let state = ("state", J::str("unavailable"));
             return Ok(J::obj([ok, state, ("missing", J::strs(missing))]));
         }
-        let (app, _held) = self.lock_folder(LOCK)?;
-        let state = self.settle(&app)?;
+        let (state, ready) = {
+            let (app, _held) = self.lock_folder(LOCK)?;
+            // Anything odd in the slot's place is no slot.
+            let ready = |s: Option<Slot>| s.is_some_and(|s| s.is_ready() == Ok(true));
+            (self.settle(&app)?, self.slot(false).is_ok_and(ready))
+        };
         let mut reply = vec![ok, ("state", J::str(state.word()))];
         if matches!(state, State::Locked | State::Unlocked) {
-            // No key slot can be used yet, whatever is set up: the passphrase opens it.
-            reply.push(("wallet", J::str("unavailable")));
-            if self.mode == Mode::App {
-                reply.push(("keyring", J::str("secret-service")));
-                reply.push(("keyringStorage", J::str("unknown")));
+            match self.mode {
+                // The question is outside the lock: it may take its whole time limit.
+                Mode::Plasma => {
+                    reply.push(("wallet", J::str(self.wallet_word(ready))));
+                    let missing = self.wallet.missing();
+                    if !missing.is_empty() {
+                        reply.push(("missing", J::strs(missing)));
+                    }
+                }
+                Mode::App => {
+                    reply.push(("wallet", J::str("unavailable")));
+                    reply.push(("keyring", J::str("secret-service")));
+                    reply.push(("keyringStorage", J::str("unknown")));
+                }
             }
         }
         Ok(J::obj(reply))
+    }
+
+    fn wallet_word(&self, ready: bool) -> &'static str {
+        match self
+            .wallet
+            .need()
+            .ok()
+            .and_then(|()| self.wallet.is_enabled())
+        {
+            Some(true) if ready => "set-up",
+            Some(true) => "off",
+            _ => "unavailable",
+        }
     }
 
     fn create(&self) -> Res<J> {
@@ -526,15 +507,14 @@ impl Vault<'_> {
             State::Damaged => return refuse("damaged"),
             State::Locked | State::Unlocked => return refuse("exists"),
         }
+        // A slot of an older folder never opens the new one. Its entry stays: there is one
+        // per user, so another data folder may use it, and a wallet that is off must not
+        // stand in the way here.
         if let Some(dir) = self.data_app()? {
-            // As in `destroy`: without the file nothing would lead to the key in the wallet.
-            if holds_slot(&dir)? {
-                return refuse(NOT_YET);
-            }
             dir.remove_tree(KEYS_DIR.as_ref())?;
         }
         self.init()?;
-        self.mount(&app)?;
+        self.mount(&app, Key::Passphrase)?;
         done()
     }
 
@@ -574,12 +554,15 @@ impl Vault<'_> {
     fn start_init(&self, parent: &PrivateDir) -> Res<Box<dyn Proc>> {
         parent.child(VAULT_DIR, Access::Write)?.ok_or(OS_ERROR)?;
         let argv = contract::init(self.gocryptfs()?, self.dialog()?, &self.at.cipher);
-        self.start(&argv, None, Ends::default())
+        self.run.start(&argv, Known::default(), Ends::default())
     }
 
     /// Its exit code. It takes `p`, so the program has ended before anyone cleans up after it.
     fn finish_init(&self, mut p: Box<dyn Proc>) -> Res<i32> {
-        self.wait_or_finish(&mut *p, || self.init_writes())
+        let code = self
+            .run
+            .wait_or_finish(&mut *p, None, || self.init_writes())?;
+        Ok(code.unwrap_or(-1))
     }
 
     fn unlock(&self) -> Res<J> {
@@ -588,7 +571,7 @@ impl Vault<'_> {
         let (app, _held) = self.lock_folder(PATIENT)?;
         match self.settle(&app)? {
             State::Unlocked => {}
-            State::Locked => self.mount(&app)?,
+            State::Locked => self.mount(&app, Key::Passphrase)?,
             state => return refuse(state.word()),
         }
         done()
@@ -668,24 +651,36 @@ impl Vault<'_> {
         // Declared before `child`, so ended after it: a dialog that takes its time to close
         // gives gocryptfs none to finish.
         let mut second: Option<Box<dyn Proc>> = None;
-        let mut child = self.start(&argv, Some(own), ends)?;
+        let known = Known {
+            own: Some(own),
+            ..Known::default()
+        };
+        let mut child = self.run.start(&argv, known, ends)?;
         let first = self.first_dialog(app, &*child)?;
-        if first == Some(0) && self.wait(&mut *child, Some(PASSWD_GRACE), true)?.is_none() {
+        if first == Some(0)
+            && self
+                .run
+                .wait(&mut *child, Some(PASSWD_GRACE), true)?
+                .is_none()
+        {
             let ends = Ends {
                 stdin: None,
                 stdout: Some(writer.into()),
             };
             let before = self.config();
-            second = Some(self.start(&contract::new_dialog(box_), None, ends)?);
+            let argv = contract::new_dialog(box_);
+            second = Some(self.run.start(&argv, Known::default(), ends)?);
             *old = before;
         } else {
             drop(writer);
         }
-        self.wait_or_finish(&mut *child, || {
+        let answered = || {
             second
                 .as_mut()
                 .is_some_and(|d| d.exited() && d.code() == Some(0))
-        })
+        };
+        let code = self.run.wait_or_finish(&mut *child, None, answered)?;
+        Ok(code.unwrap_or(-1))
     }
 
     /// The first dialog's exit status; `None` when gocryptfs ended before it was known.
@@ -716,16 +711,26 @@ impl Vault<'_> {
         }
     }
 
-    /// Deletes the cipher folder, the key folder and the bare mountpoint.
+    /// Deletes the cipher folder, the key folder and the bare mountpoint, then the wallet
+    /// entry when this folder had that slot. Both front ends' slot files go, but only this
+    /// one's key: the other's store is not asked. Nothing here waits for a stop: the worker
+    /// finishes also when the front is gone.
     fn destroy(&self) -> Res<J> {
         let (app, _held) = self.lock_folder(LOCK)?;
         if self.settle(&app)? == State::Unlocked {
             return refuse("not-locked");
         }
+        let mut had_slot = false;
         if let Some(dir) = self.data_app()? {
-            // A slot's key is in the wallet: deleting only the files would leave it there.
-            if holds_slot(&dir)? {
-                return refuse(NOT_YET);
+            // Anything odd holds no slot; what of it goes, `remove_tree` says.
+            if let Ok(Some(keys)) = dir.child(KEYS_DIR, Access::Read) {
+                let there = |name: &str| os(keys.stat_at(name)).map(|m| m.is_some());
+                for name in KEYRING_SLOT {
+                    if self.mode == Mode::App && there(name)? {
+                        return refuse(NOT_YET);
+                    }
+                }
+                had_slot = holds(&keys, WALLET_SLOT);
             }
             for name in [VAULT_DIR, KEYS_DIR] {
                 dir.remove_tree(name.as_ref())?;
@@ -735,27 +740,13 @@ impl Vault<'_> {
         if let Ok(Some(bare)) = app.child(VAULT_DIR, Access::Read) {
             let _ = dirops::chmod(bare.fd(), hw_core::storage::DIR_MODE);
         }
-        app.remove_tree(VAULT_DIR.as_ref())?;
-        done()
-    }
-}
-
-/// Whether anything has the name of a key slot. A key folder that is a link holds none: only
-/// the link would go.
-fn holds_slot(data_app: &PrivateDir) -> Res<bool> {
-    match os(data_app.stat_at(KEYS_DIR))? {
-        Some(m) if m.is_dir() => {}
-        _ => return Ok(false),
-    }
-    let Some(keys) = data_app.child(KEYS_DIR, Access::Read)? else {
-        return Ok(false);
-    };
-    for name in WALLET_SLOT.into_iter().chain(KEYRING_SLOT) {
-        if os(keys.stat_at(name))?.is_some() {
-            return Ok(true);
+        let bare = app.remove_tree(VAULT_DIR.as_ref());
+        // Before that error: without the slot's file no later run would come back to it.
+        if had_slot && self.mode == Mode::Plasma {
+            self.wallet.forget()?;
         }
+        bare.map_err(Fail::from).and_then(|()| done())
     }
-    Ok(false)
 }
 
 // --- the bare mountpoint -------------------------------------------------------------------

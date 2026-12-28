@@ -665,9 +665,9 @@ The 2.0 helper has the 1.x commands described below (`--detect`,
 `--install-info`, `--usage-history`, `--settings-backup`,
 `--chat-http-warned`, `--omarchy-setup`, `--agents-panel`), with the same
 options, replies, exit codes, front-end rules and files: 1.3 and 2.0 read
-each other's. So does `--vault`, without the KDE Wallet and keyring slots so
-far (see [The encrypted folder in 2.0](#the-encrypted-folder-in-20)). What
-differs:
+each other's. So does `--vault`, without the app's keyring slot so far (see
+[The encrypted folder in 2.0](#the-encrypted-folder-in-20), also for
+`--web-data purge`). What differs:
 
 - A usage error prints one fixed sentence on stderr and never names an option
   or a value. `--data` and `--migrate` have their own; both are refused in
@@ -725,15 +725,40 @@ differs:
 [Signal handling](#signal-handling)): the same options, replies, exit codes,
 dialogs, folders and modes. What differs:
 
-- **Key slots are not there yet.** `add-key`, `remove-key`, `auto-unlock` and
-  `unlock --method wallet` reply `{"ok":false,"error":"not-yet"}` and do
-  nothing. `create` (before its dialog) and `destroy` reply the same and
-  delete nothing while `vault-keys/`
-  has an entry named `wallet.conf` or `secret-service.conf` (or one of these
-  with `.old` or `.new`): the key itself is in the wallet, and 2.0 can't delete
-  it there yet. `status` reports `"wallet":"unavailable"`, and in app mode also
-  `"keyring":"secret-service","keyringStorage":"unknown"`. The passphrase opens
-  the folder, whatever slot is set up.
+- **The KDE Wallet key slot** works as in 1.x (see
+  [Commands](#commands)): `add-key`, `remove-key`, `unlock --method wallet`,
+  `auto-unlock`, and `wallet` and `missing` in `status`. The differences:
+  - `create` with a slot of an older folder deletes the slot's files and leaves
+    the key in the wallet: there is one entry per user, so another data folder
+    may use it. A new `add-key` replaces it.
+  - After a stop, no new password prompt opens. When the wallet is known to be
+    locked by then, `add-key` leaves its spare entry
+    `encrypted-chat-folder.new` and `remove-key` the entry itself, and the reply
+    is `interrupted`; the next `add-key` or `remove-key` deletes it. A stop
+    after `destroy` or `purge` deleted the files is different: they finish, so
+    KDE Wallet may still ask for its password then.
+  - When the swap of the slot's files itself fails, the old slot is put back
+    too, not only when the wallet fails.
+- **The app's keyring slot is not there yet.** In app mode `add-key`,
+  `remove-key`, `auto-unlock` and `unlock --method wallet` reply
+  `{"ok":false,"error":"not-yet"}` and do nothing, and so does `destroy` while
+  `vault-keys/` has an entry named `secret-service.conf` (or that with `.old`
+  or `.new`). `status` reports `"wallet":"unavailable"`,
+  `"keyring":"secret-service"` and `"keyringStorage":"unknown"`. The passphrase
+  opens the folder, whatever slot is set up.
+- `destroy` deletes the slot files of both front ends, but only its own front
+  end's key: in Plasma mode the KDE Wallet entry, in app mode never that one.
+- **`--web-data purge`** says `"ok":true` only when the wallet entry is gone or
+  was never there, where 1.x also says so for a wallet that is off or without
+  its tools. Otherwise the reply is `wallet-failed`: the encrypted folder is
+  deleted, but `vault-keys/` stays, so another run (with the wallet on) deletes
+  the entry and the rest. The wallet is asked only when this data folder had a
+  wallet slot, and never in app mode. `purge` runs in a worker like `--vault`: a
+  stop before the first delete replies `interrupted` and nothing is deleted;
+  after it the worker finishes.
+- A comma in the path of the data folder: gocryptfs writes its folder into the
+  mount table with a `_` for every `,`. 2.0 knows that form, so such a folder
+  also opens (1.x replies `not-verified`).
 - **The worker** is the same program, started again through `/proc/self/exe`
   with `--vault-worker <pid>` before the same options, so it runs even when an
   upgrade replaced or deleted the file meanwhile. It learns that the front was
@@ -761,11 +786,20 @@ dialogs, folders and modes. What differs:
   `-deterministic-names` never has a `gocryptfs.diriv`, so if another session
   makes one while our `-init` fails or is stopped, and it is still empty a
   second later, its config is deleted.
-- When something else was mounted at the mountpoint during an `unlock`, a failed
-  gocryptfs replies `busy` and a stop replies `interrupted`, and both leave that
-  mount alone. A gocryptfs mount of the encrypted folder itself is always taken
-  down, also one that did not pass the check. When the mount table can't be
-  read, the unmount is tried.
+- When an `unlock` or `create` fails or is stopped, its undo looks at the top
+  mount at the mountpoint before every unmount and stops at the first one that
+  is not a gocryptfs mount of the encrypted folder: another program's mount is
+  never taken down. The reply is `busy` when gocryptfs failed, `not-verified`
+  when it did not, `interrupted` after a stop. A mount of ours below another
+  one stays, open, until that one is gone; then `lock` works again. A mount of
+  the encrypted folder that did not pass the check is taken down. The bare
+  mountpoint is made read-only only when nothing at all is mounted there.
+- gocryptfs's exit 19 (already mounted) with a mount there replies `busy` and
+  undoes nothing, also when that mount is one of our own folder: it is another
+  session's, or an earlier run's. `status` and `lock` then treat it like any
+  other.
+- When the mount table can't be read, one unmount is tried and nothing is made
+  read-only.
 - A change of the passphrase that is stopped counts as finished only when the
   config was replaced after the new passphrase was asked for.
 - A SIGKILL of the worker itself (not of the front) is not undone, as in 1.x.
@@ -775,6 +809,18 @@ dialogs, folders and modes. What differs:
   The next `status` says what is there (`unlocked`, or `damaged` for files
   without a config; a config without the rest still says `locked`), and
   `lock` or `destroy` cleans up. No front end does this.
+  With the key slot: killed while `add-key` puts the new slot in place, the
+  slot and the wallet's entry may not fit each other
+  (`unlock --method wallet` replies `wallet-mismatch`), and
+  `wallet.conf.old` or `encrypted-chat-folder.new` can stay. The passphrase
+  always opens the folder, and another `add-key` or `remove-key` puts it right.
+  Killed in `destroy` after the files went, the entry stays in the wallet: it
+  opens nothing any more, and KWalletManager can delete it. Killed in `purge`,
+  another `purge` finishes.
+- `kwallet-query` gets 120 seconds (10 after a stop) to write the entry of a new
+  slot. One that is cut off then may have written it all the same: the old slot
+  is back, but its key is gone, so `unlock --method wallet` replies
+  `wallet-mismatch`. The passphrase opens the folder; run `add-key` again.
 - A cut-off `gocryptfs.conf.tmp` next to a whole `gocryptfs.conf` is deleted
   before and after a passphrase change; gocryptfs would refuse every later
   change while it is there.

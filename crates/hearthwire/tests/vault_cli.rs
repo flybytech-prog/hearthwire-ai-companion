@@ -53,6 +53,13 @@ impl Home {
 
     fn with_tools() -> Self {
         let h = Self::new();
+        for name in ["env", "sleep"] {
+            std::os::unix::fs::symlink(
+                Path::new("/usr/bin").join(name),
+                h.0.join("bin").join(name),
+            )
+            .unwrap();
+        }
         for (name, text) in [
             ("gocryptfs", GOCRYPTFS),
             ("kdialog", KDIALOG),
@@ -68,13 +75,45 @@ impl Home {
         h
     }
 
+    /// KDE Wallet's tools: enabled, open, without our entry. What was asked is in `asked`.
+    fn with_wallet(self) -> Self {
+        const QDBUS: &str = r#"#!/bin/sh
+echo "$3" >> "$HOME/asked"
+[ -z "$DBUS_SESSION_BUS_ADDRESS" ] || echo bus >> "$HOME/asked"
+case "$3" in
+  *isEnabled|*keyDoesNotExist) echo true ;;
+  *localWallet) echo kdewallet ;;
+  *) exit 1 ;;
+esac
+"#;
+        const FAILS: &str = "#!/bin/sh\necho \"${0##*/}\" >> \"$HOME/asked\"\nexit 1\n";
+        for (name, text) in [
+            ("qdbus6", QDBUS),
+            ("kwallet-query", FAILS),
+            ("openssl", FAILS),
+        ] {
+            let p = self.0.join("bin").join(name);
+            fs::write(&p, text).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        self
+    }
+
+    fn asked(&self) -> String {
+        let p = self.0.join("asked");
+        let text = fs::read_to_string(&p).unwrap_or_default();
+        let _ = fs::remove_file(p);
+        text
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_hearthwire"));
-        let path = format!("{}:/usr/bin:/bin", self.0.join("bin").display());
         c.args(args)
             .env_clear()
             .env("HOME", &self.0)
-            .env("PATH", path)
+            // Nothing but the stand-ins: never the real wallet's tools, and never a bus.
+            .env("PATH", self.0.join("bin"))
+            .env("DBUS_SESSION_BUS_ADDRESS", "")
             .env("XDG_DATA_HOME", self.0.join("data"))
             .env("XDG_RUNTIME_DIR", self.0.join("rt"))
             .env("HEARTHWIRE_FRONTEND", "plasma")
@@ -131,8 +170,8 @@ fn the_replies_of_a_locked_folder() {
         let out = h.command(&[&["--vault"], args].concat()).output().unwrap();
         text(&out, 0).to_owned()
     };
-    let locked = "{\"ok\":true,\"state\":\"locked\",\"wallet\":\"unavailable\"}\n";
-    assert_eq!(say(&["status"]), locked);
+    let locked = r#"{"ok":true,"state":"locked","wallet":"unavailable","missing":["kwallet-query","qdbus6","openssl"]}"#;
+    assert_eq!(say(&["status"]).trim_end(), locked);
     assert_eq!(say(&["create"]), error("exists"));
     assert_eq!(say(&["unlock"]), error("wrong-passphrase"));
     assert_eq!(
@@ -141,13 +180,8 @@ fn the_replies_of_a_locked_folder() {
     );
     assert_eq!(say(&["change-passphrase"]), error("wrong-passphrase"));
     assert_eq!(say(&["lock"]), "{\"ok\":true}\n");
-    for args in [
-        &["unlock", "--method=wallet"][..],
-        &["add-key", "--method=wallet"],
-        &["remove-key", "--method=wallet"],
-        &["auto-unlock"],
-    ] {
-        assert_eq!(say(args), error("not-yet"));
+    for args in SLOT_LINES {
+        assert_eq!(say(args), error("missing-tool"));
     }
     assert_eq!(say(&["destroy"]), "{\"ok\":true}\n");
     assert_eq!(say(&["status"]), "{\"ok\":true,\"state\":\"absent\"}\n");
@@ -156,6 +190,64 @@ fn the_replies_of_a_locked_folder() {
     c.env("HEARTHWIRE_FRONTEND", "kde");
     assert_eq!(text(&c.output().unwrap(), 2), error("bad-frontend"));
     assert!(!h.0.join("data/hearthwire/vault").exists());
+}
+
+const SLOT_LINES: [&[&str]; 4] = [
+    &["unlock", "--method=wallet"],
+    &["add-key", "--method=wallet"],
+    &["remove-key", "--method=wallet"],
+    &["auto-unlock"],
+];
+
+/// The slot's commands reach the wallet's tools through the real program; in the app they
+/// are refused before anything runs.
+#[test]
+fn the_slot_commands() {
+    let h = Home::with_tools().with_wallet();
+    let say = |args: &[&str], frontend: &str| {
+        let mut c = h.command(&[&["--vault"], args].concat());
+        let out = c.env("HEARTHWIRE_FRONTEND", frontend).output().unwrap();
+        text(&out, 0).trim_end().to_owned()
+    };
+    for args in SLOT_LINES {
+        assert_eq!(say(args, "app"), error("not-yet").trim_end());
+    }
+    assert_eq!(h.asked(), "");
+    assert!(!h.0.join("rt/hearthwire").exists());
+
+    let off = r#"{"ok":true,"state":"locked","wallet":"off"}"#;
+    assert_eq!(say(&["status"], "plasma"), off);
+    let [enabled, name, gone] =
+        ["isEnabled", "localWallet", "keyDoesNotExist"].map(|m| format!("org.kde.KWallet.{m}\n"));
+    assert_eq!(h.asked(), enabled);
+    let both = format!("{enabled}{name}");
+    for (args, word) in [
+        (SLOT_LINES[0], "not-set-up"),
+        (SLOT_LINES[1], "wallet-missing"),
+        (SLOT_LINES[3], "not-set-up"),
+    ] {
+        assert_eq!(say(args, "plasma"), error(word).trim_end());
+        assert_eq!(h.asked(), both, "{args:?}");
+    }
+    assert_eq!(say(SLOT_LINES[2], "plasma"), r#"{"ok":true}"#);
+    assert_eq!(h.asked(), format!("{both}{gone}{gone}"));
+}
+
+/// `--web-data purge` runs in the worker too. Here only with data of the former name in the
+/// way: past that it would look at this session's real runtime folder (hw-vault's
+/// tests/processes.rs has the rest, with folders of its own).
+#[test]
+fn a_purge_is_refused_before_it_deletes() {
+    let h = Home::with_tools().with_wallet();
+    let slot = h.0.join("data/hearthwire/vault-keys/wallet.conf");
+    fs::create_dir_all(slot.parent().unwrap()).unwrap();
+    fs::write(&slot, "x").unwrap();
+    let former = hw_desktop::base::FORMER_NAME;
+    fs::create_dir_all(h.0.join("data").join(former)).unwrap();
+    let out = h.command(&["--web-data", "purge"]).output().unwrap();
+    assert_eq!(text(&out, 0), error("legacy-data"));
+    assert!(slot.exists() && h.0.join("data/hearthwire/vault/gocryptfs.conf").exists());
+    assert_eq!(h.asked(), "");
 }
 
 /// Which of a process's memory, environment and open files another program of the user may

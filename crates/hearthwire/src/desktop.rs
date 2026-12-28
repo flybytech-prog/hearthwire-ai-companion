@@ -102,7 +102,7 @@ pub fn run(d: &Desktop, env: &Env, mode: Mode) -> (Vec<u8>, u8) {
     line(&reply, code)
 }
 
-/// Runs one `--vault` operation in its worker (hw-vault).
+/// Runs one `--vault` operation, or `--web-data purge`, in its worker (hw-vault).
 pub fn vault(op: hw_vault::Operation, env: &Env, worker: &hw_vault::Worker) -> (Vec<u8>, u8) {
     let places = vaultmount::Places::real(env.owner);
     let act = std::panic::AssertUnwindSafe(|| hw_vault::run(op, env, &places, worker));
