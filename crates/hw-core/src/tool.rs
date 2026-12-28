@@ -24,7 +24,9 @@ use std::time::{Duration, Instant};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 
-pub use hw_sys::stop::{default_sigchld, hold as hold_stop_signals, no_core_dumps, requested};
+pub use hw_sys::stop::{
+    default_sigchld, hold as hold_stop_signals, no_core_dumps, not_dumpable, requested,
+};
 
 /// How long a stopped tool's group has after SIGTERM before SIGKILL (1.x `STOP_GRACE`).
 pub const STOP_GRACE: Duration = Duration::from_millis(300);

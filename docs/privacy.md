@@ -832,10 +832,14 @@ the widget's configuration (that file is readable by other users here).
 
 - New and replaced items are typed into a KDE text window (kdialog) that the
   helper starts; kdialog writes the text straight into the folder, and it
-  never passes through process arguments.
+  never passes through process arguments. If the 2.0 helper is killed
+  (SIGKILL) while that window is open, the window's file
+  (`library/pending-….tmp`) can stay in the encrypted folder until you next
+  add or replace an item.
 - To show them, the helper reads the files and hands the text to the widget
   (`--prompts list`): this is the one place where your text passes through the
-  helper process, in memory only, never to disk or logs. The widget keeps
+  helper process, in memory only, never to disk or logs. Meanwhile other
+  programs of yours can't attach to that process or read its memory. The widget keeps
   that copy in Plasma's memory and drops it as soon as the folder is locked.
 - With Ollama, a prompt is put into the message box (nothing is sent until
   Send), and a saved personality can be made a model's default. On a web site

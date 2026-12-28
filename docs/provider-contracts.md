@@ -657,6 +657,31 @@ each other's. `--vault` is not in it yet. What differs:
   or a value. `--data` and `--migrate` have their own; both are refused in
   every form (exit 2, nothing on stdout). 2.0 does not move the data of
   release 1.0; 1.3 does.
+- `--prompts` has no worker process: the helper the front end started runs the
+  job itself. Before it reads anything it sets `PR_SET_DUMPABLE` to 0, as 1.x's
+  worker did (no core dump, no same-user ptrace or `/proc/<pid>/mem` read of
+  the prompts it holds); a failure there is ignored, as in 1.x. The text box is
+  another program, for which this does not count. No other command of 2.0 sets
+  it. SIGTERM, SIGHUP and SIGINT stop the job as described under
+  [Signal handling](#signal-handling), but SIGKILL does not: the text box gets
+  SIGTERM, and its file, `library/pending-<pid>-<16 hex>.tmp`, can stay in the
+  encrypted folder until the next `--prompts add` or `replace` deletes it
+  (1.x's worker deleted it at once). No reply lists it.
+- An internal error (a panic) of one of these commands gives
+  `{"ok":false,"error":"os-error"}` (`unreadable` for `--port-owner`) and exit
+  0, as in 1.x, and also the one fixed line `hearthwire: internal error` on
+  stderr, where 1.x prints nothing. It never says what failed.
+- `--port-owner` looks up the `ollama` account in `/etc/passwd` only, not
+  through the system's other account sources (NSS). A listener of an `ollama`
+  account that only those know (systemd's `DynamicUser`, `/usr/lib/passwd`,
+  LDAP) is `other`.
+- `--install-info`: a copy of the helper is an executable file `hearthwire` in
+  a `bin` folder (`~/.local/bin` for `user_helper`; `/usr/bin` or
+  `/usr/local/bin` for `system_helper`; links are followed), or a 1.x package
+  (`hearthwire/__init__.py`) in a `python3*/site-packages` or `dist-packages`
+  folder below `~/.local/lib`, or below `/usr/lib`, `/usr/lib64`,
+  `/usr/local/lib` or `/usr/local/lib64`. `helper` is `user` or `system` when the
+  running program is in such a `bin` folder, else `other`.
 - `--settings-backup` also knows `sessionBus`: `""` (the default) or
   `antigravity`. 1.3 reads a backup of 2.0 and drops that key (it counts as
   one dropped setting).
@@ -2078,7 +2103,8 @@ plain form.
     `::ffff:0.0.0.0` in `tcp6` (dual-stack sockets);
   - for an IPv6 `<ip>`: `<ip>` and `::`.
 - Trusted owners are your own uid, root (uid 0), and the system `ollama`
-  account when that user exists (`getpwnam("ollama")`).
+  account when that user exists (`getpwnam("ollama")`; the 2.0 helper reads
+  `/etc/passwd` only, see [Desktop commands](#desktop-commands)).
 - A missing `/proc/net/tcp6` (kernel without IPv6) counts as no IPv6 sockets.
   A missing or unreadable `/proc/net/tcp`, an unreadable `tcp6`, or any line
   that does not parse gives `unreadable`, never `none`.

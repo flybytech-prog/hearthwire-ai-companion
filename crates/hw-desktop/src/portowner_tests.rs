@@ -137,6 +137,32 @@ fn owners() {
             "other"
         );
     }
+    // Other lines are other accounts' (a Latin-1 name) or broken: they neither hide `ollama`
+    // nor pass for it.
+    for line in [
+        "jose:x:1001:1001:Jos\u{e9}:/home:/bin/sh",
+        "jose:x:1001:1001:\u{ff}:ollama:x:1001:1001",
+        "ollama",
+        "ollama:x",
+        "ollama:x:",
+        "ollama:x:1001",
+        "ollama:x:1001:",
+        "ollama:x:+1001:1001::/:/bin/sh",
+        "ollama:x:1001 :1001::/:/bin/sh",
+        "ollama:x:\u{e9}1001:1001::/:/bin/sh",
+        "ollama:x:4294968297:1001::/:/bin/sh",
+        "ollama\u{e9}:x:1001:1001::/:/bin/sh",
+        "#ollama:x:1001:1001::/:/bin/sh",
+        ":ollama:x:1001:1001::/:/bin/sh",
+        "",
+    ] {
+        // Latin-1: one byte per character.
+        let mut data: Vec<u8> = line.chars().map(|c| u8::try_from(c).unwrap()).collect();
+        data.extend(format!("\nollama:x:{OLLAMA}:{OLLAMA}::/:/bin/false\n").bytes());
+        write(&f.0.passwd, &data);
+        assert_eq!(f.at(&[(l, PORT, "0A", OLLAMA)], &[]), "system", "{line}");
+        assert_eq!(f.at(&[(l, PORT, "0A", OTHER)], &[]), "other", "{line}");
+    }
     // Without an `ollama` account its uid is nobody's.
     write(&f.0.passwd, b"root:x:0:0::/root:/bin/sh\n");
     assert_eq!(f.at(&[(l, PORT, "0A", OLLAMA)], &[]), "other");

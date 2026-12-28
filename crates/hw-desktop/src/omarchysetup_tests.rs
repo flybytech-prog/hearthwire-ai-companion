@@ -781,8 +781,7 @@ fn golden_keys() {
         // Taken by a bind with that mask and name, in any case.
         let low = k.name.to_lowercase();
         let bind = |mask| Bind {
-            mask,
-            key: low.clone(),
+            at: Some((mask, low.clone())),
             ours: false,
         };
         assert!(taken(&[bind(mask)], &[], k, false), "{key}");
@@ -1434,8 +1433,7 @@ fn add_menu(w: &World, text: impl Into<Vec<u8>>) {
 fn menu_lines() {
     let bind = |mask, key: &str, ours| {
         Some(Bind {
-            mask,
-            key: key.into(),
+            at: Some((mask, key.into())),
             ours,
         })
     };
@@ -1717,6 +1715,45 @@ fn a_change_hyprland_never_loads_is_undone() {
     fs::write(w.module(), edited).unwrap();
     assert_eq!(w.remove(Item::Keybind), error("os-error"));
     undone(&w, None);
+}
+
+/// Hyprland lists our bind without a key name or a whole-number modmask (as it lists Lua
+/// functions): at no key, but still ours, so an edited module's remove is not done yet.
+#[test]
+fn a_bind_of_ours_without_a_key_is_still_ours() {
+    for (i, odd) in [
+        r#""modmask":0,"key":"""#,
+        r#""modmask":65,"key":null"#,
+        r#""modmask":65"#,
+        r#""modmask":65.0,"key":"U""#,
+        r#""key":"U""#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let w = World::new(&format!("keyless-{i}"));
+        let listed = |name: &str| format!(r#"[7,{{{odd},"description":"{name}"}}]"#);
+        let edited = [default_module(), b"-- edited\n".to_vec()].concat();
+        // The module's own key is known: nothing of ours is at it any more.
+        w.add(DEFAULT);
+        *w.binds.borrow_mut() = listed("Hearthwire");
+        same(&w.remove(Item::Keybind), &FRESH);
+        // An edited module's key is not.
+        *w.binds.borrow_mut() = "[]".into();
+        w.add(DEFAULT);
+        fs::write(w.module(), &edited).unwrap();
+        *w.binds.borrow_mut() = listed("Hearthwire");
+        assert_eq!(w.remove(Item::Keybind), error("os-error"), "{odd}");
+        assert_eq!(w.count_of(RELOAD), 1, "{odd}");
+        undone(&w, None);
+        // The same entry of somebody else is nothing of ours.
+        *w.binds.borrow_mut() = "[]".into();
+        w.add(DEFAULT);
+        fs::write(w.module(), &edited).unwrap();
+        *w.binds.borrow_mut() = listed("Other");
+        same(&w.remove(Item::Keybind), &FRESH);
+        assert_eq!(w.count_of(RELOAD), 0, "{odd}");
+    }
 }
 
 #[test]
