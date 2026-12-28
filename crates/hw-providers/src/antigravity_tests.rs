@@ -98,7 +98,9 @@ fn put(f: &Fx, script: &str) {
 }
 
 /// The four stderr lines of a real not-signed-in `agy` 1.6.0 (vm-agy.md A13, the URL
-/// replaced), then the wait for a pasted code (here 60 s, as agy's own).
+/// replaced), then the wait for a pasted code (here 60 s, as agy's own). The process that
+/// waits is started and recorded before the first line: the run is killed as soon as that
+/// line is read, so nothing after it is sure to happen.
 fn not_signed_in(f: &Fx, stream: &str) {
     let r = f.rec.display();
     let session = session_probe(&r);
@@ -109,11 +111,11 @@ fn not_signed_in(f: &Fx, stream: &str) {
              printf 'run\\n' >> {r}/runs\n\
              export -p > {r}/env\n\
              {session}\n\
+             /usr/bin/sleep 60 & echo $! > {r}/waiter\n\
              printf 'Authentication required. Please visit the URL to log in:\\n' {stream}\n\
              printf '  https://example.invalid/sign-in\\n' {stream}\n\
              printf 'Waiting for authentication (timeout 60s)...\\n' {stream}\n\
              printf 'Or, paste the authorization code here and press Enter:\\n' {stream}\n\
-             /usr/bin/sleep 60 & echo $! > {r}/waiter\n\
              wait\n"
         ),
     );

@@ -280,20 +280,22 @@ fn dripping(gap: Duration) -> u16 {
 }
 
 /// Review L4: the total deadline holds while the body arrives (1.x TOTAL_DEADLINE): a
-/// body dripping one byte per 200 ms is cut off at the 500 ms deadline.
+/// body dripping one byte per 200 ms (20 s in all) is cut off at the deadline, not before
+/// and at most 1 s after it. The deadline also covers the TLS handshake, and a loaded
+/// computer once needed more than 500 ms for that alone (`Transport`, no body yet): 5 s
+/// leaves room for it.
 #[test]
 fn the_total_deadline_holds_during_the_body() {
+    let deadline = Duration::from_secs(5);
     let p = dripping(Duration::from_millis(200));
     let mut req = get(format!("https://localhost:{p}/"));
-    req.timeout = Duration::from_millis(500);
+    req.timeout = deadline;
     let t0 = Instant::now();
     let r = HttpsTransport::with_roots(test_ca()).send(&lh(p), &req);
+    let took = t0.elapsed();
     assert_eq!(r.map(|_| ()), Err(NetError::CutShort));
-    assert!(
-        t0.elapsed() < Duration::from_millis(1500),
-        "{:?}",
-        t0.elapsed()
-    );
+    assert!(took >= deadline, "cut off before the deadline: {took:?}");
+    assert!(took < deadline + Duration::from_secs(1), "{took:?}");
 }
 
 /// Manager decision: a token-refresh POST may wait past the 10 s usage deadline (up to its

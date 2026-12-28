@@ -1,5 +1,5 @@
-//! Plan §2.5: every URL constant in the workspace goes to a declared host, and design
-//! test 7: no fixed vendor or updater URL is plain http, whatever the user's http list holds.
+//! Plan §2.5: every URL constant in the workspace goes to a declared host, and no
+//! fixed vendor or updater URL is plain http.
 //!
 //! How the constants are found: a source scan (tests/common) of every string literal in
 //! the non-test code under `crates/*/src` (comments, byte strings and `#[cfg(test)]` items
