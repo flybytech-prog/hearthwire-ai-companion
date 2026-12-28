@@ -450,27 +450,62 @@ fn a_held_or_odd_database_lock_makes_it_busy() {
     r.done();
 }
 
+/// At a limit the answer is a refusal, never "free"; a held lock within them is found
+/// wherever it is.
 #[test]
 fn the_lock_walk_is_bounded() {
     let r = Rig::new("walk", &[]);
-    let deep: PathBuf = std::iter::repeat_n("d", MAX_LOCK_DEPTH).collect();
     let site = r.at("applet-1-g0/site-claude");
-    std::fs::create_dir_all(site.join(&deep)).unwrap();
-    let open = || {
+    for i in 0..20 {
+        write(&site.join(format!("d{i}/x/LOCK")), b"");
+    }
+    const ALL: usize = 20 * 3;
+    let walk = |depth, entries, sys: &Fake<'_>| {
         let d = PrivateDir::open(&site, &[], Access::Read, r.env.owner);
-        d.unwrap().unwrap()
+        let time = Duration::from_secs(5);
+        let limits = Limits {
+            depth,
+            entries,
+            time,
+        };
+        locks_held(d.unwrap().unwrap(), &limits, sys)
     };
-    assert_eq!(
-        locks_held(open(), MAX_LOCK_DEPTH, MAX_LOCK_DEPTH),
-        Ok(false)
-    );
-    assert_eq!(
-        locks_held(open(), MAX_LOCK_DEPTH, MAX_LOCK_DEPTH - 1),
-        Err(OS_ERROR)
-    );
-    std::fs::create_dir(site.join(&deep).join("one-more")).unwrap();
+    let still = Fake::at(0);
+    assert_eq!(walk(2, ALL, &still), Ok(false));
+    assert_eq!(walk(2, ALL - 1, &still), Err(OS_ERROR));
+    assert_eq!(walk(1, ALL, &still), Err(OS_ERROR));
+    // A slow folder: one look at the clock when it starts, one for each entry.
+    let slow = |step: u64| Fake::at(0).watched(move |f| f.pass(Duration::from_millis(step)));
+    assert_eq!(walk(2, ALL, &slow(5000 / ALL as u64)), Ok(false));
+    assert_eq!(walk(2, ALL, &slow(5000 / ALL as u64 + 1)), Err(OS_ERROR));
+    // The lock the walk comes to last.
+    let last = std::fs::read_dir(&site).unwrap().last().unwrap().unwrap();
+    let held = File::open(last.path().join("x/LOCK")).unwrap();
+    held.lock().unwrap();
+    assert_eq!(walk(2, ALL, &still), Ok(true));
+    r.done();
+}
+
+/// As deep as `remove_tree` can delete; one deeper is refused before anything is deleted.
+#[test]
+fn a_deep_site_can_be_deleted() {
+    let r = Rig::new("deep", &[]);
+    r.fill("applet-1-g0", &["claude"]);
+    let site = r.at("applet-1-g0/site-claude");
+    let deep: PathBuf = std::iter::repeat_n("d", dirops::MAX_TREE_DEPTH - 1).collect();
+    std::fs::create_dir_all(site.join(&deep).join("d")).unwrap();
     assert_eq!(r.clear("claude"), error("os-error"));
-    assert!(site.exists());
+    assert!(site.join("Cookies").exists());
+    std::fs::remove_dir(site.join(&deep).join("d")).unwrap();
+    // A lock at the very bottom still counts.
+    let lock = site.join(&deep).join("LOCK");
+    write(&lock, b"");
+    let held = File::open(&lock).unwrap();
+    held.lock().unwrap();
+    assert_eq!(r.clear("claude"), error("busy"));
+    drop(held);
+    assert_eq!(r.clear("claude"), OK);
+    assert!(!site.exists());
     r.done();
 }
 
@@ -483,7 +518,7 @@ fn a_container_that_is_not_the_mounts_own_is_left_alone() {
     let dir = container(&vault.root, C).unwrap().unwrap();
     let swapped = Container { generation: 1, ..C };
     let site = Site::parse("claude").unwrap();
-    let got = remove_site(&vault, swapped, &dir, &site, &r.places.proc, r.env.owner);
+    let got = remove_site(&vault, swapped, &dir, &site, &r.places, &Fake::at(0));
     assert_eq!(got, Err(OS_ERROR));
     assert!(r.at("applet-1-g0/site-claude/Cookies").exists());
     drop((vault, dir));

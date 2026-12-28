@@ -459,6 +459,10 @@ impl PrivateDir {
     pub(crate) fn from_checked(fd: OwnedFd, owner: Owner) -> Self {
         Self { fd, owner }
     }
+
+    pub(crate) fn into_fd(self) -> OwnedFd {
+        self.fd
+    }
 }
 
 /// Reads at most `max_bytes` from `file`; more is `TooLarge` (the file may have grown

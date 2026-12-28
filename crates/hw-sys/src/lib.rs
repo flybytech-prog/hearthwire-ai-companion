@@ -133,7 +133,7 @@ pub mod stop {
             };
             assert!(!requested());
             // What `hold`, `requested` and a spawn do must also work when not dumpable, the
-            // order of `--prompts` (exec makes the process dumpable again).
+            // order of the helper (exec makes the process dumpable again).
             not_dumpable().unwrap();
             if role == "held" {
                 hold().unwrap();

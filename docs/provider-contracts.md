@@ -644,6 +644,20 @@ sign-in itself.
 Neither option holds a secret. An unknown id in either one is refused the
 same way as an unknown option.
 
+Every run of the 2.0 helper, whatever the command, first sets
+`PR_SET_DUMPABLE` to 0; a failure there is ignored. No other program of the
+user, its parent included, can then attach to it or open its
+`/proc/<pid>/mem`, `environ` or `fd`, and the kernel writes no core dump of
+it. In 1.x only the worker of `--vault` and `--prompts` does this. What it
+does not protect:
+
+- the sign-in files, keyring entries and saved prompts themselves: a program
+  of yours can still read them where they are kept;
+- against root, or a program that already traces the helper or opened its
+  memory before that first step (such as a debugger that started it);
+- the programs the helper starts (agy, `secret-tool`, a dialog): they are
+  ordinary programs again.
+
 ### Desktop commands
 
 The 2.0 helper has the 1.x commands described below (`--detect`,
@@ -658,11 +672,7 @@ each other's. `--vault` is not in it yet. What differs:
   every form (exit 2, nothing on stdout). 2.0 does not move the data of
   release 1.0; 1.3 does.
 - `--prompts` has no worker process: the helper the front end started runs the
-  job itself. Before it reads anything it sets `PR_SET_DUMPABLE` to 0, as 1.x's
-  worker did (no core dump, no same-user ptrace or `/proc/<pid>/mem` read of
-  the prompts it holds); a failure there is ignored, as in 1.x. The text box is
-  another program, for which this does not count. No other command of 2.0 sets
-  it. SIGTERM, SIGHUP and SIGINT stop the job as described under
+  job itself. SIGTERM, SIGHUP and SIGINT stop the job as described under
   [Signal handling](#signal-handling), but SIGKILL does not: the text box gets
   SIGTERM, and its file, `library/pending-<pid>-<16 hex>.tmp`, can stay in the
   encrypted folder until the next `--prompts add` or `replace` deletes it
@@ -682,6 +692,11 @@ each other's. `--vault` is not in it yet. What differs:
   folder below `~/.local/lib`, or below `/usr/lib`, `/usr/lib64`,
   `/usr/local/lib` or `/usr/local/lib64`. `helper` is `user` or `system` when the
   running program is in such a `bin` folder, else `other`.
+- `--web-data remove-site` looks for held `LOCK` files up to 511 folder levels
+  below the site's folder (as deep as it can delete), 2,000,000 entries and 30
+  seconds, where 1.x stops at 16 levels and 200,000 entries, so a page that
+  stores very much can't keep its own data from being deleted. Beyond a limit
+  the reply is `os-error`, as in 1.x, and nothing is deleted.
 - `--settings-backup` also knows `sessionBus`: `""` (the default) or
   `antigravity`. 1.3 reads a backup of 2.0 and drops that key (it counts as
   one dropped setting).
@@ -1528,7 +1543,7 @@ at a time without following symlinks.
 | `--vault destroy` | Deletes the cipher directory, `vault-keys/` and the bare mountpoint, only while not unlocked, then the wallet entry when this folder had a wallet slot and the wallet holds it; nothing there is success | `{"ok":true}` |
 | `--web-data prepare --store encrypted --applet N --generation G [--sites IDS]` | Creates `web/applet-N-gG/` inside the verified mount and, for each id in `IDS`, `site-<id>/` inside it (all `0700`; an existing folder is reset to `0700` and keeps its contents). Without `--sites` only the generation folder is made. First, if the generation folder's root holds anything but `site-<id>` entries (rollback evidence, see below), it deletes everything in it, site folders first, then makes the listed ones empty. Run when a site is first opened | `{"ok":true}` |
 | `--web-data prune --store encrypted --applet N --generation G --known IDS` | Inside `applet-N-gG/` only, deletes every entry except a `site-<id>/` folder whose id is in `IDS`: unknown or removed sites, and a symlink or file wearing a known name (it is unlinked, never followed). If the root holds anything but `site-<id>` entries (rollback evidence, see below), it deletes every entry, known site folders included. Never touches other generations, other applets or anything else in `web/`. A missing `web/` or generation folder is success and nothing is created. The widget runs it only when its site list reads as valid, after each unlock's prepare and after an added site is removed | `{"ok":true}` |
-| `--web-data remove-site --store encrypted --applet N --generation G --site ID` | Deletes `applet-N-gG/site-<ID>` only (a symlink there is unlinked, never followed); a missing folder is success. Right before the delete it scans `/proc/<pid>/fd` and `/proc/<pid>/maps` of every process whose real, effective, saved and fs uids (the four `Uid:` fields of `/proc/<pid>/status`) all are the caller's; every other process (other users', and root's through sudo or a setuid program, which can read the folder anyway) is skipped, and so is any process whose fd folder, fd links or maps can't be read (vanished, non-dumpable, with file capabilities like kwin_wayland, or in another user namespace: a normal Plasma desktop always has some, review-4 H1). It replies `busy` and deletes nothing while any scanned process has a file in that folder open or mapped (resolved path equal to the folder or below it; a ` (deleted)` suffix is stripped once). Then, covering processes the scan can't see, it checks every entry named `LOCK` below the folder (Chromium's LevelDB lock; walked with directory fds, never following a link, at most 16 levels and 200000 entries, else `os-error`). A regular file is opened `O_RDWR\|O_NOFOLLOW\|O_NONBLOCK` without creating it and gets a non-blocking `fcntl` write lock and then a non-blocking `flock`, each released at once. A held lock, a `LOCK` entry that isn't a regular file (FIFO, directory, socket, device or symlink; never followed), or a `LOCK` or folder that can't be opened (anything but gone), is `busy` too. If `/proc` can't be listed it replies `os-error` and deletes nothing. A process may still open a file between the scan and the delete; the widget asks only after the site's views and profile are gone. Used by "Clear <site> data" after the site's profile is gone | `{"ok":true}`; `{"ok":false,"error":"busy"}` while a file in the folder is open |
+| `--web-data remove-site --store encrypted --applet N --generation G --site ID` | Deletes `applet-N-gG/site-<ID>` only (a symlink there is unlinked, never followed); a missing folder is success. Right before the delete it scans `/proc/<pid>/fd` and `/proc/<pid>/maps` of every process whose real, effective, saved and fs uids (the four `Uid:` fields of `/proc/<pid>/status`) all are the caller's; every other process (other users', and root's through sudo or a setuid program, which can read the folder anyway) is skipped, and so is any process whose fd folder, fd links or maps can't be read (vanished, non-dumpable, with file capabilities like kwin_wayland, or in another user namespace: a normal Plasma desktop always has some, review-4 H1). It replies `busy` and deletes nothing while any scanned process has a file in that folder open or mapped (resolved path equal to the folder or below it; a ` (deleted)` suffix is stripped once). Then, covering processes the scan can't see, it checks every entry named `LOCK` below the folder (Chromium's LevelDB lock; walked with directory fds, never following a link, at most 16 levels and 200000 entries, else `os-error`; 2.0 looks further, see [Desktop commands](#desktop-commands)). A regular file is opened `O_RDWR\|O_NOFOLLOW\|O_NONBLOCK` without creating it and gets a non-blocking `fcntl` write lock and then a non-blocking `flock`, each released at once. A held lock, a `LOCK` entry that isn't a regular file (FIFO, directory, socket, device or symlink; never followed), or a `LOCK` or folder that can't be opened (anything but gone), is `busy` too. If `/proc` can't be listed it replies `os-error` and deletes nothing. A process may still open a file between the scan and the delete; the widget asks only after the site's views and profile are gone. Used by "Clear <site> data" after the site's profile is gone | `{"ok":true}`; `{"ok":false,"error":"busy"}` while a file in the folder is open |
 | `--web-data remove --store encrypted --applet N [--keep G]` | Deletes this widget's `applet-N-g*` folders, except generation `G` when given; nothing there is success. Unchanged by per-site folders: deleting a generation folder deletes its `site-*` folders with it | `{"ok":true}` |
 | `--web-data purge` | Deletes the encrypted folder and `vault-keys/` for `scripts/install.sh --uninstall-web-data`, then the wallet entry when `vault-keys/` held a wallet slot, kwallet-query and qdbus6 are there and the wallet holds it; refuses while anything is mounted at the mountpoint or from the cipher directory (also checks `/run/user/<uid>`); runs no other tool | `{"ok":true,"removed":[...]}` with any of `"vault"`, `"vault-keys"`, `"wallet-entry"` in that order (empty when nothing was there) |
 
