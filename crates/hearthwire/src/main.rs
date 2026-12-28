@@ -378,6 +378,10 @@ fn run(args: &[std::ffi::OsString]) -> Outcome {
 }
 
 fn main() -> ExitCode {
+    // First of all, for every command: no other program of the user may look into a process
+    // that will hold tokens or prompts. A handle on its memory opened earlier would stay
+    // good (038 audit N1). As in 1.x a failure does not stop the run.
+    let _ = hw_core::tool::not_dumpable();
     // A panic prints one fixed line, never its payload (plan §2.5).
     std::panic::set_hook(Box::new(|_| {
         let _ = writeln!(std::io::stderr(), "{PANIC}");

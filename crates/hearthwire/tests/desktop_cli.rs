@@ -670,9 +670,103 @@ fn the_confirmed_http_sites() {
     assert_eq!(run(&["list"]), list(""));
 }
 
-/// `--prompts` holds the text of the prompts: before it reads any (here it still waits for
-/// the vault lock) no other program of the user can look into it. The kernel then keeps even
-/// the list of its open files from them. Its own reads of /proc go on.
+/// A pipe with no room left: the first byte written to it waits. (The handle that keeps it
+/// open, the child's end.)
+fn full_pipe(h: &Home, name: &str) -> (fs::File, Stdio) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: i32 = 0o4000;
+    let p = h.0.join(name);
+    assert!(Command::new("mkfifo").arg(&p).status().unwrap().success());
+    let mut open = fs::File::options();
+    open.read(true).write(true).custom_flags(O_NONBLOCK);
+    let mut keep = open.open(&p).unwrap();
+    for size in [4096, 1] {
+        while keep.write(&vec![b'x'; size]).is_ok() {}
+    }
+    let end = fs::File::options().write(true).open(&p).unwrap();
+    (keep, end.into())
+}
+
+/// Which of a process's memory, environment and open files its parent may look at.
+fn open_to_its_parent(pid: u32) -> Vec<&'static str> {
+    let denied = std::io::ErrorKind::PermissionDenied;
+    let p = PathBuf::from(format!("/proc/{pid}"));
+    let read = |name: &str| fs::File::open(p.join(name)).map(drop);
+    [
+        ("mem", read("mem")),
+        ("environ", read("environ")),
+        ("fd", fs::read_dir(p.join("fd")).map(drop)),
+    ]
+    .into_iter()
+    .filter(|(_, r)| !r.as_ref().is_err_and(|e| e.kind() == denied))
+    .map(|(name, _)| name)
+    .collect()
+}
+
+/// What its parent may look at of `child`, a process that waits for us, once that is `want`
+/// for a while (or after 4 seconds). The kernel hides every process for a moment while its
+/// program starts, so one look says nothing.
+fn settles(child: &mut std::process::Child, want: &[&str]) -> Vec<&'static str> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let mut same = 0;
+    loop {
+        let open = open_to_its_parent(child.id());
+        same = if open == want { same + 1 } else { 0 };
+        if same == 10 || std::time::Instant::now() > until {
+            // (An ended process shows nothing either.)
+            assert!(child.try_wait().unwrap().is_none(), "it did not wait");
+            return open;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Runs the helper up to its first output, which waits: nothing of it can be looked at.
+fn closed_at_its_reply(args: &[&str]) {
+    let h = Home::new();
+    let (out, err) = (full_pipe(&h, "out"), full_pipe(&h, "err"));
+    let mut child = h
+        .command(args, &[])
+        .stdout(out.1)
+        .stderr(err.1)
+        .spawn()
+        .unwrap();
+    assert_eq!(settles(&mut child, &[]), [""; 0], "{args:?}");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// No other program of the user, not even the parent, can look into the helper, whatever it
+/// was asked: the first thing it does, so also when its arguments are refused.
+#[test]
+fn no_run_can_be_looked_into() {
+    // An ordinary program can be (the test has teeth).
+    let mut plain = Command::new("sleep").arg("30").spawn().unwrap();
+    let all = ["mem", "environ", "fd"];
+    assert_eq!(settles(&mut plain, &all), all);
+    plain.kill().unwrap();
+    plain.wait().unwrap();
+    for args in [
+        &["--no-such-option"][..],
+        &["--detect"],
+        &["--install-info"],
+    ] {
+        closed_at_its_reply(args);
+    }
+}
+
+/// A usage run holds sign-in tokens: here its numbers are read and not yet printed.
+#[cfg(feature = "test-transport")]
+#[test]
+fn a_usage_run_cannot_be_looked_into() {
+    let scenario = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scenarios/claude_ok");
+    let fixtures = format!("--test-fixtures={}", scenario.display());
+    closed_at_its_reply(&["--json", &fixtures]);
+}
+
+/// `--prompts` holds the text of the prompts: closed before it reads any (here it still
+/// waits for the vault lock). Its own reads of /proc go on.
 #[test]
 fn a_prompts_run_cannot_be_looked_into() {
     let h = Home::new();
@@ -687,23 +781,29 @@ fn a_prompts_run_cannot_be_looked_into() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let fds = format!("/proc/{}/fd", child.id());
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
-    let mut hidden = false;
-    while !hidden && std::time::Instant::now() < until {
-        hidden =
-            fs::read_dir(&fds).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    // (An ended process shows nothing either.)
-    assert!(child.try_wait().unwrap().is_none(), "it did not wait");
+    assert_eq!(settles(&mut child, &[]), [""; 0]);
     drop(held);
     let out = child.wait_with_output().unwrap();
-    assert!(hidden, "its open files can be read");
     assert_eq!(out.status.code(), Some(0));
     // From the mount table.
     assert_eq!(out.stdout, (error("locked") + "\n").into_bytes());
     assert!(out.stderr.is_empty());
+}
+
+/// A program the helper starts is an ordinary one again: its /proc files are the user's.
+#[test]
+fn a_program_the_helper_starts_is_an_ordinary_one() {
+    let h = Home::new();
+    hyprctl(
+        &h,
+        "stat -c %u \"/proc/$$/environ\" >> \"$HOME/whose\"; exit 1",
+    );
+    let out = add_key(&h).output().unwrap();
+    assert_eq!(out.stdout, (error("os-error") + "\n").into_bytes());
+    let me = std::os::unix::fs::MetadataExt::uid(&fs::metadata(&h.0).unwrap());
+    let whose = fs::read_to_string(h.0.join("whose")).unwrap();
+    assert!(whose.lines().count() > 0);
+    assert!(whose.lines().all(|l| l == me.to_string()), "{whose}");
 }
 
 /// The chat folder is locked here: nothing is made, and no text box opens.

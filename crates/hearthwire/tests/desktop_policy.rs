@@ -101,6 +101,23 @@ fn one_probe_and_no_posix_lock_of_ours() {
     assert_eq!(probe.matches("fcntl_lock(").count(), 2);
 }
 
+/// The helper closes itself to the user's other programs before it does anything else, for
+/// every command and only there: a handle on its memory opened earlier would stay good.
+#[test]
+fn not_dumpable_comes_first() {
+    let all = sources();
+    let of = |name: &str| &all.iter().find(|(n, _)| n == name).unwrap().1;
+    let (_, main) = of("hearthwire/src/main.rs").split_once("fn main(").unwrap();
+    let (_, body) = main.split_once('{').unwrap();
+    let first = body.split_once(';').unwrap().0;
+    let first: String = first.split_whitespace().collect();
+    assert_eq!(first, "let_=hw_core::tool::not_dumpable()");
+    assert_eq!(
+        uses(&all, "not_dumpable("),
+        ["hearthwire/src/main.rs", "hw-sys/src/lib.rs"]
+    );
+}
+
 /// 1.x test_argv_never_chooses_the_front_end: one variable, read in one place, and no
 /// option that names it.
 #[test]

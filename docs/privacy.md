@@ -839,7 +839,9 @@ the widget's configuration (that file is readable by other users here).
 - To show them, the helper reads the files and hands the text to the widget
   (`--prompts list`): this is the one place where your text passes through the
   helper process, in memory only, never to disk or logs. Meanwhile other
-  programs of yours can't attach to that process or read its memory. The widget keeps
+  programs of yours can't attach to that process or read its memory (with the
+  2.0 helper this holds for every run, also those that hold sign-in tokens; it
+  does not protect the sign-in files themselves). The widget keeps
   that copy in Plasma's memory and drops it as soon as the folder is locked.
 - With Ollama, a prompt is put into the message box (nothing is sent until
   Send), and a saved personality can be made a model's default. On a web site
@@ -1387,7 +1389,7 @@ It does not protect against:
   (core size limit 0, which its Qt WebEngine processes inherit), as
   `hearthwire-askpass` and the helper's encrypted-folder worker do. The
   helper itself, also when the widget starts it, sets its core size limit to
-  0 (soft and hard) first thing, so a helper run never dumps core. The
+  0 (soft and hard) at the start, so a helper run never dumps core. The
   setting still covers Ollama and the rest of your system.
 - Text you copy is handled by your clipboard manager. If Klipper (or another
   clipboard manager) keeps its history across sessions, copied chat text

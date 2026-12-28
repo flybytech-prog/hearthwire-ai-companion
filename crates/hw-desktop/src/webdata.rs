@@ -9,8 +9,9 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
+use std::time::Duration;
 
-use hw_core::dirops::{self, How};
+use hw_core::dirops::{self, How, Listing};
 use hw_core::storage::{Access, Owner, PrivateDir};
 
 use crate::backuprules::{WEB_SITES, is_user_site_id};
@@ -23,9 +24,21 @@ const WEB_DIR: &str = "web";
 const SITE_PREFIX: &str = "site-";
 /// The built-in sites and 200 added ones.
 const MAX_SITE_IDS: usize = 207;
-/// Deeper folders or more entries than any browser profile has: nothing is deleted.
-const MAX_LOCK_DEPTH: usize = 16;
-const MAX_LOCK_ENTRIES: usize = 200_000;
+/// How far the lock probe looks; beyond that nothing is deleted. The site's page decides how
+/// much there is, so the limits are far above any real profile (1.x: 16 levels and 200,000
+/// entries, 038 audit L1); the time is what ends the walk of a slow or endless folder.
+struct Limits {
+    depth: usize,
+    entries: usize,
+    time: Duration,
+}
+
+const LOCK_LIMITS: Limits = Limits {
+    // What `remove_tree` can delete, the site's own folder being its first level.
+    depth: dirops::MAX_TREE_DEPTH - 1,
+    entries: 2_000_000,
+    time: Duration::from_secs(30),
+};
 
 /// A chat web site's id: a built-in one, or an added site's (`Ollama` is no web site).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,7 +130,7 @@ fn go(op: &Operation, env: &Env, places: &Places, sys: &dyn Sys) -> Res<J> {
         }
         Operation::RemoveSite(c, site) => {
             if let Some(dir) = container(root, *c)? {
-                remove_site(&vault, *c, &dir, site, &places.proc, env.owner)?;
+                remove_site(&vault, *c, &dir, site, places, sys)?;
             }
         }
         Operation::Remove { applet, keep } => remove(root, *applet, *keep)?,
@@ -225,21 +238,21 @@ fn remove_site(
     c: Container,
     dir: &PrivateDir,
     site: &Site,
-    proc: &Path,
-    owner: Owner,
+    places: &Places,
+    sys: &dyn Sys,
 ) -> Res<()> {
     let name = site.folder();
     if is_real_folder(dir, &name)? {
         // The site's page can be gone while its database is still being written. Deleting
         // then would leave the old store writing on: refuse, and the front end asks again.
         let path = vaultmount::resolved(&vault.path.join(WEB_DIR).join(c.name()), dir)?;
-        if in_use(&path.join(&name), proc, owner)? {
+        if in_use(&path.join(&name), &places.proc, dir.owner())? {
             return refuse("busy");
         }
         // As close to the delete as possible: the databases' own locks show a store still
         // open in a process whose files /proc hides.
         if let Some(folder) = dir.child(&name, Access::Read)?
-            && locks_held(folder, MAX_LOCK_DEPTH, MAX_LOCK_ENTRIES)?
+            && locks_held(folder, &LOCK_LIMITS, sys)?
         {
             return refuse("busy");
         }
@@ -324,39 +337,51 @@ fn in_use(folder: &Path, proc: &Path, owner: Owner) -> Res<bool> {
 /// `<database>/LOCK` locked while the database is open, whoever may see the process.
 ///
 /// Anything odd counts as held: a `LOCK` that is no regular file or cannot be opened, a
-/// folder that cannot be read. Only what vanished meanwhile does not.
-fn locks_held(folder: PrivateDir, max_depth: usize, max_entries: usize) -> Res<bool> {
+/// folder that cannot be read. Only what vanished meanwhile does not. At a limit nobody
+/// knows: `os-error`, never "free". One descriptor per level and no list of the entries.
+fn locks_held(folder: PrivateDir, limits: &Limits, sys: &dyn Sys) -> Res<bool> {
+    let until = sys.mono() + limits.time;
     let mut seen = 0;
-    let mut pending = vec![(folder, 0)];
-    while let Some((dir, depth)) = pending.pop() {
-        let Ok(entries) = dir.entries() else {
-            return Ok(true);
+    let Ok(top) = folder.list() else {
+        return Ok(true);
+    };
+    // The folder being listed and those above it.
+    let mut open = vec![top];
+    loop {
+        let level = open.len();
+        let Some(dir) = open.last_mut() else {
+            return Ok(false);
         };
-        seen += entries.len();
-        if seen > max_entries {
+        let e = match dir.next_entry() {
+            Some(Ok(e)) => e,
+            Some(Err(_)) => return Ok(true),
+            None => {
+                open.pop();
+                continue;
+            }
+        };
+        seen += 1;
+        if seen > limits.entries || sys.mono() > until {
             return Err(OS_ERROR);
         }
-        for e in entries {
-            if e.name == "LOCK" {
-                if !e.is_file || lock_is_held(&dir) {
-                    return Ok(true);
-                }
-            } else if e.is_dir {
-                if depth >= max_depth {
-                    return Err(OS_ERROR);
-                }
-                match dir.open_dir_os(&e.name) {
-                    Ok(d) => pending.push((d, depth + 1)),
-                    Err(x) if x.kind() == io::ErrorKind::NotFound => {}
-                    Err(_) => return Ok(true),
-                }
+        if e.name == "LOCK" {
+            if !e.is_file || lock_is_held(dir) {
+                return Ok(true);
+            }
+        } else if e.is_dir {
+            if level > limits.depth {
+                return Err(OS_ERROR);
+            }
+            match dir.open_dir_os(&e.name) {
+                Ok(d) => open.push(d),
+                Err(x) if x.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return Ok(true),
             }
         }
     }
-    Ok(false)
 }
 
-fn lock_is_held(dir: &PrivateDir) -> bool {
+fn lock_is_held(dir: &Listing) -> bool {
     match dir.open_at("LOCK", How::ReadWrite) {
         Ok(f) => !dirops::meta(&f).is_ok_and(|m| m.is_file()) || dirops::is_locked(&f),
         Err(e) => e.kind() != io::ErrorKind::NotFound,

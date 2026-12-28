@@ -18,7 +18,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
@@ -101,7 +101,7 @@ const COMMON: OFlags = OFlags::NOFOLLOW
     .union(OFlags::NONBLOCK);
 
 /// The deepest folder nesting `remove_tree` deletes (each level holds one descriptor).
-const MAX_TREE_DEPTH: usize = 512;
+pub const MAX_TREE_DEPTH: usize = 512;
 
 fn checked(name: &str) -> io::Result<()> {
     plain_name(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
@@ -215,24 +215,12 @@ impl PrivateDir {
     }
 
     fn stat_os(&self, name: &OsStr) -> io::Result<Option<Meta>> {
-        match rustix::fs::statat(self.fd(), name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(st) => Ok(Some(Meta::of(&st))),
-            Err(Errno::NOENT) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        stat_in(self.fd().as_fd(), name)
     }
 
     /// Opens `name` (module rules). Nothing is checked but the name: look at `meta`.
     pub fn open_at(&self, name: &str, how: How) -> io::Result<File> {
-        checked(name)?;
-        let (flags, mode) = match how {
-            How::Read => (OFlags::RDONLY, 0),
-            How::ReadWrite => (OFlags::RDWR, 0),
-            How::Lock => (OFlags::RDWR | OFlags::CREATE, FILE_MODE),
-            How::New => (OFlags::RDWR | OFlags::CREATE | OFlags::EXCL, FILE_MODE),
-        };
-        let fd = rustix::fs::openat(self.fd(), name, flags | COMMON, Mode::from_raw_mode(mode))?;
-        Ok(File::from(fd))
+        open_in(self.fd().as_fd(), name, how)
     }
 
     /// A new file `name` with `data` at exactly `mode`, fsynced; removed again on a failure.
@@ -314,36 +302,22 @@ impl PrivateDir {
     pub fn entries(&self) -> io::Result<Vec<Entry>> {
         let mut out = Vec::new();
         for e in rustix::fs::Dir::read_from(self.fd())? {
-            let e = e?;
-            let raw = e.file_name().to_bytes();
-            if raw == b"." || raw == b".." {
-                continue;
-            }
-            let name = OsString::from_vec(raw.to_vec());
-            let kind = match e.file_type() {
-                FileType::Unknown => self.stat_os(&name)?.map(|m| m.kind()),
-                k => Some(k),
-            };
-            out.push(Entry {
-                is_dir: kind == Some(FileType::Directory),
-                is_file: kind == Some(FileType::RegularFile),
-                name,
-            });
+            out.extend(entry(self.fd().as_fd(), &e?)?);
         }
         Ok(out)
+    }
+
+    /// The entries one by one (`Listing`).
+    pub fn list(self) -> io::Result<Listing> {
+        let owner = self.owner();
+        let stream = rustix::fs::Dir::new(self.into_fd())?;
+        Ok(Listing { stream, owner })
     }
 
     /// Opens the folder `name` of ours below this one for reading, whatever its bytes are
     /// (a listing's name); never through a link, never changed.
     pub fn open_dir_os(&self, name: &OsStr) -> io::Result<Self> {
-        single(name)?;
-        let fd = rustix::fs::openat(
-            self.fd(),
-            name,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        Ok(Self::from_checked(fd, self.owner()))
+        open_dir_in(self.fd().as_fd(), name, self.owner())
     }
 
     /// Deletes `name` and everything below it (1.x `webdata.remove_entry`): a link is
@@ -423,6 +397,89 @@ impl PrivateDir {
             .map_err(|_| KeyError::Io)?;
         Ok(Some(key))
     }
+}
+
+/// A folder of ours whose entries are read one by one: one descriptor and a small buffer,
+/// however many there are. For a folder whose size somebody else decides.
+#[derive(Debug)]
+pub struct Listing {
+    stream: rustix::fs::Dir,
+    owner: Owner,
+}
+
+impl Listing {
+    /// The next entry but `.` and `..`, any name; nothing is opened or followed.
+    pub fn next_entry(&mut self) -> Option<io::Result<Entry>> {
+        loop {
+            let e = match self.stream.read()? {
+                Ok(e) => e,
+                Err(e) => return Some(Err(e.into())),
+            };
+            let one = self.stream.fd().map_err(io::Error::from);
+            if let Some(e) = one.and_then(|fd| entry(fd, &e)).transpose() {
+                return Some(e);
+            }
+        }
+    }
+
+    /// As `PrivateDir::open_at`.
+    pub fn open_at(&self, name: &str, how: How) -> io::Result<File> {
+        open_in(self.stream.fd()?, name, how)
+    }
+
+    /// As `PrivateDir::open_dir_os`, for listing it.
+    pub fn open_dir_os(&self, name: &OsStr) -> io::Result<Self> {
+        open_dir_in(self.stream.fd()?, name, self.owner)?.list()
+    }
+}
+
+/// A listed entry of the folder `dir`, `None` for `.` and `..`.
+fn entry(dir: BorrowedFd<'_>, e: &rustix::fs::DirEntry) -> io::Result<Option<Entry>> {
+    let raw = e.file_name().to_bytes();
+    if raw == b"." || raw == b".." {
+        return Ok(None);
+    }
+    let name = OsString::from_vec(raw.to_vec());
+    let kind = match e.file_type() {
+        FileType::Unknown => stat_in(dir, &name)?.map(|m| m.kind()),
+        k => Some(k),
+    };
+    Ok(Some(Entry {
+        is_dir: kind == Some(FileType::Directory),
+        is_file: kind == Some(FileType::RegularFile),
+        name,
+    }))
+}
+
+fn stat_in(dir: BorrowedFd<'_>, name: &OsStr) -> io::Result<Option<Meta>> {
+    match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) => Ok(Some(Meta::of(&st))),
+        Err(Errno::NOENT) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn open_in(dir: BorrowedFd<'_>, name: &str, how: How) -> io::Result<File> {
+    checked(name)?;
+    let (flags, mode) = match how {
+        How::Read => (OFlags::RDONLY, 0),
+        How::ReadWrite => (OFlags::RDWR, 0),
+        How::Lock => (OFlags::RDWR | OFlags::CREATE, FILE_MODE),
+        How::New => (OFlags::RDWR | OFlags::CREATE | OFlags::EXCL, FILE_MODE),
+    };
+    let fd = rustix::fs::openat(dir, name, flags | COMMON, Mode::from_raw_mode(mode))?;
+    Ok(File::from(fd))
+}
+
+fn open_dir_in(dir: BorrowedFd<'_>, name: &OsStr, owner: Owner) -> io::Result<PrivateDir> {
+    single(name)?;
+    let fd = rustix::fs::openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    Ok(PrivateDir::from_checked(fd, owner))
 }
 
 /// Why `read_key` gave no key.
