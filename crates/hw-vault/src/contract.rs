@@ -23,10 +23,10 @@ pub const GOCRYPTFS_V2: &str = "gocryptfs-v2";
 pub const CONF_FILE: &str = "gocryptfs.conf";
 /// What gocryptfs writes first, then renames to `CONF_FILE`.
 pub const CONF_TEMP: &str = "gocryptfs.conf.tmp";
-/// Everything `-init` puts into an empty folder.
-pub const INIT_FILES: [&str; 3] = [CONF_TEMP, CONF_FILE, "gocryptfs.diriv"];
 /// Holds only the exit status of the current-passphrase dialog.
 pub const PASSWD_MARKER: &str = "passwd.status";
+/// What the relay writes first, then renames to `PASSWD_MARKER`.
+pub const MARKER_TEMP: &str = "passwd.status.tmp";
 
 pub const VERSION: &str = "-version";
 const VERSION_PREFIX: &[u8] = b"gocryptfs v";

@@ -127,6 +127,8 @@ fn the_vault_code_reads_no_pipe() {
     assert_eq!(count("writer"), 3);
     assert_eq!(count("read_capped"), 1);
     assert_eq!(count(".kit.start("), 1);
+    // `is_new`: the version line, checked too.
+    assert_eq!(count("kit.run("), 1);
     let flow = &ours.iter().find(|(n, _)| n.ends_with("flow.rs")).unwrap().1;
     let (_, begin) = flow.split_once("fn begin(").unwrap();
     let begin = &begin[..begin.find("\n    }").unwrap()];

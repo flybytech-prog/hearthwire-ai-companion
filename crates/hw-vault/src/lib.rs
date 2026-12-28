@@ -16,7 +16,7 @@
 //!   the one check of the workspace).
 //!
 //! The key slots (KDE Wallet, Secret Service) are the next slice: every command for one is
-//! refused with `not-yet`, and so is `destroy` while a slot file is there.
+//! refused with `not-yet`, and so are `create` and `destroy` while a slot file is there.
 #![forbid(unsafe_code)]
 
 mod contract;
@@ -24,7 +24,7 @@ mod flow;
 mod relay;
 mod worker;
 
-pub use flow::{Kit, Operation, Proc, run};
+pub use flow::{Operation, run};
 pub use relay::{RELAY_ARGUMENT, relay};
 pub use worker::{WORKER_ARGUMENT, Worker, front, worker_of};
 

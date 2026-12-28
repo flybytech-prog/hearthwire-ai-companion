@@ -21,7 +21,7 @@ use hw_core::storage::{Access, FILE_MODE, Owner, PrivateDir};
 use hw_core::tool;
 use hw_desktop::frontend::{self, ASKPASS_PATH, Mode};
 
-use crate::contract::{PASSWD_MARKER, current_dialog, is_dialog, is_marker};
+use crate::contract::{MARKER_TEMP, PASSWD_MARKER, current_dialog, is_dialog, is_marker};
 
 pub const RELAY_ARGUMENT: &str = "--vault-relay";
 
@@ -69,16 +69,15 @@ fn publish(marker: &OsStr, status: u8) -> bool {
     let Ok(Some(dir)) = PrivateDir::open(folder, &[], Access::Read, Owner::current()) else {
         return false;
     };
-    let temporary = format!("{PASSWD_MARKER}.tmp");
     if dir
-        .create_at(&temporary, status.to_string().as_bytes(), FILE_MODE)
+        .create_at(MARKER_TEMP, status.to_string().as_bytes(), FILE_MODE)
         .is_err()
     {
         return false;
     }
-    let done = dir.rename_at(&temporary, PASSWD_MARKER).is_ok();
+    let done = dir.rename_at(MARKER_TEMP, PASSWD_MARKER).is_ok();
     if !done {
-        let _ = dir.unlink_at(&temporary);
+        let _ = dir.unlink_at(MARKER_TEMP);
     }
     done
 }
