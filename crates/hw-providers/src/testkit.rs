@@ -230,3 +230,26 @@ pub fn accounts(
         None,
     )
 }
+
+/// Runs the test `name` (its full path) alone in a new process of this test binary and
+/// returns true; in that process it returns false and the test's body goes on. For a test
+/// that looks whether a lock is free: a child another test starts holds every open lock
+/// file of this process from its fork to its exec, so the lock looks taken although its
+/// owner closed it.
+pub fn in_own_process(name: &str) -> bool {
+    const INSIDE: &str = "HW_TEST_OWN_PROCESS";
+    if std::env::var_os(INSIDE).is_some_and(|v| v == name) {
+        return false;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--test-threads=1", "--nocapture"])
+        .env(INSIDE, name)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && said.contains("test result: ok. 1 passed"),
+        "{name}, alone in its process:\n{said}"
+    );
+    true
+}
