@@ -2,7 +2,8 @@
 //! shapes, prompts and exit codes are in this file and nowhere else.
 //!
 //! `check` runs before every start and takes only the shapes built here. It does not trust
-//! the caller: it compares the arguments themselves.
+//! the caller: it compares the arguments themselves. The KDE Wallet tools have their own
+//! contract, walletcontract.rs, asked from here.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -12,6 +13,7 @@ use hw_desktop::base::{OS_ERROR, Res};
 use hw_desktop::frontend::{ASKPASS_PATH, Mode};
 
 use crate::relay::RELAY_ARGUMENT;
+use crate::walletcontract;
 
 pub const GOCRYPTFS: &str = "gocryptfs";
 pub const FUSERMOUNT: &str = "fusermount3";
@@ -29,6 +31,7 @@ pub const PASSWD_MARKER: &str = "passwd.status";
 pub const MARKER_TEMP: &str = "passwd.status.tmp";
 
 pub const VERSION: &str = "-version";
+const CONFIG: &str = "-config";
 const VERSION_PREFIX: &[u8] = b"gocryptfs v";
 const MINIMUM_MAJOR: u64 = 2;
 
@@ -47,6 +50,10 @@ pub enum Phase {
     Init,
     Mount,
     Passwd,
+    /// A mount with a key slot: `-config`, and the key from KDE Wallet.
+    SlotMount,
+    /// `-passwd` on the staged copy of the config; the new key comes from stdin.
+    Rekey,
 }
 
 impl Phase {
@@ -54,14 +61,22 @@ impl Phase {
     fn flags(self) -> &'static [&'static str] {
         match self {
             Self::Init => &["-init", "-q"],
-            Self::Mount => &["-q", "-nosyslog"],
-            Self::Passwd => &["-passwd", "-q"],
+            Self::Mount | Self::SlotMount => &["-q", "-nosyslog"],
+            Self::Passwd | Self::Rekey => &["-passwd", "-q"],
         }
     }
 
     /// Its folders: the cipher folder, and the mountpoint.
     fn positionals(self) -> usize {
-        if self == Self::Mount { 2 } else { 1 }
+        match self {
+            Self::Mount | Self::SlotMount => 2,
+            Self::Init | Self::Passwd | Self::Rekey => 1,
+        }
+    }
+
+    /// Whether it works on another config than the folder's own.
+    fn has_config(self) -> bool {
+        matches!(self, Self::SlotMount | Self::Rekey)
     }
 }
 
@@ -73,16 +88,22 @@ pub const EXIT_CANCELLED: i32 = 9;
 pub const EXIT_NOT_EMPTY: i32 = 6;
 
 /// The reply code for an exit code other than 0 (`-1`: a signal ended it). 9 is a cancelled
-/// dialog, and an empty passphrase.
+/// dialog, and an empty passphrase; with a slot the wallet's answer failed or was empty, and
+/// 12 is a key that does not fit the slot.
 pub fn exit_error(phase: Phase, code: i32) -> &'static str {
     match (phase, code) {
+        (Phase::SlotMount, 9) => "wallet-failed",
+        (Phase::SlotMount, 11) => "not-set-up",
+        (Phase::SlotMount, 12) => "wallet-mismatch",
         (_, EXIT_CANCELLED) => "cancelled",
         (Phase::Init, 6) => "exists",
         (Phase::Init, _) => "init-failed",
         (_, 6 | 11) => "absent",
         (_, 12) => "wrong-passphrase",
-        (Phase::Mount, _) => "mount-failed",
+        (Phase::Mount | Phase::SlotMount, _) => "mount-failed",
         (Phase::Passwd, _) => "os-error",
+        // 24: something is in the way of what it writes first.
+        (Phase::Rekey, _) => "wallet-write-failed",
     }
 }
 
@@ -97,14 +118,18 @@ fn dialog(program: &Path, kind: &str, prompt: &str) -> Vec<OsString> {
     argv(program, ["--title", TITLE, kind, prompt].map(OsStr::new))
 }
 
-/// gocryptfs with its dialog, one `-extpass` per word (then it never splits at spaces).
+/// gocryptfs with what it asks, one `-extpass` per word (then it never splits at spaces).
 fn gocryptfs(
     program: &Path,
-    flags: &[&str],
+    phase: Phase,
+    config: Option<&Path>,
     extpass: &[OsString],
     dirs: &[&Path],
 ) -> Vec<OsString> {
-    let mut out = argv(program, flags.iter().map(OsStr::new));
+    let mut out = argv(program, phase.flags().iter().map(OsStr::new));
+    if let Some(config) = config {
+        out.extend([CONFIG.into(), config.as_os_str().to_owned()]);
+    }
     for word in extpass {
         out.push("-extpass".into());
         out.push(word.clone());
@@ -116,12 +141,12 @@ fn gocryptfs(
 /// `-q`: without it `-init` prints the master key.
 pub fn init(program: &Path, box_: &Path, cipher: &Path) -> Vec<OsString> {
     let ask = dialog(box_, "--newpassword", PROMPT_CREATE);
-    gocryptfs(program, Phase::Init.flags(), &ask, &[cipher])
+    gocryptfs(program, Phase::Init, None, &ask, &[cipher])
 }
 
 pub fn mount(program: &Path, box_: &Path, cipher: &Path, mountpoint: &Path) -> Vec<OsString> {
     let ask = dialog(box_, "--password", PROMPT_UNLOCK);
-    gocryptfs(program, Phase::Mount.flags(), &ask, &[cipher, mountpoint])
+    gocryptfs(program, Phase::Mount, None, &ask, &[cipher, mountpoint])
 }
 
 /// Its dialog is run by the relay (`own`: this program), which says when it is closed.
@@ -134,10 +159,29 @@ pub fn passwd(
 ) -> Vec<OsString> {
     let mut ask = argv(own, [OsStr::new(RELAY_ARGUMENT), marker.as_os_str()]);
     ask.extend(current_dialog(box_));
-    gocryptfs(program, Phase::Passwd.flags(), &ask, &[cipher])
+    gocryptfs(program, Phase::Passwd, None, &ask, &[cipher])
 }
 
-/// The dialog the relay runs, and the only one.
+/// Mounts with the slot `config`; gocryptfs itself runs `read`, the wallet's read of the key.
+pub fn slot_mount(
+    program: &Path,
+    config: &Path,
+    read: &[OsString],
+    cipher: &Path,
+    mountpoint: &Path,
+) -> Vec<OsString> {
+    let dirs = [cipher, mountpoint];
+    gocryptfs(program, Phase::SlotMount, Some(config), read, &dirs)
+}
+
+/// Gives the copy `config` the key that comes from its stdin; the dialog asks for the
+/// current passphrase.
+pub fn rekey(program: &Path, config: &Path, box_: &Path, cipher: &Path) -> Vec<OsString> {
+    let ask = current_dialog(box_);
+    gocryptfs(program, Phase::Rekey, Some(config), &ask, &[cipher])
+}
+
+/// The dialog of a change (run by the relay) and of a set-up.
 pub fn current_dialog(box_: &Path) -> Vec<OsString> {
     dialog(box_, "--password", PROMPT_CURRENT)
 }
@@ -184,8 +228,20 @@ fn absolute(word: &OsStr) -> bool {
     Path::new(word).is_absolute()
 }
 
-/// Whether `ask` is the dialog command of `phase`, word for word.
+/// What only the caller can say about an argv.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Known<'a> {
+    /// This program's path, where the relay is expected.
+    pub own: Option<&'a Path>,
+    /// The one config `-config` may name.
+    pub config: Option<&'a Path>,
+}
+
+/// Whether `ask` is what `phase` gets its passphrase or key from, word for word.
 fn is_extpass(phase: Phase, ask: &[OsString], mode: Mode, own: Option<&Path>) -> bool {
+    if phase == Phase::SlotMount {
+        return mode == Mode::Plasma && walletcontract::is_unlock_read(ask);
+    }
     let ask = if phase == Phase::Passwd {
         // The relay: this very program, its fixed argument and the marker.
         match (ask, own) {
@@ -205,8 +261,8 @@ fn is_extpass(phase: Phase, ask: &[OsString], mode: Mode, own: Option<&Path>) ->
     let program = Path::new(program);
     let want = match phase {
         Phase::Init => dialog(program, "--newpassword", PROMPT_CREATE),
-        Phase::Mount => dialog(program, "--password", PROMPT_UNLOCK),
-        Phase::Passwd => current_dialog(program),
+        Phase::Mount | Phase::SlotMount => dialog(program, "--password", PROMPT_UNLOCK),
+        Phase::Passwd | Phase::Rekey => current_dialog(program),
     };
     ask == want
 }
@@ -216,26 +272,37 @@ pub fn is_marker(path: &OsStr) -> bool {
     absolute(path) && Path::new(path).file_name() == Some(OsStr::new(PASSWD_MARKER))
 }
 
-fn is_gocryptfs(args: &[OsString], mode: Mode, own: Option<&Path>) -> bool {
+fn is_gocryptfs(args: &[OsString], mode: Mode, known: Known) -> bool {
     if args == [VERSION] {
         return true;
     }
     let has = |flag: &str| args.iter().any(|a| a == flag);
-    let phase = if has("-init") {
-        Phase::Init
-    } else if has("-passwd") {
-        Phase::Passwd
-    } else {
-        Phase::Mount
+    // Another config never goes with `-init`: that phase does not know the word.
+    let phase = match (has("-init"), has("-passwd"), has(CONFIG)) {
+        (true, _, _) => Phase::Init,
+        (_, true, false) => Phase::Passwd,
+        (_, true, true) => Phase::Rekey,
+        (_, _, false) => Phase::Mount,
+        (_, _, true) => Phase::SlotMount,
     };
-    let (mut ask, mut dirs) = (Vec::new(), 0);
+    let (mut ask, mut dirs, mut configs) = (Vec::new(), 0, 0);
     let mut rest = args.iter();
     while let Some(word) = rest.next() {
+        if dirs > 0 && !absolute(word) {
+            return false; // The folders come last.
+        }
         if word == "-extpass" {
             match rest.next() {
                 Some(value) if !single_dash(value) => ask.push(value.clone()),
                 _ => return false,
             }
+        } else if word == CONFIG {
+            // The slot this run computed, or its copy.
+            let want = known.config.map(Path::as_os_str);
+            if want.is_none() || rest.next().map(OsString::as_os_str) != want {
+                return false;
+            }
+            configs += 1;
         } else if word.as_bytes().starts_with(b"-") {
             if !phase.flags().iter().any(|f| word == f) {
                 return false;
@@ -246,14 +313,15 @@ fn is_gocryptfs(args: &[OsString], mode: Mode, own: Option<&Path>) -> bool {
             return false;
         }
     }
-    dirs == phase.positionals() && is_extpass(phase, &ask, mode, own)
+    dirs == phase.positionals()
+        && configs == usize::from(phase.has_config())
+        && is_extpass(phase, &ask, mode, known.own)
 }
 
 /// Refuses every argv that is not one of this contract's shapes for this front end: other
-/// programs, other flags (key material, mount options, `-config` until there are key slots),
-/// another dialog or prompt. `allow_` is refused in every word but a dialog's. `own` is this
-/// program's path where the relay is expected.
-pub fn check(argv: &[OsString], mode: Mode, own: Option<&Path>) -> Res<()> {
+/// programs, other flags (key material, mount options, another `-config`), another dialog,
+/// prompt or wallet entry. `allow_` is refused in every word but an `-extpass` one's.
+pub fn check(argv: &[OsString], mode: Mode, known: Known) -> Res<()> {
     let Some((program, args)) = argv.split_first() else {
         return Err(OS_ERROR);
     };
@@ -268,16 +336,28 @@ pub fn check(argv: &[OsString], mode: Mode, own: Option<&Path>) -> Res<()> {
     let name = Path::new(program).file_name().and_then(OsStr::to_str);
     let fits = absolute(program)
         && match name {
-            Some(GOCRYPTFS) => is_gocryptfs(args, mode, own),
+            Some(GOCRYPTFS) => is_gocryptfs(args, mode, known),
             Some(FUSERMOUNT) => {
                 matches!(args, [flag, point] if flag == "-u" && absolute(point))
             }
             Some(KDIALOG | ASKPASS) => {
                 is_dialog(program, mode) && argv == new_dialog(Path::new(program))
             }
-            _ => false,
+            // The app never uses KDE Wallet.
+            _ => mode == Mode::Plasma && walletcontract::fits(argv),
         };
     if fits { Ok(()) } else { Err(OS_ERROR) }
+}
+
+/// The same for a start whose output is taken: only the version line and qdbus6's answers.
+/// What kwallet-query and openssl print may be the key.
+pub fn check_question(argv: &[OsString], mode: Mode) -> Res<()> {
+    check(argv, mode, Known::default())?;
+    let is_version = matches!(argv, [_, word] if word == VERSION);
+    match argv.first() {
+        Some(program) if is_version || walletcontract::is_qdbus(program) => Ok(()),
+        _ => Err(OS_ERROR),
+    }
 }
 
 #[cfg(test)]

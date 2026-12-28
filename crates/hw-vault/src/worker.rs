@@ -18,7 +18,7 @@ use hw_core::tool::{self, Again, Call, Done, Step};
 use hw_desktop::base::{Linux, STOPPED, Sys, error_reply};
 use hw_desktop::frontend;
 
-use crate::flow::{Ends, Kit, Proc};
+use crate::programs::{Ends, Kit, Proc};
 
 pub const WORKER_ARGUMENT: &str = "--vault-worker";
 

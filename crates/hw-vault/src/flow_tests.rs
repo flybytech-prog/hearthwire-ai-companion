@@ -5,11 +5,17 @@ use std::cell::Cell;
 use std::os::unix::fs::symlink;
 
 use super::*;
-use crate::testkit::{NEW, OLD, Rig, Unmount, World, chmod, mode, names, write};
-use Operation::{ChangePassphrase, Create, Destroy, Lock, Slot, Status, Unlock};
+use crate::programs::{FINISH, LOOK};
+use crate::testkit::{
+    NEW, OLD, Rig, Unmount, Watch, World, at_every_look, chmod, mode, names, run_with, write,
+};
+use Operation::{
+    AddKey, AutoUnlock, ChangePassphrase, Create, Destroy, Lock, RemoveKey, Status, Unlock,
+    UnlockWallet,
+};
 
-const LOCKED: &str = r#"{"ok":true,"state":"locked","wallet":"unavailable"}"#;
-const UNLOCKED: &str = r#"{"ok":true,"state":"unlocked","wallet":"unavailable"}"#;
+const LOCKED: &str = r#"{"ok":true,"state":"locked","wallet":"unavailable","missing":["kwallet-query","qdbus6","openssl"]}"#;
+const UNLOCKED: &str = r#"{"ok":true,"state":"unlocked","wallet":"unavailable","missing":["kwallet-query","qdbus6","openssl"]}"#;
 const ABSENT: &str = r#"{"ok":true,"state":"absent"}"#;
 const DAMAGED: &str = r#"{"ok":true,"state":"damaged"}"#;
 
@@ -194,46 +200,6 @@ fn an_exit_19_with_a_mount_there_is_busy() {
     assert_eq!(std::fs::read_to_string(r.root.join("table")).unwrap(), line);
 }
 
-/// A fake whose every wait, and every look at the stop flag, is watched.
-struct Watch<'a>(&'a crate::testkit::Fake, &'a dyn Fn());
-
-impl Sys for Watch<'_> {
-    fn unix(&self) -> i64 {
-        self.0.unix()
-    }
-    fn mono(&self) -> Duration {
-        self.0.mono()
-    }
-    fn sleep(&self, d: Duration) {
-        self.0.sleep(d);
-        (self.1)();
-    }
-    fn stopped(&self) -> bool {
-        (self.1)();
-        self.0.stopped()
-    }
-    fn run(&self, call: Call<'_>) -> Done {
-        self.0.run(call)
-    }
-}
-
-impl Kit for Watch<'_> {
-    fn start(
-        &self,
-        argv: &[OsString],
-        env: &[(OsString, OsString)],
-        ends: Ends,
-    ) -> Option<Box<dyn Proc>> {
-        self.0.start(argv, env, ends)
-    }
-    fn own_path(&self) -> Option<PathBuf> {
-        self.0.own_path()
-    }
-    fn lstat(&self, path: &Path) -> Option<Meta> {
-        self.0.lstat(path)
-    }
-}
-
 /// The stand-in itself checks that the mountpoint is 0700 and empty when it is started.
 #[test]
 fn the_mountpoint_is_sealed_whenever_nothing_is_mounted() {
@@ -334,23 +300,24 @@ fn a_folder_without_its_config_is_damaged() {
     assert_eq!(r.say(Status), ABSENT);
 }
 
-/// A finished gocryptfs is not believed: only the mount table is, and what is not ours in
-/// it does not stay.
+/// A finished gocryptfs is not believed: only the mount table is. A mount of our folder that
+/// fails the check does not stay; a stranger's is not ours to take down.
 #[test]
 fn a_mount_that_is_not_verified_is_taken_down() {
-    for (from, to) in [
-        ("fuse.gocryptfs", "fuse.other"),
-        ("data/hearthwire/vault", "data/other/vault"),
-        ("rw,user_id", "rw,allow_other,user_id"),
-        ("rw,nosuid", "rw,allow_root"),
-        ("user_id=", "user_id=9"),
+    for (from, to, theirs) in [
+        ("fuse.gocryptfs", "fuse.other", true),
+        ("data/hearthwire/vault", "data/other/vault", true),
+        ("rw,user_id", "rw,allow_other,user_id", false),
+        ("rw,nosuid", "rw,allow_root", false),
+        ("user_id=", "user_id=9", false),
     ] {
         let r = Rig::new("unverified").locked();
         r.act().edit.set((from, to));
         assert_eq!(r.say(Unlock), "not-verified", "{to}");
-        assert_eq!(r.tools_run(), ["gocryptfs", "fusermount3"]);
-        assert!(!r.mounted());
-        assert_eq!(mode(&r.point()), 0o500);
+        assert_eq!(r.tools_run().len(), if theirs { 1 } else { 2 }, "{to}");
+        assert_eq!(r.mounted(), theirs, "{to}");
+        // Sealed only when nothing is mounted there.
+        assert_eq!(mode(&r.point()), if theirs { 0o700 } else { 0o500 });
     }
     // Not another file system.
     let mut r = Rig::new("same-device").locked();
@@ -578,50 +545,31 @@ fn destroy_deletes_the_folder_and_nothing_else() {
     assert_eq!(r.say(Status), ABSENT);
 }
 
-/// The slot's key is in the wallet: until 2.0 can remove it there, nothing goes.
+/// The app's own slot is the next slice: with a file of it there, nothing goes.
 #[test]
-fn destroy_refuses_while_a_slot_is_there() {
-    for app in [false, true] {
-        for slot in [
-            "wallet.conf",
-            "wallet.conf.old",
-            "wallet.conf.new",
-            "secret-service.conf",
-            "secret-service.conf.old",
-            "secret-service.conf.new",
-        ] {
-            let r = if app {
-                Rig::app("slot")
-            } else {
-                Rig::new("slot")
-            }
-            .locked();
-            write(&r.keys().join(slot), "x");
-            assert_eq!(r.say(Destroy), "not-yet", "{slot}");
-            assert!(r.keys().join(slot).exists());
-            assert!(r.cipher().join("abcdef").exists());
-        }
+fn destroy_in_the_app_refuses_while_its_slot_is_there() {
+    for slot in [
+        "secret-service.conf",
+        "secret-service.conf.old",
+        "secret-service.conf.new",
+    ] {
+        let r = Rig::app("slot").locked().with_slot();
+        write(&r.keys().join(slot), "x");
+        assert_eq!(r.say(Destroy), "not-yet", "{slot}");
+        assert!(r.keys().join(slot).exists() && r.cipher().join("abcdef").exists());
+        // Not even a folder of that name is passed over.
+        std::fs::remove_file(r.keys().join(slot)).unwrap();
+        std::fs::create_dir(r.keys().join(slot)).unwrap();
+        assert_eq!(r.say(Destroy), "not-yet", "{slot}");
+        assert!(r.asked().is_empty() && r.slot_works());
     }
-    // `create` would orphan the key the same way: refused before the dialog.
-    let r = Rig::new("slot-create");
-    write(&r.keys().join("wallet.conf"), "x");
-    assert_eq!(r.say(Create), "not-yet");
-    assert!(r.tools_run().is_empty() && !r.cipher().exists());
-    assert_eq!(names(&r.keys()), ["wallet.conf"]);
-    // A key folder that is a link: only the link goes.
-    let r = Rig::new("slot-link").locked();
-    write(&r.root.join("outside/wallet.conf"), "x");
-    symlink(r.root.join("outside"), r.keys()).unwrap();
-    assert_eq!(r.say(Destroy), "ok");
-    assert!(r.root.join("outside/wallet.conf").exists());
-    assert!(std::fs::symlink_metadata(r.keys()).is_err());
 }
 
 #[test]
-fn a_slot_command_does_nothing() {
-    for r in [Rig::new("slots").locked(), Rig::app("slots").locked()] {
-        write(&r.keys().join("wallet.conf"), "x");
-        assert_eq!(r.say(Slot), "not-yet");
+fn a_slot_command_in_the_app_does_nothing() {
+    for op in [AddKey, RemoveKey, UnlockWallet, AutoUnlock] {
+        let r = Rig::app("slots").locked().with_slot();
+        assert_eq!(r.say(op), "not-yet");
         assert!(r.tools_run().is_empty() && r.fake.0.looks.get() == 0);
         assert!(
             r.fake.0.env_names.borrow().is_empty(),
@@ -629,9 +577,17 @@ fn a_slot_command_does_nothing() {
         );
         assert_eq!(names(&r.keys()), ["wallet.conf"]);
         assert!(!r.root.join("run/hearthwire").exists());
-        // The passphrase works beside a slot, with gocryptfs's own config.
+    }
+}
+
+/// The passphrase works beside a slot, with gocryptfs's own config.
+#[test]
+fn the_passphrase_never_uses_the_slot() {
+    for r in [Rig::new("beside-slot"), Rig::app("beside-slot")] {
+        let r = r.locked().with_slot();
         assert_eq!(r.say(Unlock), "ok");
         assert!(!r.calls()[0].contains(&"-config".to_owned()));
+        assert!(r.asked().is_empty());
     }
 }
 
@@ -671,33 +627,6 @@ fn an_untrusted_app_dialog_is_missing() {
 }
 
 // --- a stop at every step --------------------------------------------------------------------
-
-/// Runs `op` on a fresh rig once for each look at the stop flag, the stop at that look, and
-/// once without. `check` gets the rig, the reply and the look.
-fn at_every_look(make: impl Fn() -> Rig, op: Operation, check: impl Fn(&Rig, &str, usize)) {
-    let mut at = 0;
-    loop {
-        let r = make();
-        r.fake.0.stop_at.set(Some(at));
-        let reply = r.say(op);
-        check(&r, &reply, at);
-        // The lock is free again, no marker is left, the mountpoint is sealed.
-        assert!(!r.say(Status).contains("busy"));
-        let files = names(&r.root.join("run/hearthwire"));
-        assert!(
-            files.iter().all(|f| f == "vault" || f == "vault.lock"),
-            "{files:?}"
-        );
-        if !r.mounted() && r.point().exists() {
-            assert_eq!(mode(&r.point()), 0o500, "look {at}");
-        }
-        if r.fake.0.looks.get() <= at {
-            break; // It ended before this look: the undisturbed run.
-        }
-        at += 1;
-    }
-    assert!(at > 5, "only {at} looks");
-}
 
 #[test]
 fn a_stop_at_any_step_of_unlock_leaves_it_locked_or_open() {
@@ -923,12 +852,19 @@ fn a_config_that_is_just_being_made_is_waited_for() {
 #[test]
 fn only_what_init_wrote_is_forgotten() {
     let vault = |r: &Rig, made| {
+        let run = Programs {
+            env: &r.env,
+            mode: Mode::Plasma,
+            kit: &r.fake,
+        };
         let v = Vault {
+            run,
             env: &r.env,
             places: &r.places,
             kit: &r.fake,
             mode: Mode::Plasma,
-            tools: find_tools(&r.env, Mode::Plasma, &r.fake).unwrap(),
+            tools: find_tools(run),
+            wallet: Wallet::new(run),
             at: vaultmount::paths(&r.env).unwrap(),
         };
         v.forget_init(made);
@@ -1018,6 +954,166 @@ fn an_undone_unlock_leaves_only_a_strangers_mount() {
     }
 }
 
+/// The lines of the mount table for our mountpoint, the top one last: what is mounted.
+fn stack(r: &Rig) -> Vec<&'static str> {
+    let text = std::fs::read_to_string(r.root.join("mountinfo")).unwrap();
+    text.lines()
+        .filter(|l| l.contains("/run/hearthwire/vault "))
+        .map(|l| match l.contains("fuse.gocryptfs") {
+            true if l.contains("data/other/vault") => "other",
+            true => "ours",
+            false => "tmpfs",
+        })
+        .collect()
+}
+
+/// Adds a line for our mountpoint on top of the mount table.
+fn mount_on_top(r: &Rig, from: &str, to: &str) {
+    let line = World::line(r.cipher().to_str().unwrap(), r.point().to_str().unwrap());
+    assert!(line.contains(from));
+    let table = r.root.join("mountinfo");
+    let text = std::fs::read_to_string(&table).unwrap() + &line.replacen(from, to, 1);
+    std::fs::write(table, text).unwrap();
+}
+
+/// R3-1, R3-2: the undo looks at the top mount and stops at the first that is not ours.
+/// Whatever ended the unlock, a stranger's mount stays, and ours below it.
+#[test]
+fn the_undo_stops_at_a_strangers_mount() {
+    // (gocryptfs's exit, stopped)
+    for (code, stop) in [(0, true), (1, false), (9, false), (-9, false)] {
+        for (first, then, left) in [
+            // Ours came up and a stranger's went on top of it.
+            (
+                ("", ""),
+                ("fuse.gocryptfs", "tmpfs"),
+                &["ours", "tmpfs"][..],
+            ),
+            (
+                ("", ""),
+                ("data/hearthwire/vault", "data/other/vault"),
+                &["ours", "other"],
+            ),
+            // Ours on top of a stranger's: only ours goes.
+            (("fuse.gocryptfs", "tmpfs"), ("", ""), &["tmpfs"]),
+            // Both of our folder.
+            (("", ""), ("rw,user_id", "rw,allow_other,user_id"), &[]),
+        ] {
+            let r = Rig::new("stack").locked();
+            r.act().mount_code.set(code);
+            let reply = run_with(&r, Unlock, 20, || {
+                mount_on_top(&r, first.0, first.1);
+                mount_on_top(&r, then.0, then.1);
+                if stop {
+                    r.fake.0.stop_at.set(Some(0));
+                }
+            });
+            let what = format!("{code} {stop} {first:?} {then:?}: {reply:?}");
+            assert_eq!(reply == Err(Fail::Stopped), stop, "{what}");
+            assert!(reply.is_err(), "{what}");
+            assert_eq!(stack(&r), left, "{what}");
+            // The bare mountpoint is sealed only when nothing at all is mounted there.
+            let sealed = mode(&r.point()) == 0o500;
+            assert_eq!(sealed, left.is_empty(), "{what}");
+        }
+    }
+}
+
+/// A stranger's mount that lands there while a busy unmount is retried ends the retries.
+#[test]
+fn the_undo_looks_again_before_every_unmount() {
+    let r = Rig::new("look-again").locked();
+    r.act().mount_code.set(1);
+    r.act().stuck.set(1);
+    mount_later(&r);
+    assert_eq!(stack(&r), ["ours", "tmpfs"]);
+    let unmounts = r.tools_run().into_iter().filter(|t| t == "fusermount3");
+    assert_eq!(unmounts.count(), 1);
+}
+
+/// Ours comes up at 20 ms, gocryptfs fails at 100 ms, a stranger's lands in the first pause.
+fn mount_later(r: &Rig) {
+    let start = r.fake.0.clock.get();
+    let step = Cell::new(0);
+    let kit = Watch(&r.fake, &|| {
+        let since = r.fake.0.clock.get() - start;
+        if step.get() == 0 && since >= Duration::from_millis(20) {
+            mount_on_top(r, "", "");
+            step.set(1);
+        } else if step.get() == 1 && since >= Duration::from_millis(400) {
+            mount_on_top(r, "fuse.gocryptfs", "tmpfs");
+            step.set(2);
+        }
+    });
+    let reply = run(Unlock, &r.env, &r.places, &kit);
+    assert_eq!(reply, refuse("mount-failed"));
+    assert_eq!(step.get(), 2);
+}
+
+/// R3-1: something with files in it is mounted there while the `-init` dialog is open: the
+/// mount after it is refused before gocryptfs starts, and that mount stays.
+#[test]
+fn a_create_leaves_a_mount_with_files_alone() {
+    let r = Rig::new("with-files");
+    let reply = run_with(&r, Create, 20, || {
+        write(&r.point().join("theirs"), "x");
+        mount_on_top(&r, "fuse.gocryptfs", "tmpfs");
+    });
+    assert_eq!(reply, refuse("mount-failed"));
+    assert_eq!(stack(&r), ["tmpfs"]);
+    assert_eq!(r.tools_run(), ["gocryptfs"], "only -init");
+    assert!(r.point().join("theirs").exists());
+    assert_eq!(names(&r.cipher()), ["gocryptfs.conf", "gocryptfs.diriv"]);
+}
+
+/// Exit 19 with something mounted there: no undo, also when it is a mount of our folder.
+#[test]
+fn an_exit_19_undoes_nothing() {
+    for (from, to) in [("", ""), ("fuse.gocryptfs", "tmpfs")] {
+        let r = Rig::new("nineteen-ours").locked();
+        r.act().mount_code.set(19);
+        let reply = run_with(&r, Unlock, 20, || mount_on_top(&r, from, to));
+        assert_eq!(reply, refuse("busy"));
+        assert_eq!(stack(&r).len(), 1);
+        assert_eq!(r.tools_run(), ["gocryptfs"]);
+        assert_eq!(mode(&r.point()), 0o700);
+    }
+}
+
+/// gocryptfs writes a `_` for every comma of the folder's name into the mount table.
+#[test]
+fn a_folder_with_a_comma_in_its_path_opens() {
+    let r = Rig::new("com,ma,s").locked();
+    assert!(r.cipher().to_str().unwrap().contains(','));
+    assert_eq!(r.say(Unlock), "ok");
+    assert_eq!(r.say(Status), UNLOCKED);
+    assert_eq!(r.say(Lock), "ok");
+    assert!(!r.mounted());
+    // And a stop takes its mount down.
+    r.fake.0.looks.set(0);
+    r.fake.0.stop_at.set(Some(first_undo()));
+    assert_eq!(r.say(Unlock), "stopped");
+    assert!(!r.mounted());
+    assert!(r.tools_run().ends_with(&["fusermount3".to_owned()]));
+}
+
+/// N-f: the config is compared only after a stop. gocryptfs refuses the passphrase while
+/// another session's change lands: that is no change of ours.
+#[test]
+fn a_failed_change_is_not_finished_by_another_sessions() {
+    let r = Rig::new("others-change-fails").locked();
+    r.act().passwd_code.set(12);
+    // Later than the grace: the second dialog is open by then.
+    r.act().wrong_after.set(1500);
+    let reply = run_with(&r, ChangePassphrase, 1300, || {
+        write(&r.root.join("next"), "theirs");
+        std::fs::rename(r.root.join("next"), r.cipher().join("gocryptfs.conf")).unwrap();
+    });
+    assert_eq!(reply, refuse("wrong-passphrase"));
+    assert_eq!(r.tools_run(), ["gocryptfs", "kdialog"]);
+    assert_eq!(conf(&r), "theirs");
+}
+
 /// The mount table cannot be read at the undo: an unmount is tried all the same.
 #[test]
 fn a_stopped_unlock_without_a_mount_table_still_unmounts() {
@@ -1034,7 +1130,9 @@ fn a_stopped_unlock_without_a_mount_table_still_unmounts() {
     });
     let reply = run(Unlock, &r.env, &r.places, &kit);
     assert_eq!(reply, Err(Fail::Stopped));
-    assert!(r.tools_run().contains(&"fusermount3".to_owned()));
+    // Once, and nothing is sealed: what is there now is not known.
+    assert_eq!(r.tools_run(), ["gocryptfs", "fusermount3"]);
+    assert_eq!(mode(&r.point()), 0o700);
 }
 
 /// Whether it is unmounted is what the mount table says, not what fusermount3 returned.
@@ -1137,7 +1235,7 @@ fn another_sessions_change_is_not_reported_as_ours() {
 /// No reply names a path.
 #[test]
 fn no_reply_has_a_path() {
-    let r = Rig::new("paths");
+    let r = Rig::new("paths").with_wallet();
     let mut all = String::new();
     for op in [
         Status,
@@ -1147,8 +1245,12 @@ fn no_reply_has_a_path() {
         Unlock,
         Lock,
         ChangePassphrase,
+        AddKey,
+        AddKey,
+        UnlockWallet,
+        AutoUnlock,
+        RemoveKey,
         Destroy,
-        Slot,
     ] {
         all += &r.say(op);
     }

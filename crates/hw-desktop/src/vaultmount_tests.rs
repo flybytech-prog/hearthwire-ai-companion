@@ -1,9 +1,9 @@
-//! 1.x tests/test_vault.py (the mount check) and tests/test_webdata.py (purge).
+//! 1.x tests/test_vault.py (the mount check).
 
 use std::os::unix::fs::symlink;
 
 use super::*;
-use crate::testkit::{Fake, chmod, home_env, mode, scratch, tree, write};
+use crate::testkit::{Fake, chmod, home_env, mode, scratch};
 
 /// A home whose mountinfo says the encrypted folder is unlocked. The mount root is a plain
 /// folder, so the device check is replaced (`checks_the_device` has the real one).
@@ -66,14 +66,6 @@ impl Rig {
 
     fn check(&self) -> Result<PathBuf, Fail> {
         verified(&self.env, &self.places, &Fake::at(0)).map(|v| v.path)
-    }
-
-    fn purge(&self) -> String {
-        match purge(&self.env, &self.places, &Fake::at(0)) {
-            Ok(j) => j.text(),
-            Err(Fail::Code(c)) => c.to_owned(),
-            Err(Fail::Stopped) => "stopped".to_owned(),
-        }
     }
 }
 
@@ -211,7 +203,6 @@ fn the_vault_lock_is_held_and_waited_for() {
         .set(Some(sys.mono.get() + Duration::from_secs(1)));
     let r3 = verified(&r.env, &r.places, &sys).map(|v| v.path);
     assert_eq!(r3, Err(Fail::Stopped));
-    assert_eq!(r.purge(), "busy");
     drop(v);
     assert!(r.check().is_ok());
 
@@ -222,107 +213,28 @@ fn the_vault_lock_is_held_and_waited_for() {
     std::fs::remove_dir_all(&r.root).unwrap();
 }
 
-/// The ciphertext, as gocryptfs leaves it, and nothing mounted.
-fn locked(tag: &str, more: &[(&str, &str)]) -> Rig {
-    let r = Rig::new(tag, more);
-    r.mounts("");
-    write(&r.cipher().join("gocryptfs.conf"), b"{}");
-    write(&r.cipher().join("abcdef"), b"x");
-    r
-}
-
-const VAULT_REMOVED: &str = r#"{"ok":true,"removed":["vault"]}"#;
-
+/// gocryptfs 2.6.1 writes its folder into the table with a `_` for every comma (N-e).
 #[test]
-fn purge_deletes_the_encrypted_folder_only() {
-    let r = locked("purge", &[]);
-    let app = r.root.join("data/hearthwire");
-    write(&r.root.join("outside/precious"), b"keep");
-    symlink(r.root.join("outside"), r.cipher().join("link")).unwrap();
-    write(&app.join("vault-keys/recovery.conf"), b"x");
-    write(&app.join("web/old"), b"unknown: left alone");
-    let want = r#"{"ok":true,"removed":["vault","vault-keys"]}"#;
-    assert_eq!(r.purge(), want);
-    assert_eq!(tree(&app), ["web", "web/old"]);
-    assert!(r.root.join("outside/precious").exists());
-
-    // An empty app folder goes too; then there is nothing left to name.
-    std::fs::remove_dir_all(app.join("web")).unwrap();
-    assert_eq!(r.purge(), r#"{"ok":true,"removed":[]}"#);
-    assert!(!app.exists());
-    assert_eq!(r.purge(), r#"{"ok":true,"removed":[]}"#);
-    std::fs::remove_dir_all(&r.root).unwrap();
-}
-
-#[test]
-fn purge_refuses_while_anything_is_mounted() {
-    let mut r = locked("purge-mounted", &[]);
-    let elsewhere = r
-        .line()
-        .replace(r.mount.to_str().unwrap(), "/somewhere/else");
-    let foreign = format!(
-        "901 30 0:99 / {} rw - fuse.other other rw\n",
-        r.mount.display()
-    );
-    for text in [r.line(), elsewhere.clone(), foreign] {
-        r.mounts(&text);
-        assert_eq!(r.purge(), "not-locked", "{text}");
-        assert!(r.cipher().join("abcdef").exists());
+fn a_mount_of_a_folder_with_a_comma_is_known() {
+    let m = |source: &str| Mount {
+        source: source.into(),
+        ..mountinfo::parse(b"9 1 0:9 / /at rw - fuse.gocryptfs x rw\n").remove(0)
+    };
+    for (cipher, source, same) in [
+        ("/a,b/c,d", "/a_b/c_d", true),
+        ("/a,b/c,d", "/a,b/c,d", true),
+        ("/a,b/c,d", "/a_b/c,d", false),
+        ("/a_b", "/a,b", false),
+        ("/a,b", "/a.b", false),
+        ("/a,b", "/a_bc", false),
+        ("/ab", "/ab", true),
+        ("/a.b-c", "/a_b_c", false),
+    ] {
+        assert_eq!(is_of(&m(source), Path::new(cipher)), same, "{source}");
     }
-    // Without a runtime folder in the environment: systemd's default, and the source.
-    let run = r.root.join("run");
-    r.env = home_env(&r.root, &[]);
-    r.mounts(&elsewhere);
-    assert_eq!(r.purge(), "not-locked");
-    r.places.default_runtime = run;
-    r.mounts(&format!(
-        "1 1 0:9 / {} rw - tmpfs x rw\n",
-        r.mount.display()
-    ));
-    assert_eq!(r.purge(), "not-locked");
-    std::fs::remove_file(&r.places.mountinfo).unwrap();
-    assert_eq!(r.purge(), "os-error");
-    r.mounts("");
-    assert_eq!(r.purge(), VAULT_REMOVED);
-    std::fs::remove_dir_all(&r.root).unwrap();
-}
-
-#[test]
-fn purge_deletes_nothing_when_something_odd_is_in_the_way() {
-    let r = locked("purge-odd", &[]);
-    let app = r.root.join("data/hearthwire");
-    std::fs::create_dir(r.root.join("elsewhere")).unwrap();
-    symlink(r.root.join("elsewhere"), app.join("vault-keys")).unwrap();
-    assert_eq!(r.purge(), "symlink");
-    std::fs::remove_file(app.join("vault-keys")).unwrap();
-    write(&app.join("vault-keys"), b"a file");
-    assert_eq!(r.purge(), "not-directory");
-    assert!(r.cipher().join("abcdef").exists());
-    std::fs::remove_file(app.join("vault-keys")).unwrap();
-
-    std::fs::create_dir(r.root.join("data").join(base::FORMER_NAME)).unwrap();
-    assert_eq!(r.purge(), "legacy-data");
-    std::fs::remove_dir(r.root.join("data").join(base::FORMER_NAME)).unwrap();
-    std::fs::rename(&app, r.root.join("moved")).unwrap();
-    symlink(r.root.join("moved"), &app).unwrap();
-    assert_eq!(r.purge(), "symlink");
-    assert!(r.root.join("moved/vault/abcdef").exists());
-    std::fs::remove_dir_all(&r.root).unwrap();
-}
-
-/// 2.0 cannot remove the wallet entry yet (039), so it says that the entry may remain.
-#[test]
-fn purge_never_claims_the_wallet_entry_is_gone() {
-    for slot in WALLET_SLOT {
-        let r = locked("purge-wallet", &[]);
-        write(&r.root.join("data/hearthwire/vault-keys").join(slot), b"x");
-        assert_eq!(r.purge(), "wallet-failed");
-        assert!(!r.root.join("data/hearthwire").exists());
-        std::fs::remove_dir_all(&r.root).unwrap();
-    }
-    // App mode: the entry is the widget's, and the reply does not name it.
-    let r = locked("purge-app", &[(frontend::VARIABLE, "app")]);
-    write(&r.root.join("data/hearthwire/vault-keys/wallet.conf"), b"x");
-    assert_eq!(r.purge(), r#"{"ok":true,"removed":["vault","vault-keys"]}"#);
-    std::fs::remove_dir_all(&r.root).unwrap();
+    let other = Mount {
+        kind: b"fuse.other".into(),
+        ..m("/a_b")
+    };
+    assert!(is_from(&other, Path::new("/a,b")) && !is_of(&other, Path::new("/a,b")));
 }

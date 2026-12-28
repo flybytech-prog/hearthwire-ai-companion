@@ -15,13 +15,20 @@
 //! - **A mount counts only once the mount table shows it is ours** (`hw_desktop::vaultmount`,
 //!   the one check of the workspace).
 //!
-//! The key slots (KDE Wallet, Secret Service) are the next slice: every command for one is
-//! refused with `not-yet`, and so are `create` and `destroy` while a slot file is there.
+//! A key slot is a second way in: a copy of the config whose master key is wrapped with a
+//! random key that KDE Wallet keeps (slot.rs, wallet.rs). Rule one holds for that key too. The
+//! app's keyring slot is the next slice: there every slot command replies `not-yet`, and so
+//! does `destroy` while that slot's file is there.
 #![forbid(unsafe_code)]
 
 mod contract;
 mod flow;
+mod programs;
+mod purge;
 mod relay;
+mod slot;
+mod wallet;
+mod walletcontract;
 mod worker;
 
 pub use flow::{Operation, run};
@@ -37,3 +44,5 @@ use zeroize as _;
 
 #[cfg(test)]
 mod testkit;
+#[cfg(test)]
+mod testwallet;

@@ -13,7 +13,10 @@ use hw_desktop::portowner::{self, Places};
 fn sources() -> Vec<(String, String)> {
     let mut out: Vec<_> = non_test_files()
         .into_iter()
-        .filter(|p| p.file_name().is_none_or(|n| n != "testkit.rs"))
+        .filter(|p| {
+            let kits = ["testkit.rs", "testwallet.rs"];
+            p.file_name().is_none_or(|n| !kits.iter().any(|k| n == *k))
+        })
         .map(|p| {
             let text = std::fs::read_to_string(&p).unwrap();
             let name = p.display().to_string();
@@ -77,9 +80,10 @@ fn no_network_and_one_way_to_start_a_program() {
     assert_eq!(names, ["serde", "serde_json", "hw-core", "hw-contract"]);
 }
 
-/// Task 039: no passphrase in this process. hw-vault has no way to read a pipe: its ends go
-/// from `std::io::pipe` into `Ends`, which only `Step::start` takes. The one file it reads is
-/// the relay's marker, through `open_read`.
+/// Task 039: no passphrase and no key in this process. hw-vault has no way to read a pipe: its
+/// ends go from `std::io::pipe` into `Ends`, which only `Step::start` takes. The two files it
+/// reads are the relay's marker and the config a new slot is a copy of (its master key is
+/// wrapped with the passphrase), both through `open_read` and with a limit.
 #[test]
 fn the_vault_code_reads_no_pipe() {
     let all = sources();
@@ -88,7 +92,7 @@ fn the_vault_code_reads_no_pipe() {
         .filter(|(n, _)| n.starts_with("hw-vault/"))
         .cloned()
         .collect();
-    assert_eq!(ours.len(), 5);
+    assert_eq!(ours.len(), 11);
     for word in [
         "Command",
         ".read(",
@@ -119,26 +123,40 @@ fn the_vault_code_reads_no_pipe() {
         assert_eq!(uses(&ours, word), [""; 0], "{word}");
     }
     let count = |word: &str| -> usize { ours.iter().map(|(_, c)| c.matches(word).count()).sum() };
-    // One pipe, one place that takes its ends, one start with the contract's check before it.
-    assert_eq!(count("io::pipe()"), 1);
+    // Three pipes (the new passphrase, a new key, a stored one), one place that takes their
+    // ends, one start with the contract's check before it.
+    assert_eq!(count("io::pipe()"), 3);
     assert_eq!(count("Step::start("), 1);
-    assert_eq!(count("reader"), 2);
-    assert_eq!(count("writer"), 3);
-    assert_eq!(count("read_capped"), 1);
+    // Each is made, and goes into `Ends` or, at once, to who asked for it.
+    assert_eq!(count("reader"), 6);
+    assert_eq!(count("Some(reader.into())"), 2);
+    assert_eq!(count("Ok(reader.into())"), 1);
+    assert_eq!(count("writer"), 7);
+    assert_eq!(count("Some(writer.into())"), 3);
+    assert_eq!(count("drop(writer)"), 1);
+    // That one: the stored key, only ever another program's stdin.
+    assert_eq!(count("entry_pipe("), 3);
+    assert_eq!(count("fn entry_pipe("), 1);
+    let handed = count("stdin: Some(self.entry_pipe(");
+    assert_eq!(handed + count("stdin: Some(self.wallet.entry_pipe("), 2);
+    let of = |name: &str| &ours.iter().find(|(n, _)| n.ends_with(name)).unwrap().1;
+    let reads = |name: &str| of(name).matches("read_capped").count();
+    assert_eq!((count("read_capped"), reads("/flow.rs")), (2, 1));
+    assert_eq!(reads("/slot.rs"), 1);
     assert_eq!(count(".kit.start("), 1);
-    // `is_new`: the version line, checked too.
+    // `ask`: the version line and qdbus6's answers.
     assert_eq!(count("kit.run("), 1);
-    let flow = &ours.iter().find(|(n, _)| n.ends_with("flow.rs")).unwrap().1;
-    let (_, begin) = flow.split_once("fn begin(").unwrap();
-    let begin = &begin[..begin.find("\n    }").unwrap()];
-    let check = begin.find("contract::check(").expect("the check");
-    assert!(check < begin.find(".kit.start(").unwrap());
+    for (name, check, start) in [
+        ("fn begin(", "contract::check(", ".kit.start("),
+        ("fn ask(", "contract::check_question(", ".kit.run("),
+    ] {
+        let (_, body) = of("/programs.rs").split_once(name).unwrap();
+        let body = &body[..body.find("\n    }").unwrap()];
+        let check = body.find(check).expect("the check");
+        assert!(check < body.find(start).unwrap(), "{name}");
+    }
     // The relay prints nothing: its stdout is only looked at.
-    let relay = &ours
-        .iter()
-        .find(|(n, _)| n.ends_with("relay.rs"))
-        .unwrap()
-        .1;
+    let relay = of("/relay.rs");
     assert_eq!(count("stdout()"), 1);
     assert!(relay.contains("dirops::meta(std::io::stdout())"));
 }

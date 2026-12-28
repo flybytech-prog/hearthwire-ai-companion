@@ -269,7 +269,8 @@ HISTORY_CLEARED = '{"ok":true}'
 WARNED_CLEARED = '{"ok":true,"origins":[]}'
 
 
-def run_uninstall(tmp_path, reply_text, history_reply=HISTORY_CLEARED, *, warned_reply=WARNED_CLEARED, extra_env=None):
+def run_uninstall(tmp_path, reply_text, history_reply=HISTORY_CLEARED, *, warned_reply=WARNED_CLEARED, extra_env=None,
+                  purge_exit=0):
     """--uninstall-web-data with a python3 stub: ``reply_text`` answers --web-data purge,
     ``history_reply`` answers --usage-history clear --all, ``warned_reply`` --chat-http-warned clear; every call is logged to tmp_path/helper-calls."""
     project = _copied_project(tmp_path)
@@ -282,7 +283,7 @@ def run_uninstall(tmp_path, reply_text, history_reply=HISTORY_CLEARED, *, warned
         "#!/bin/sh\n"
         f"printf '%s\\n' \"$*\" >> '{log}'\n"
         'case "$*" in\n'
-        f"    '-P -m hearthwire --web-data purge') printf '%s\\n' '{reply_text}' ;;\n"
+        f"    '-P -m hearthwire --web-data purge') printf '%s\\n' '{reply_text}'; exit {purge_exit} ;;\n"
         f"    '-P -m hearthwire --usage-history clear --all') printf '%s\\n' '{history_reply}' ;;\n"
         f"    '-P -m hearthwire --chat-http-warned clear') printf '%s\\n' '{warned_reply}' ;;\n"
         "    *) exit 97 ;;\n"
@@ -342,6 +343,46 @@ def test_uninstall_web_data_keeps_the_icons_when_nothing_was_deleted(tmp_path):
     completed = run_uninstall(tmp_path, '{"ok":false,"error":"not-locked"}')
     assert completed.returncode == 1
     assert sorted(os.listdir(directory)) == sorted(ICON_NAMES)
+
+
+# --- --uninstall-web-data: every reply of the 2.0 helper (crates/hw-vault/src/purge.rs) ----------
+
+NOTHING = "Nothing was deleted."
+
+
+@pytest.mark.parametrize(("reply_text", "purge_exit", "said"), [
+    ('{"ok":true,"removed":[]}', 0, ["No Hearthwire chat sign-in data found."]),
+    ('{"ok":true,"removed":["vault"]}', 0, ["encrypted chat folder (saved"]),
+    ('{"ok":true,"removed":["vault","vault-keys"]}', 0, ["encrypted chat folder (saved", "unlock slot"]),
+    ('{"ok":true,"removed":["vault","vault-keys","wallet-entry"]}', 0,
+     ["encrypted chat folder (saved", "unlock slot", "key in KDE Wallet"]),
+    # A second run, after a wallet that did not answer.
+    ('{"ok":true,"removed":["vault-keys","wallet-entry"]}', 0, ["unlock slot", "key in KDE Wallet"]),
+    # Files are gone, the entry may be there: never "nothing", and where to look.
+    ('{"ok":false,"error":"wallet-failed"}', 0, ["Deleted", "entry encrypted-chat-folder", "KWalletManager"]),
+    ('{"ok":false,"error":"os-error"}', 0, ["Some of it may remain."]),
+    ('{"ok":false,"error":"not-locked"}', 0, ["Lock the encrypted folder", NOTHING]),
+    ('{"ok":false,"error":"legacy-data"}', 0, ["has not been moved", NOTHING]),
+    ('{"ok":false,"error":"busy"}', 0, ["Try again", NOTHING]),
+    ('{"ok":false,"error":"symlink"}', 0, ["symbolic link", NOTHING]),
+    ('{"ok":false,"error":"not-directory"}', 0, ["not a folder you own", NOTHING]),
+    ('{"ok":false,"error":"not-owned"}', 0, ["not a folder you own", NOTHING]),
+    # The helper replies this only before its first delete, with exit 143.
+    ('{"ok":false,"error":"interrupted"}', 143, [NOTHING]),
+    ('{"ok":false,"error":"bad-frontend"}', 2, [NOTHING]),
+])
+def test_uninstall_web_data_says_what_the_purge_did(tmp_path, reply_text, purge_exit, said):
+    completed = run_uninstall(tmp_path, reply_text, purge_exit=purge_exit)
+    worked = '"ok":true' in reply_text
+    assert completed.returncode == (0 if worked else 1)
+    text, other = (completed.stdout, completed.stderr) if worked else (completed.stderr, completed.stdout)
+    assert other == ""
+    for part in said:
+        assert part in text
+    assert (NOTHING in text) is (NOTHING in said)
+    if worked:
+        assert text.count("Deleted: ") == reply_text.count('"v') + reply_text.count('"wallet-entry"')
+    assert len(helper_calls(tmp_path)) == (3 if worked else 1)
 
 
 # --- --uninstall-web-data: the usage history ----------------------------------------------------

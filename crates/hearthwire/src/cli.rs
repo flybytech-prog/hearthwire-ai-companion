@@ -31,7 +31,7 @@ pub enum Command {
     },
     /// A desktop command (task 038).
     Desktop(Desktop),
-    /// `--vault` (task 039).
+    /// `--vault`, and `--web-data purge`, which deletes a key slot too (task 039).
     Vault(Vault),
     /// `--version`: only the version, for the installer.
     Version,
@@ -157,8 +157,8 @@ usage run:
 
 commands (each stands alone; no network):
   --vault OPERATION      the encrypted chat folder: status, create, unlock, lock,
-                         change-passphrase, destroy; add-key, remove-key and auto-unlock
-                         are not in this version yet
+                         change-passphrase, destroy; with a key in KDE Wallet: add-key,
+                         remove-key, auto-unlock
       --method METHOD    for unlock: passphrase (the default) or wallet;
                          add-key and remove-key take wallet
   --web-data OPERATION   saved sign-ins inside the unlocked folder: prepare, prune,
@@ -249,9 +249,6 @@ fn id(text: &str) -> Option<u64> {
 
 fn web_data(op: &str, g: &mut Given) -> Result<(Option<u64>, webdata::Operation), ArgError> {
     use webdata::Operation;
-    if op == "purge" {
-        return Ok((None, Operation::Purge));
-    }
     // The one store; the plaintext one of 1.0 is long gone.
     g.need("--store", |s| (s == "encrypted").then_some(()))?;
     let applet = g.need("--applet", id)?;
@@ -396,7 +393,7 @@ fn desktop(name: &str, value: &str, g: &mut Given) -> Result<Desktop, ArgError> 
 }
 
 /// `--vault OPERATION [--method METHOD]` (1.x cli.py): a key slot command names its method,
-/// `auto-unlock` has only one.
+/// `auto-unlock` has only one. The method `wallet` is the app's keyring in app mode.
 fn vault(op: &str, g: &mut Given) -> Result<Vault, ArgError> {
     let method = g.take("--method");
     g.end()?;
@@ -407,9 +404,10 @@ fn vault(op: &str, g: &mut Given) -> Result<Vault, ArgError> {
         ("lock", None) => Vault::Lock,
         ("change-passphrase", None) => Vault::ChangePassphrase,
         ("destroy", None) => Vault::Destroy,
-        ("unlock" | "add-key" | "remove-key", Some("wallet")) | ("auto-unlock", None) => {
-            Vault::Slot
-        }
+        ("unlock", Some("wallet")) => Vault::UnlockWallet,
+        ("add-key", Some("wallet")) => Vault::AddKey,
+        ("remove-key", Some("wallet")) => Vault::RemoveKey,
+        ("auto-unlock", None) => Vault::AutoUnlock,
         _ => return Err(ArgError::Invalid),
     })
 }
@@ -481,6 +479,10 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
     }
     for name in COMMANDS {
         if let Some(value) = given.take(name) {
+            if (name, &*value) == ("--web-data", "purge") {
+                given.end()?;
+                return Ok(alone(Command::Vault(Vault::Purge)));
+            }
             return Ok(alone(Command::Desktop(desktop(name, &value, &mut given)?)));
         }
     }
@@ -624,13 +626,13 @@ mod tests {
             ("create", Some(V::Create)),
             ("unlock", Some(V::Unlock)),
             ("unlock --method passphrase", Some(V::Unlock)),
-            ("unlock --method=wallet", Some(V::Slot)),
+            ("unlock --method=wallet", Some(V::UnlockWallet)),
             ("lock", Some(V::Lock)),
             ("change-passphrase", Some(V::ChangePassphrase)),
             ("destroy", Some(V::Destroy)),
-            ("add-key --method wallet", Some(V::Slot)),
-            ("remove-key --method wallet", Some(V::Slot)),
-            ("auto-unlock", Some(V::Slot)),
+            ("add-key --method wallet", Some(V::AddKey)),
+            ("remove-key --method wallet", Some(V::RemoveKey)),
+            ("auto-unlock", Some(V::AutoUnlock)),
             ("add-key", None),
             ("remove-key", None),
             ("add-key --method passphrase", None),
@@ -653,6 +655,13 @@ mod tests {
             assert_eq!(p(&args), want, "{line}");
         }
         assert_eq!(p(&["--vault"]), Err(ArgError::Invalid));
+        assert_eq!(p(&["--vault", "purge"]), Err(ArgError::Invalid));
+        // The uninstaller's: it runs as a vault operation does, in a worker.
+        assert_eq!(p(&["--web-data", "purge"]), Ok(Command::Vault(V::Purge)));
+        for more in [["--applet", "1"], ["--vault", "status"]] {
+            let args = [&["--web-data", "purge"], &more[..]].concat();
+            assert_eq!(p(&args), Err(ArgError::Invalid));
+        }
         assert_eq!(p(&["--method", "wallet"]), Err(ArgError::Invalid));
         // The hidden ones are options like any unknown one.
         for word in [hw_vault::WORKER_ARGUMENT, hw_vault::RELAY_ARGUMENT] {
