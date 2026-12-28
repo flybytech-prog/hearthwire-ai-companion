@@ -24,7 +24,13 @@ pub const VAULT_DIR: &str = "vault";
 pub const KEYS_DIR: &str = "vault-keys";
 const LOCK_FILE: &str = "vault.lock";
 /// The KDE Wallet slot of a data folder, and what an interrupted set-up leaves of it.
-const WALLET_SLOT: [&str; 3] = ["wallet.conf", "wallet.conf.old", "wallet.conf.new"];
+pub const WALLET_SLOT: [&str; 3] = ["wallet.conf", "wallet.conf.old", "wallet.conf.new"];
+/// The same for the app's keyring slot.
+pub const KEYRING_SLOT: [&str; 3] = [
+    "secret-service.conf",
+    "secret-service.conf.old",
+    "secret-service.conf.new",
+];
 
 pub const LOCK: LockRule = LockRule {
     wait: Duration::from_secs(5),
@@ -153,6 +159,11 @@ pub fn mount_root(app: &PrivateDir, places: &Places) -> Root {
     }
 }
 
+/// Whether `m` is a gocryptfs mount of `cipher`, whoever may use it.
+pub fn is_of(m: &Mount, cipher: &Path) -> bool {
+    m.kind == b"fuse.gocryptfs" && m.source == cipher.as_os_str().as_bytes()
+}
+
 /// Whether `m` is our own gocryptfs mount of `cipher`, shared with nobody.
 pub fn is_ours(m: &Mount, cipher: &Path, owner: Owner) -> bool {
     let split = |o: &'_ [u8]| -> Vec<Vec<u8>> { o.split(|b| *b == b',').map(Vec::from).collect() };
@@ -161,8 +172,7 @@ pub fn is_ours(m: &Mount, cipher: &Path, owner: Owner) -> bool {
         let name = o.split(|b| *b == b'=').next();
         name == Some(b"allow_other") || name == Some(b"allow_root")
     };
-    m.kind == b"fuse.gocryptfs"
-        && m.source == cipher.as_os_str().as_bytes()
+    is_of(m, cipher)
         && supers.contains(&format!("user_id={}", owner.0).into_bytes())
         && !supers.iter().chain(&split(&m.options)).any(shared)
 }

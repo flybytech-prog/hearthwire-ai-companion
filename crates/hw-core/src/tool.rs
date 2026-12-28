@@ -317,18 +317,19 @@ pub fn parent_is(pid: i32) -> bool {
 pub fn is_worker_of(parent: i32) -> bool {
     parent_is(parent)
         && rustix::process::parent_process_death_signal() == Ok(Some(Signal::TERM))
-        && leads_its_session()
+        && std::fs::read_to_string("/proc/self/stat").is_ok_and(|s| leads_its_session(&s))
 }
 
-/// Read from /proc: rustix's `getsid` must not be asked when the session's leader is outside
-/// this process's PID namespace (a container), where the answer is 0.
-fn leads_its_session() -> bool {
-    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+/// Whether a process leads its session, by its /proc stat line. rustix's `getsid` must not be
+/// asked: with the leader outside this PID namespace (a container) the answer is 0. Both
+/// numbers are from the line, as /proc may be another namespace's.
+fn leads_its_session(stat: &str) -> bool {
+    let pid = stat.split(' ').next();
     // After the name, which may hold anything: state, parent, group, session.
     let session = stat
         .rsplit_once(") ")
-        .and_then(|(_, rest)| rest.split(' ').nth(3)?.parse().ok());
-    session == Some(rustix::process::getpid().as_raw_pid())
+        .and_then(|(_, rest)| rest.split(' ').nth(3));
+    session.is_some() && session == pid
 }
 
 /// The path of the program that runs, while that name still is this same file; `None` when
@@ -579,6 +580,24 @@ mod tests {
         assert!(Step::start(&["true".into()], &env(), None, None).is_none());
         assert!(Step::start(&[], &env(), None, None).is_none());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 039: whatever this process's own number is, and whatever the program is called.
+    #[test]
+    fn a_session_leader_by_its_stat_line() {
+        for (stat, leads) in [
+            ("70 (hearthwire) S 60 70 70 0 -1", true),
+            // A group leader in another session, and one whose leader is not to be seen.
+            ("70 (hearthwire) S 60 70 60 0 -1", false),
+            ("70 (hearthwire) S 60 70 0 0 -1", false),
+            ("70 (a) S 1 2 70 (b) S 60 70 60 0 -1", false),
+            ("70 (a) S 1 2 3 (b) S 60 70 70 0 -1", true),
+            ("70 (hearthwire) S 60 70", false),
+            ("70", false),
+            ("", false),
+        ] {
+            assert_eq!(leads_its_session(stat), leads, "{stat}");
+        }
     }
 
     /// 039: no process is a worker just because it says so.

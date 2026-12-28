@@ -27,7 +27,7 @@ OLD = re.compile("hearth" + "side", re.IGNORECASE)
 WHOLE_FILES = {"src/hearthwire/core/legacy.py", "tests/test_legacy_migration.py", "tests/test_stale_names.py"}
 SINGLE_LINES = {
     "src/hearthwire/core/walletkey.py": 'LEGACY_FOLDER = "Hearth' + 'side"',
-    "crates/hw-desktop/src/base.rs": 'pub(crate) const FORMER_NAME: &str = "hearth' + 'side";',
+    "crates/hw-desktop/src/base.rs": 'pub const FORMER_NAME: &str = "hearth' + 'side";',
 }
 BLOCK_BEGIN = "# >>> legacy-migration"
 BLOCK_END = "# <<< legacy-migration"

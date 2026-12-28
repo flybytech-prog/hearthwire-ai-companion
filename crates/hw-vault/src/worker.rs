@@ -15,14 +15,12 @@ use std::time::Duration;
 
 use hw_core::dirops::Meta;
 use hw_core::tool::{self, Again, Call, Done, Step};
-use hw_desktop::base::{Linux, Sys, error_reply};
+use hw_desktop::base::{Linux, STOPPED, Sys, error_reply};
 use hw_desktop::frontend;
 
 use crate::flow::{Ends, Kit, Proc};
 
 pub const WORKER_ARGUMENT: &str = "--vault-worker";
-/// The exit status after a stop signal (1.x `termination.EXIT_CODE`).
-const STOPPED: u8 = 143;
 
 /// The worker's system: the real one, and the front it works for.
 #[derive(Debug)]
@@ -107,10 +105,12 @@ fn answer(end: Option<Again>) -> (Vec<u8>, u8) {
     let line = |code: &str| format!("{}\n", error_reply(code).text()).into_bytes();
     match end {
         Some(Again {
-            code: Some(code @ (0 | 143)),
+            code: Some(code),
             out,
             ..
-        }) if out.ends_with(b"}\n") => (out, if code == 0 { 0 } else { STOPPED }),
+        }) if [0, i32::from(STOPPED)].contains(&code) && out.ends_with(b"}\n") => {
+            (out, if code == 0 { 0 } else { STOPPED })
+        }
         // Stopped before it held the signals back: nothing had begun.
         Some(Again { stopped: true, .. }) => (line("interrupted"), STOPPED),
         _ => (line("os-error"), 0),

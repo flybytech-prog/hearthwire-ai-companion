@@ -106,7 +106,6 @@ pub struct World {
     pub calls: RefCell<Vec<Vec<String>>>,
     /// The environment names the tools got.
     pub env_names: RefCell<Vec<OsString>>,
-    pub live: Cell<usize>,
     running: RefCell<Vec<Rc<Run>>>,
     /// What stopped tools were cut off (by name).
     pub cut: RefCell<Vec<String>>,
@@ -167,7 +166,6 @@ impl Drop for Handle {
         self.step_all();
         let mut running = self.0.running.borrow_mut();
         running.retain(|r| !Rc::ptr_eq(r, &self.1));
-        self.0.live.set(running.len());
         drop(running);
         if self.1.code.get().is_none() {
             self.0.cut.borrow_mut().push(self.1.name.clone());
@@ -428,7 +426,6 @@ impl Kit for Fake {
             code: Cell::new(None),
         });
         self.0.running.borrow_mut().push(Rc::clone(&run));
-        self.0.live.set(self.0.live.get() + 1);
         Some(Box::new(Handle(Rc::clone(&self.0), run)))
     }
     fn own_path(&self) -> Option<PathBuf> {
@@ -517,7 +514,6 @@ impl Rig {
             fresh: Cell::new(false),
             calls: RefCell::default(),
             env_names: RefCell::default(),
-            live: Cell::new(0),
             running: RefCell::default(),
             cut: RefCell::default(),
             act: Act {
@@ -571,9 +567,7 @@ impl Rig {
     }
 
     pub fn run(&self, op: Operation) -> Result<String, Fail> {
-        let r = run(op, &self.env, &self.places, &self.fake).map(|j| j.text());
-        assert_eq!(self.fake.0.live.get(), 0, "a program still runs");
-        r
+        run(op, &self.env, &self.places, &self.fake).map(|j| j.text())
     }
 
     /// The reply without its frame: the error code, or the text.

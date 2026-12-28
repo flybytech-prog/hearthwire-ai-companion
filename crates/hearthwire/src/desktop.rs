@@ -5,16 +5,13 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 
 use hw_contract::catalog::ProviderId;
-use hw_desktop::base::{Env, Fail, Linux, Res, error_reply};
+use hw_desktop::base::{Env, Fail, Linux, Res, STOPPED, error_reply};
 use hw_desktop::frontend::{self, Mode};
 use hw_desktop::json::J;
 use hw_desktop::{
     agentspanel, dropped, httpwarned, installinfo, mountinfo, omarchysetup, portowner, prompts,
     settingsbackup, usagehistory, vaultmount, webdata,
 };
-
-/// The exit status after a stop signal (1.x `termination.EXIT_CODE`).
-const STOPPED: u8 = 143;
 
 /// One desktop command, its arguments checked.
 #[derive(Debug, PartialEq, Eq)]

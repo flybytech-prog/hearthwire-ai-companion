@@ -750,15 +750,24 @@ dialogs, folders and modes. What differs:
   gocryptfs's own, and without a pipe as its output; it does not ask who calls.
   It gives nothing away: any of your programs can open the same dialog, and
   the relay writes only the dialog's exit status.
-- When `-init` fails or is stopped, what it can have left is deleted:
-  `gocryptfs.conf.tmp`, or a `gocryptfs.conf` that is alone in the folder and
-  still alone a second later. A `gocryptfs.conf` with anything beside it stays,
-  because another session with the same home folder (another machine, a
-  container) may have made it. After a cancelled dialog no file is deleted at
-  all, because gocryptfs asks before it writes. The new folder itself goes only
-  when it is empty.
-- While something else is mounted at the mountpoint, an `unlock` whose
-  gocryptfs fails replies `busy` and leaves that mount alone.
+- When `-init` fails or is stopped, the one file it can have left is deleted,
+  and only when it is alone in the folder: `gocryptfs.conf.tmp`, or a
+  `gocryptfs.conf` that is still alone a second later. Anything else stays (two
+  files, or a `gocryptfs.diriv` alone), because another session with the same
+  home folder (another machine, a container) may have made it. After a cancelled
+  dialog, or when gocryptfs never started, no file is deleted at all: gocryptfs
+  asks before it writes. The new folder itself goes only when it is empty.
+  One case is accepted: a folder made by hand with `-plaintextnames` or
+  `-deterministic-names` never has a `gocryptfs.diriv`, so if another session
+  makes one while our `-init` fails or is stopped, and it is still empty a
+  second later, its config is deleted.
+- When something else was mounted at the mountpoint during an `unlock`, a failed
+  gocryptfs replies `busy` and a stop replies `interrupted`, and both leave that
+  mount alone. A gocryptfs mount of the encrypted folder itself is always taken
+  down, also one that did not pass the check. When the mount table can't be
+  read, the unmount is tried.
+- A change of the passphrase that is stopped counts as finished only when the
+  config was replaced after the new passphrase was asked for.
 - A SIGKILL of the worker itself (not of the front) is not undone, as in 1.x.
   gocryptfs gets SIGTERM from the kernel, but not the process it split off to
   mount, nor a dialog: these can stay, and the unlock can still finish. A

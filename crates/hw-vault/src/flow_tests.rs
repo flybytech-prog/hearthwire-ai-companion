@@ -85,8 +85,8 @@ fn an_unknown_front_end_runs_nothing() {
     assert!(r.tools_run().is_empty());
 }
 
-/// Nothing of ours is for the tools (1.x test_vault_child_env.py; `Step::start` drops it
-/// once more).
+/// The user's own variables reach the tools. That ours do not is `Step::start`'s work:
+/// tests/processes.rs and crate `hearthwire`'s vault_cli.rs look at it.
 #[test]
 fn the_tools_get_the_users_environment() {
     let r = Rig::app("env");
@@ -194,7 +194,7 @@ fn an_exit_19_with_a_mount_there_is_busy() {
     assert_eq!(std::fs::read_to_string(r.root.join("table")).unwrap(), line);
 }
 
-/// A fake whose every wait is watched.
+/// A fake whose every wait, and every look at the stop flag, is watched.
 struct Watch<'a>(&'a crate::testkit::Fake, &'a dyn Fn());
 
 impl Sys for Watch<'_> {
@@ -209,6 +209,7 @@ impl Sys for Watch<'_> {
         (self.1)();
     }
     fn stopped(&self) -> bool {
+        (self.1)();
         self.0.stopped()
     }
     fn run(&self, call: Call<'_>) -> Done {
@@ -455,7 +456,7 @@ fn a_held_lock_is_busy_or_waited_for() {
 #[test]
 fn old_data_that_waits_stops_a_new_folder() {
     let r = Rig::new("legacy").locked();
-    std::fs::create_dir(r.root.join("data").join(base::former_folder())).unwrap();
+    std::fs::create_dir(r.root.join("data").join(base::FORMER_NAME)).unwrap();
     assert_eq!(r.say(Create), "legacy-data");
     assert_eq!(r.say(Unlock), "legacy-data");
     assert_eq!(r.say(Status), LOCKED);
@@ -852,7 +853,14 @@ fn a_create_never_deletes_another_sessions_config() {
         assert_eq!(left.len(), files.len(), "{files:?}: {left:?}");
     }
     // Failed or stopped: a whole folder stays, and one with a second writer in it.
-    for files in [&[CONF, IV][..], &[CONF, TEMP, IV], &[CONF, TEMP]] {
+    // A diriv alone, or beside a .tmp, was never ours either.
+    for files in [
+        &[CONF, IV][..],
+        &[CONF, TEMP, IV],
+        &[CONF, TEMP],
+        &[IV],
+        &[TEMP, IV],
+    ] {
         for (code, stop, want) in [
             (1, false, Fail::Code("init-failed")),
             (1, true, Fail::Stopped),
@@ -862,6 +870,29 @@ fn a_create_never_deletes_another_sessions_config() {
             assert!(reply == Err(want) || (stop && reply.is_err()), "{reply:?}");
             assert_eq!(left.len(), files.len(), "{files:?} {code} {stop}: {left:?}");
         }
+    }
+}
+
+/// Stopped before our gocryptfs started: it wrote nothing, so no file goes.
+#[test]
+fn a_create_that_never_started_deletes_no_file() {
+    for theirs in [true, false] {
+        let r = Rig::new("never-started");
+        let cipher = r.cipher();
+        let kit = Watch(&r.fake, &|| {
+            // The folder is made right before the start; nothing else looks in between.
+            if cipher.exists() && r.fake.0.stop_at.get().is_none() {
+                if theirs {
+                    write(&cipher.join("gocryptfs.conf.tmp"), "theirs");
+                }
+                r.fake.0.stop_at.set(Some(0));
+            }
+        });
+        let reply = run(Create, &r.env, &r.places, &kit);
+        assert_eq!(reply, Err(Fail::Stopped));
+        assert!(r.tools_run().is_empty());
+        assert_eq!(names(&cipher).len(), usize::from(theirs));
+        assert_eq!(cipher.exists(), theirs);
     }
 }
 
@@ -903,7 +934,7 @@ fn only_what_init_wrote_is_forgotten() {
         v.forget_init(made);
     };
     for made in [true, false] {
-        for one in ["gocryptfs.conf.tmp", "gocryptfs.conf", "gocryptfs.diriv"] {
+        for one in ["gocryptfs.conf.tmp", "gocryptfs.conf"] {
             let r = Rig::new("forget");
             write(&r.cipher().join(one), "x");
             vault(&r, made);
@@ -913,6 +944,7 @@ fn only_what_init_wrote_is_forgotten() {
     }
     for files in [
         &["gocryptfs.conf", "gocryptfs.conf.tmp"][..],
+        &["gocryptfs.diriv"],
         &["other"],
         &["gocryptfs.conf.tmp", "other"],
         &["abcdef", "gocryptfs.conf"],
@@ -932,37 +964,77 @@ fn only_what_init_wrote_is_forgotten() {
     assert_eq!(names(&r.cipher()), ["gocryptfs.conf.tmp"]);
 }
 
-/// Something else was mounted there while our dialog was open: `busy`, and it stays. What
-/// is ours goes, also after a failure.
+/// Something else was mounted there while our dialog was open: it stays, whether our
+/// gocryptfs then fails or we are stopped. A mount of our folder goes, also one that would
+/// not pass the check.
 #[test]
-fn a_failed_unlock_leaves_a_strangers_mount_alone() {
-    for code in [9, 12, 1, -9, 19] {
-        for (theirs, word) in [(true, "busy"), (false, "")] {
+fn an_undone_unlock_leaves_only_a_strangers_mount() {
+    // (gocryptfs's exit, stopped)
+    for (code, stop) in [
+        (9, false),
+        (12, false),
+        (1, false),
+        (-9, false),
+        (19, false),
+        (0, true),
+        (9, true),
+    ] {
+        for (from, to, theirs) in [
+            ("data/hearthwire/vault", "data/other/vault", true),
+            ("fuse.gocryptfs", "tmpfs", true),
+            ("", "", false),
+            ("rw,user_id", "rw,allow_other,user_id", false),
+        ] {
             if code == 19 && !theirs {
                 continue; // `busy` whoever's it is (above).
             }
             let r = Rig::new("strange").locked();
             r.act().mount_code.set(code);
-            let cipher = if theirs { "/other".into() } else { r.cipher() };
-            let line = World::line(cipher.to_str().unwrap(), r.point().to_str().unwrap());
+            let line = World::line(r.cipher().to_str().unwrap(), r.point().to_str().unwrap());
+            assert!(line.contains(from));
+            let line = line.replacen(from, to, 1);
             let start = r.fake.0.clock.get();
             let did = Cell::new(false);
             let kit = Watch(&r.fake, &|| {
                 let late = r.fake.0.clock.get() > start + Duration::from_millis(50);
                 if late && !did.replace(true) {
                     std::fs::write(r.root.join("mountinfo"), &line).unwrap();
+                    if stop {
+                        r.fake.0.stop_at.set(Some(0));
+                    }
                 }
             });
             let reply = run(Unlock, &r.env, &r.places, &kit);
-            if theirs {
-                assert_eq!(reply, refuse(word), "{code}");
+            let what = format!("{code} {stop} {to}: {reply:?}");
+            if stop {
+                assert_eq!(reply, Err(Fail::Stopped), "{what}");
             } else {
-                assert!(reply.is_err() && reply != refuse("busy"), "{code}");
+                assert!(reply.is_err(), "{what}");
+                assert_eq!(reply == refuse("busy"), theirs, "{what}");
             }
-            assert_eq!(r.mounted(), theirs, "{code}");
-            assert_eq!(r.tools_run().len(), if theirs { 1 } else { 2 });
+            assert_eq!(r.mounted(), theirs, "{what}");
+            assert_eq!(r.tools_run().len(), if theirs { 1 } else { 2 }, "{what}");
         }
     }
+}
+
+/// The mount table cannot be read at the undo: an unmount is tried all the same.
+#[test]
+fn a_stopped_unlock_without_a_mount_table_still_unmounts() {
+    let mut r = Rig::new("no-table").locked();
+    // A copy: the stand-ins need the table itself.
+    r.places.mountinfo = r.root.join("view");
+    std::fs::copy(r.root.join("mountinfo"), &r.places.mountinfo).unwrap();
+    let start = r.fake.0.clock.get();
+    let kit = Watch(&r.fake, &|| {
+        if r.fake.0.clock.get() > start + Duration::from_millis(50) {
+            let _ = std::fs::remove_file(r.root.join("view"));
+            r.fake.0.stop_at.set(Some(0));
+        }
+    });
+    let reply = run(Unlock, &r.env, &r.places, &kit);
+    assert_eq!(reply, Err(Fail::Stopped));
+    assert!(r.tools_run().contains(&"fusermount3".to_owned()));
 }
 
 /// Whether it is unmounted is what the mount table says, not what fusermount3 returned.
@@ -1034,6 +1106,32 @@ fn a_stop_while_the_second_dialog_lingers_is_told_as_it_is() {
         },
     );
     assert!(first.get());
+}
+
+/// Another session changes the passphrase while our run is at a dialog, and we are stopped:
+/// that is not our change.
+#[test]
+fn another_sessions_change_is_not_reported_as_ours() {
+    // While the first dialog is open, and after it (the second one opens after a second).
+    for (theirs, stop, dialogs) in [(20, 20, 0), (300, 1150, 1)] {
+        let r = Rig::new("others-change").locked();
+        let start = r.fake.0.clock.get();
+        let did = Cell::new(false);
+        let kit = Watch(&r.fake, &|| {
+            let since = r.fake.0.clock.get() - start;
+            if since >= Duration::from_millis(theirs) && !did.replace(true) {
+                write(&r.root.join("next"), "theirs");
+                std::fs::rename(r.root.join("next"), r.cipher().join("gocryptfs.conf")).unwrap();
+            }
+            if since >= Duration::from_millis(stop) && r.fake.0.stop_at.get().is_none() {
+                r.fake.0.stop_at.set(Some(0));
+            }
+        });
+        let reply = run(ChangePassphrase, &r.env, &r.places, &kit);
+        assert_eq!(reply, Err(Fail::Stopped), "{theirs}");
+        assert_eq!(conf(&r), "theirs");
+        assert_eq!(r.tools_run().len(), 1 + dialogs);
+    }
 }
 
 /// No reply names a path.

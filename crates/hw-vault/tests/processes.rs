@@ -711,14 +711,15 @@ fn a_replaced_program_file() {
         fs::copy(&own, &copy).unwrap();
         h.own = copy.clone();
         let _ = fs::remove_file(h.root.join("dialogs"));
-        let mut c = h.command("front", "change", "");
-        if replaced {
+        let mut c = if replaced {
             fs::copy(&own, h.root.join("next")).unwrap();
-            let child = h.command("late-front", "change", "late");
             let _ = fs::remove_file(h.root.join("at"));
             let _ = fs::remove_file(h.root.join("go"));
-            c = child;
+            h.command("late-front", "change", "late")
         } else {
+            h.command("front", "change", "")
+        };
+        if !replaced {
             c.env("DELETES", &copy);
         }
         let child = c.spawn().unwrap();
