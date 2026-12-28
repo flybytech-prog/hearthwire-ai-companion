@@ -317,7 +317,18 @@ pub fn parent_is(pid: i32) -> bool {
 pub fn is_worker_of(parent: i32) -> bool {
     parent_is(parent)
         && rustix::process::parent_process_death_signal() == Ok(Some(Signal::TERM))
-        && rustix::process::getsid(None) == Ok(rustix::process::getpid())
+        && leads_its_session()
+}
+
+/// Read from /proc: rustix's `getsid` must not be asked when the session's leader is outside
+/// this process's PID namespace (a container), where the answer is 0.
+fn leads_its_session() -> bool {
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    // After the name, which may hold anything: state, parent, group, session.
+    let session = stat
+        .rsplit_once(") ")
+        .and_then(|(_, rest)| rest.split(' ').nth(3)?.parse().ok());
+    session == Some(rustix::process::getpid().as_raw_pid())
 }
 
 /// The path of the program that runs, while that name still is this same file; `None` when

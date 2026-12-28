@@ -9,13 +9,14 @@
 //! rename: only then may the second dialog open. If that fails the relay fails, so gocryptfs
 //! gives up and the helper is not left waiting.
 //!
-//! It takes only the one command line of the contract and only with a pipe as its stdout, so
-//! it is no way to show a passphrase on a terminal. Anything else runs nothing.
+//! It takes only the one command line of the contract and only with a pipe as its stdout;
+//! anything else runs nothing. It does not ask who called it: that exact line works for any
+//! program of the user, which could run the same dialog itself.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use hw_core::dirops;
+use hw_core::dirops::{self, Meta};
 use hw_core::storage::{Access, FILE_MODE, Owner, PrivateDir};
 use hw_core::tool;
 use hw_desktop::frontend::{self, ASKPASS_PATH, Mode};
@@ -29,7 +30,7 @@ const REFUSED: Option<u8> = None;
 /// A shell's code for a program that did not start.
 const NOT_STARTED: u8 = 127;
 
-fn takes(args: &[OsString]) -> bool {
+fn takes(args: &[OsString], lstat: &dyn Fn(&Path) -> Option<Meta>) -> bool {
     let [marker, ask @ ..] = args else {
         return false;
     };
@@ -39,18 +40,18 @@ fn takes(args: &[OsString]) -> bool {
     // gocryptfs's environment does not name the front end, so either one's dialog will do.
     let trusted = is_dialog(program, Mode::Plasma)
         || (is_dialog(program, Mode::App)
-            && frontend::trusted_program(ASKPASS_PATH.as_ref(), &frontend::real_lstat));
+            && frontend::trusted_program(ASKPASS_PATH.as_ref(), lstat));
     is_marker(marker) && trusted && ask == current_dialog(Path::new(program))
 }
 
-fn is_pipe(meta: dirops::Meta) -> bool {
+fn is_pipe(meta: Meta) -> bool {
     meta.mode & 0o170_000 == 0o010_000
 }
 
 /// Runs the dialog and publishes how it ended; the exit status of the relay.
 pub fn relay(args: &[OsString]) -> Option<u8> {
     let piped = dirops::meta(std::io::stdout()).is_ok_and(is_pipe);
-    if !piped || !takes(args) {
+    if !piped || !takes(args, &frontend::real_lstat) {
         return REFUSED;
     }
     let status = match tool::run_here(&args[1..]) {
@@ -91,6 +92,34 @@ mod tests {
         args.iter().map(OsString::from).collect()
     }
 
+    fn takes_any(args: &[OsString]) -> bool {
+        takes(args, &|_| None)
+    }
+
+    /// The app's dialog only while it and every folder above it are root's alone.
+    #[test]
+    fn the_apps_dialog_must_be_roots() {
+        let mut ask = words(&["/run/x/passwd.status"]);
+        ask.extend(current_dialog(Path::new(ASKPASS_PATH)));
+        let with = |uid: u32, mode: u32| {
+            let lstat = move |p: &Path| {
+                let is_box = p == Path::new(ASKPASS_PATH);
+                Some(Meta {
+                    dev: 1,
+                    ino: 1,
+                    mode: if is_box { 0o100_000 | mode } else { 0o040_755 },
+                    uid: if is_box { uid } else { 0 },
+                    links: 1,
+                    size: 1,
+                })
+            };
+            takes(&ask, &lstat)
+        };
+        assert!(with(0, 0o755));
+        assert!(!with(1000, 0o755) && !with(0, 0o775) && !with(0, 0o644));
+        assert!(!takes(&ask, &|_| None));
+    }
+
     /// Only the contract's command line, for either front end's dialog.
     #[test]
     fn only_the_one_command_line() {
@@ -100,7 +129,7 @@ mod tests {
             v
         };
         let good = ask("/run/x/passwd.status", "/usr/bin/kdialog");
-        assert!(takes(&good));
+        assert!(takes_any(&good));
         for bad in [
             ask("/run/x/other", "/usr/bin/kdialog"),
             ask("passwd.status", "/usr/bin/kdialog"),
@@ -111,16 +140,16 @@ mod tests {
             good[..1].to_vec(),
             vec![],
         ] {
-            assert!(!takes(&bad), "{bad:?}");
+            assert!(!takes_any(&bad), "{bad:?}");
         }
         for i in 2..good.len() {
             let mut other = good.clone();
             other[i] = "x".into();
-            assert!(!takes(&other), "word {i}");
+            assert!(!takes_any(&other), "word {i}");
         }
         let mut more = good;
         more.push("--default".into());
-        assert!(!takes(&more));
+        assert!(!takes_any(&more));
     }
 
     #[test]

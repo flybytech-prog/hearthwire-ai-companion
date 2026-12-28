@@ -727,7 +727,8 @@ dialogs, folders and modes. What differs:
 
 - **Key slots are not there yet.** `add-key`, `remove-key`, `auto-unlock` and
   `unlock --method wallet` reply `{"ok":false,"error":"not-yet"}` and do
-  nothing. `destroy` replies the same and deletes nothing while `vault-keys/`
+  nothing. `create` (before its dialog) and `destroy` reply the same and
+  delete nothing while `vault-keys/`
   has an entry named `wallet.conf` or `secret-service.conf` (or one of these
   with `.old` or `.new`): the key itself is in the wallet, and 2.0 can't delete
   it there yet. `status` reports `"wallet":"unavailable"`, and in app mode also
@@ -744,11 +745,27 @@ dialogs, folders and modes. What differs:
   `--vault-relay`. gocryptfs has to start it by its path: when that file is no
   longer the one that runs, the reply is `missing-tool` before any dialog
   opens. Try again: the next run is the new version. No Python runs.
-- Both hidden options are refused like any unknown option for whoever else
-  gives them.
-- A stopped or failed `-init` leaves nothing: `gocryptfs.conf` and
-  `gocryptfs.diriv` go too, not only `gocryptfs.conf.tmp`. With any other file
-  in the folder nothing is deleted.
+- `--vault-worker` is refused like any unknown option unless the front itself
+  started this process. `--vault-relay` is refused for every command line but
+  gocryptfs's own, and without a pipe as its output; it does not ask who calls.
+  It gives nothing away: any of your programs can open the same dialog, and
+  the relay writes only the dialog's exit status.
+- When `-init` fails or is stopped, what it can have left is deleted:
+  `gocryptfs.conf.tmp`, or a `gocryptfs.conf` that is alone in the folder and
+  still alone a second later. A `gocryptfs.conf` with anything beside it stays,
+  because another session with the same home folder (another machine, a
+  container) may have made it. After a cancelled dialog no file is deleted at
+  all, because gocryptfs asks before it writes. The new folder itself goes only
+  when it is empty.
+- While something else is mounted at the mountpoint, an `unlock` whose
+  gocryptfs fails replies `busy` and leaves that mount alone.
+- A SIGKILL of the worker itself (not of the front) is not undone, as in 1.x.
+  gocryptfs gets SIGTERM from the kernel, but not the process it split off to
+  mount, nor a dialog: these can stay, and the unlock can still finish. A
+  cut-off `-init` can leave files behind.
+  The next `status` says what is there (`unlocked`, or `damaged` for files
+  without a config; a config without the rest still says `locked`), and
+  `lock` or `destroy` cleans up. No front end does this.
 - A cut-off `gocryptfs.conf.tmp` next to a whole `gocryptfs.conf` is deleted
   before and after a passphrase change; gocryptfs would refuse every later
   change while it is there.

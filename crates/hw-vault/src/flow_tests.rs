@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::os::unix::fs::symlink;
 
 use super::*;
-use crate::testkit::{NEW, OLD, Rig, chmod, mode, names, write};
+use crate::testkit::{NEW, OLD, Rig, Unmount, World, chmod, mode, names, write};
 use Operation::{ChangePassphrase, Create, Destroy, Lock, Slot, Status, Unlock};
 
 const LOCKED: &str = r#"{"ok":true,"state":"locked","wallet":"unavailable"}"#;
@@ -100,7 +100,7 @@ fn the_tools_get_the_users_environment() {
 #[test]
 fn create_makes_a_private_folder_and_opens_it() {
     let r = Rig::new("create");
-    write(&r.keys().join("wallet.conf"), "of an older folder");
+    write(&r.keys().join("note"), "of an older folder");
     assert_eq!(r.say(Status), ABSENT);
     assert_eq!(r.say(Create), "ok");
     let calls = r.calls();
@@ -601,6 +601,12 @@ fn destroy_refuses_while_a_slot_is_there() {
             assert!(r.cipher().join("abcdef").exists());
         }
     }
+    // `create` would orphan the key the same way: refused before the dialog.
+    let r = Rig::new("slot-create");
+    write(&r.keys().join("wallet.conf"), "x");
+    assert_eq!(r.say(Create), "not-yet");
+    assert!(r.tools_run().is_empty() && !r.cipher().exists());
+    assert_eq!(names(&r.keys()), ["wallet.conf"]);
     // A key folder that is a link: only the link goes.
     let r = Rig::new("slot-link").locked();
     write(&r.root.join("outside/wallet.conf"), "x");
@@ -786,18 +792,22 @@ fn a_gocryptfs_that_never_finishes_is_cut_off_and_undone() {
     }
 }
 
-/// The unmount of the undo is retried like any other, whatever the stop flag says.
-#[test]
-fn the_undo_of_a_mount_is_retried() {
-    // The first look at which the mount is up and gocryptfs has not said so.
-    let first = (0..500)
+/// The first look at which a stop finds the mount up and gocryptfs not saying so yet.
+fn first_undo() -> usize {
+    (0..500)
         .find(|at| {
             let r = Rig::new("undo-probe").locked();
             r.fake.0.stop_at.set(Some(*at));
             r.say(Unlock);
             r.tools_run().contains(&"fusermount3".to_owned())
         })
-        .unwrap();
+        .unwrap()
+}
+
+/// The unmount of the undo is retried like any other, whatever the stop flag says.
+#[test]
+fn the_undo_of_a_mount_is_retried() {
+    let first = first_undo();
     let r = Rig::new("undo").locked();
     r.fake.0.stop_at.set(Some(first));
     r.act().stuck.set(2);
@@ -806,7 +816,79 @@ fn the_undo_of_a_mount_is_retried() {
     assert_eq!(mode(&r.point()), 0o500);
 }
 
-/// What an unfinished `-init` wrote goes; a folder with anything else in it stays whole.
+/// The files another session, with a runtime folder and so a lock of its own, has put into
+/// the same data folder while our create dialog was open. Returns what is left.
+fn create_beside(files: &[&str], code: i32, stop: bool) -> (Res<J>, Vec<String>) {
+    let r = Rig::new("beside");
+    r.act().init_code.set(code);
+    let (cipher, clock) = (r.cipher(), &r.fake.0.clock);
+    let start = clock.get();
+    let did = Cell::new(false);
+    let kit = Watch(&r.fake, &|| {
+        if clock.get() > start + Duration::from_millis(50) && !did.replace(true) {
+            for f in files {
+                write(&cipher.join(f), "theirs");
+            }
+            if stop {
+                r.fake.0.stop_at.set(Some(0));
+            }
+        }
+    });
+    let reply = run(Create, &r.env, &r.places, &kit);
+    assert!(did.get());
+    (reply, names(&cipher))
+}
+
+/// Data loss: a cancelled, failed or stopped `create` keeps a config that may be another's.
+#[test]
+fn a_create_never_deletes_another_sessions_config() {
+    const CONF: &str = "gocryptfs.conf";
+    const IV: &str = "gocryptfs.diriv";
+    const TEMP: &str = "gocryptfs.conf.tmp";
+    // Exit 9: our gocryptfs wrote nothing, so whatever is there is not ours.
+    for files in [&[CONF, IV][..], &[CONF], &[TEMP], &[CONF, TEMP, IV]] {
+        let (reply, left) = create_beside(files, 9, false);
+        assert_eq!(reply, refuse("cancelled"));
+        assert_eq!(left.len(), files.len(), "{files:?}: {left:?}");
+    }
+    // Failed or stopped: a whole folder stays, and one with a second writer in it.
+    for files in [&[CONF, IV][..], &[CONF, TEMP, IV], &[CONF, TEMP]] {
+        for (code, stop, want) in [
+            (1, false, Fail::Code("init-failed")),
+            (1, true, Fail::Stopped),
+            (-9, false, Fail::Code("init-failed")),
+        ] {
+            let (reply, left) = create_beside(files, code, stop);
+            assert!(reply == Err(want) || (stop && reply.is_err()), "{reply:?}");
+            assert_eq!(left.len(), files.len(), "{files:?} {code} {stop}: {left:?}");
+        }
+    }
+}
+
+/// A config alone may be another session's that is just being made: it gets the time to
+/// become whole.
+#[test]
+fn a_config_that_is_just_being_made_is_waited_for() {
+    let r = Rig::new("being-made");
+    r.act().init_code.set(1);
+    let (cipher, clock) = (r.cipher(), &r.fake.0.clock);
+    let start = clock.get();
+    let kit = Watch(&r.fake, &|| {
+        let since = clock.get() - start;
+        if since > Duration::from_millis(50) {
+            write(&cipher.join("gocryptfs.conf"), "theirs");
+        }
+        if since > Duration::from_millis(600) {
+            write(&cipher.join("gocryptfs.diriv"), "theirs");
+        }
+    });
+    let reply = run(Create, &r.env, &r.places, &kit);
+    assert_eq!(reply, refuse("init-failed"));
+    assert_eq!(names(&cipher), ["gocryptfs.conf", "gocryptfs.diriv"]);
+}
+
+/// What an unfinished `-init` of this run can have written goes; anything else stays (1.x
+/// test_a_folder_with_more_than_temp_files_is_left_alone, but for the config alone).
 #[test]
 fn only_what_init_wrote_is_forgotten() {
     let vault = |r: &Rig, made| {
@@ -821,24 +903,137 @@ fn only_what_init_wrote_is_forgotten() {
         v.forget_init(made);
     };
     for made in [true, false] {
-        let r = Rig::new("forget");
-        for f in ["gocryptfs.conf.tmp", "gocryptfs.conf", "gocryptfs.diriv"] {
-            write(&r.cipher().join(f), "x");
+        for one in ["gocryptfs.conf.tmp", "gocryptfs.conf", "gocryptfs.diriv"] {
+            let r = Rig::new("forget");
+            write(&r.cipher().join(one), "x");
+            vault(&r, made);
+            assert!(names(&r.cipher()).is_empty(), "{one}");
+            assert_eq!(r.cipher().exists(), !made);
         }
-        vault(&r, made);
-        assert!(names(&r.cipher()).is_empty());
-        assert_eq!(r.cipher().exists(), !made);
     }
-    let r = Rig::new("forget-more");
-    write(&r.cipher().join("gocryptfs.conf"), "x");
-    write(&r.cipher().join("abcdef"), "data");
-    vault(&r, true);
-    assert_eq!(names(&r.cipher()), ["abcdef", "gocryptfs.conf"]);
+    for files in [
+        &["gocryptfs.conf", "gocryptfs.conf.tmp"][..],
+        &["other"],
+        &["gocryptfs.conf.tmp", "other"],
+        &["abcdef", "gocryptfs.conf"],
+        &["gocryptfs.conf", "gocryptfs.diriv"],
+    ] {
+        let r = Rig::new("forget-more");
+        for f in files {
+            write(&r.cipher().join(f), "data");
+        }
+        vault(&r, true);
+        assert_eq!(names(&r.cipher()), files);
+    }
     let r = Rig::new("forget-link");
     std::fs::create_dir_all(r.cipher()).unwrap();
     symlink("/nowhere", r.cipher().join("gocryptfs.conf.tmp")).unwrap();
     vault(&r, true);
     assert_eq!(names(&r.cipher()), ["gocryptfs.conf.tmp"]);
+}
+
+/// Something else was mounted there while our dialog was open: `busy`, and it stays. What
+/// is ours goes, also after a failure.
+#[test]
+fn a_failed_unlock_leaves_a_strangers_mount_alone() {
+    for code in [9, 12, 1, -9, 19] {
+        for (theirs, word) in [(true, "busy"), (false, "")] {
+            if code == 19 && !theirs {
+                continue; // `busy` whoever's it is (above).
+            }
+            let r = Rig::new("strange").locked();
+            r.act().mount_code.set(code);
+            let cipher = if theirs { "/other".into() } else { r.cipher() };
+            let line = World::line(cipher.to_str().unwrap(), r.point().to_str().unwrap());
+            let start = r.fake.0.clock.get();
+            let did = Cell::new(false);
+            let kit = Watch(&r.fake, &|| {
+                let late = r.fake.0.clock.get() > start + Duration::from_millis(50);
+                if late && !did.replace(true) {
+                    std::fs::write(r.root.join("mountinfo"), &line).unwrap();
+                }
+            });
+            let reply = run(Unlock, &r.env, &r.places, &kit);
+            if theirs {
+                assert_eq!(reply, refuse(word), "{code}");
+            } else {
+                assert!(reply.is_err() && reply != refuse("busy"), "{code}");
+            }
+            assert_eq!(r.mounted(), theirs, "{code}");
+            assert_eq!(r.tools_run().len(), if theirs { 1 } else { 2 });
+        }
+    }
+}
+
+/// Whether it is unmounted is what the mount table says, not what fusermount3 returned.
+#[test]
+fn the_mount_table_decides_what_is_unmounted() {
+    let r = Rig::new("says-so").locked();
+    assert_eq!(r.say(Unlock), "ok");
+    r.calls();
+    r.act().unmount.set(Unmount::SaysSo);
+    assert_eq!(r.say(Lock), "busy");
+    assert_eq!(r.tools_run().len(), 3);
+    assert!(r.mounted());
+    r.act().unmount.set(Unmount::Grumbles);
+    assert_eq!(r.say(Lock), "ok");
+    assert_eq!(r.tools_run().len(), 1);
+    assert_eq!(mode(&r.point()), 0o500);
+}
+
+#[test]
+fn an_unmount_that_hangs_is_given_up() {
+    let r = Rig::new("hung-unmount").locked();
+    assert_eq!(r.say(Unlock), "ok");
+    r.act().unmount.set(Unmount::Hangs);
+    let t0 = r.fake.0.clock.get();
+    assert_eq!(r.say(Lock), "os-error");
+    let took = r.fake.0.clock.get() - t0;
+    assert!(took >= TOOL_TIMEOUT && took < TOOL_TIMEOUT * 2, "{took:?}");
+    assert_eq!(r.fake.0.cut.take(), ["fusermount3"]);
+    assert!(r.mounted());
+}
+
+/// The undo itself fails: the folder stays open, and the next run says so.
+#[test]
+fn an_undo_that_cannot_unmount_hides_nothing() {
+    let r = Rig::new("undo-stuck").locked();
+    r.fake.0.stop_at.set(Some(first_undo()));
+    r.act().stuck.set(100);
+    assert_eq!(r.say(Unlock), "stopped");
+    assert_eq!(
+        r.tools_run(),
+        ["gocryptfs", "fusermount3", "fusermount3", "fusermount3"]
+    );
+    r.fake.0.stop_at.set(None);
+    assert_eq!(r.say(Status), UNLOCKED);
+    r.act().stuck.set(0);
+    assert_eq!(r.say(Lock), "ok");
+}
+
+/// The second dialog has answered but not ended: a stop ends gocryptfs first, and the reply
+/// says what the config says, also when gocryptfs had just replaced it.
+#[test]
+fn a_stop_while_the_second_dialog_lingers_is_told_as_it_is() {
+    let first = Cell::new(false);
+    at_every_look(
+        || {
+            let r = Rig::new("lingers").locked();
+            r.act().lingers.set(2000);
+            r
+        },
+        ChangePassphrase,
+        |r, reply, at| {
+            let want = if reply == "ok" { NEW } else { OLD };
+            assert_eq!(conf(r), want, "look {at}: {reply}");
+            let cut = r.fake.0.cut.take();
+            if cut.len() == 2 {
+                assert_eq!(cut, ["gocryptfs", "kdialog"]);
+                first.set(true);
+            }
+        },
+    );
+    assert!(first.get());
 }
 
 /// No reply names a path.

@@ -67,6 +67,8 @@ impl Phase {
 
 /// `fusermount3` refused, or something is mounted there already.
 pub const EXIT_ALREADY_MOUNTED: i32 = 19;
+/// The dialog gave no passphrase; `-init` asks before it writes anything.
+pub const EXIT_CANCELLED: i32 = 9;
 /// `-init`: the folder is not empty, so nothing in it is of this run.
 pub const EXIT_NOT_EMPTY: i32 = 6;
 
@@ -74,7 +76,7 @@ pub const EXIT_NOT_EMPTY: i32 = 6;
 /// dialog, and an empty passphrase.
 pub fn exit_error(phase: Phase, code: i32) -> &'static str {
     match (phase, code) {
-        (_, 9) => "cancelled",
+        (_, EXIT_CANCELLED) => "cancelled",
         (Phase::Init, 6) => "exists",
         (Phase::Init, _) => "init-failed",
         (_, 6 | 11) => "absent",

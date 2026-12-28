@@ -7,7 +7,8 @@
 //! - a started program is ended by dropping it (`Proc`), its group with it, and only then is
 //!   the mount table looked at, so a mount that was just being made is seen;
 //! - unlock: whatever came up is unmounted and the bare mountpoint sealed;
-//! - create: what an unfinished `-init` wrote goes, then the folder;
+//! - create: what an unfinished `-init` wrote goes, then the folder, but never a config that
+//!   may be another session's (`forget_init`);
 //! - change-passphrase: the marker and a cut-off new config go; the old config was never
 //!   touched, gocryptfs replaces it by one rename.
 //!
@@ -40,6 +41,8 @@ const PASSWD_GRACE: Duration = Duration::from_secs(1);
 /// What a gocryptfs that is already writing gets after a stop. The front end's kill comes
 /// sooner, but it reaches only the front.
 const FINISH: Duration = Duration::from_secs(10);
+/// How long a config without its diriv gets to become whole, before it counts as a leftover.
+const BEING_MADE: Duration = Duration::from_secs(1);
 /// The browser engine lets go of its files about a second after the chat is closed.
 const UNMOUNT_RETRIES: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(1)];
 /// The bare mountpoint: writable only right before a mount, so nothing is ever written into
@@ -55,7 +58,7 @@ const PATIENT: LockRule = LockRule {
 };
 
 const MISSING: Fail = Fail::Code("missing-tool");
-/// A key slot command, or `destroy` while a slot is there: the next slice (039b). The front
+/// A key slot command, or `create` and `destroy` while a slot is there: the next slice (039b). The front
 /// ends show it as "nothing was changed".
 const NOT_YET: &str = "not-yet";
 
@@ -404,7 +407,10 @@ impl Vault<'_> {
         let code = self.wait(&mut *p, None, true)?.unwrap_or(-1);
         let top = self.mounted()?;
         if code != 0 {
-            if code == contract::EXIT_ALREADY_MOUNTED && top.is_some() {
+            // Somebody else mounted there meanwhile: theirs, so `mount` leaves it alone.
+            let theirs = |m| !is_ours(&m, &self.at.cipher, self.env.owner);
+            let taken = code == contract::EXIT_ALREADY_MOUNTED && top.is_some();
+            if taken || top.is_some_and(theirs) {
                 return refuse("busy");
             }
             return refuse(contract::exit_error(Phase::Mount, code));
@@ -444,26 +450,50 @@ impl Vault<'_> {
         entries.is_some_and(|e| e.is_ok_and(|e| !e.is_empty()))
     }
 
-    /// After an unfinished `-init` in a folder that was empty: its files go, then the folder
-    /// when this run made it. With anything else in there, nothing goes.
+    /// After an `-init` of ours that failed or was cut off: what it can have left goes, then
+    /// the folder when this run made it. The vault lock is in the runtime folder, so another
+    /// session with the same home can be at work in here too, and a config is never deleted
+    /// that may be its: one `-init` writes `.tmp`, renames it to the config, then writes the
+    /// diriv, so a config beside anything else is whole or not this run's.
     fn forget_init(&self, made: bool) {
         if let Ok(Some(dir)) = self.cipher() {
-            let ours = |m: Meta| m.is_file() && m.uid == self.env.owner.0;
-            let known = |name: &str| {
-                INIT_FILES.contains(&name) && dir.stat_at(name).ok().flatten().is_some_and(ours)
-            };
-            let Ok(entries) = dir.entries() else {
+            let Some(mut names) = self.init_files(&dir) else {
                 return;
             };
-            if !entries.iter().all(|e| e.name.to_str().is_some_and(known)) {
+            if names == [CONF_FILE] {
+                // Our gocryptfs is gone: if it becomes whole now, it is another's.
+                self.kit.sleep(BEING_MADE);
+                match self.init_files(&dir) {
+                    Some(now) => names = now,
+                    None => return,
+                }
+            }
+            if names.len() > 1 && names.contains(&CONF_FILE) {
                 return;
             }
-            // The config goes before the rest: cut off here, the folder is `damaged`, never
-            // one that looks whole.
-            for name in INIT_FILES {
+            for name in names {
                 let _ = dir.unlink_at(name);
             }
         }
+        self.forget_folder(made);
+    }
+
+    /// The names in there, when they are all files of ours that an `-init` writes.
+    fn init_files(&self, dir: &PrivateDir) -> Option<Vec<&'static str>> {
+        let ours = |m: Meta| m.is_file() && m.uid == self.env.owner.0;
+        let known = |e: &dirops::Entry| {
+            let name = INIT_FILES.into_iter().find(|n| e.name == *n)?;
+            dir.stat_at(name)
+                .ok()
+                .flatten()
+                .is_some_and(ours)
+                .then_some(name)
+        };
+        dir.entries().ok()?.iter().map(known).collect()
+    }
+
+    /// Removes the cipher folder when this run made it and it is empty.
+    fn forget_folder(&self, made: bool) {
         if made && let Ok(Some(app)) = self.data_app() {
             let _ = app.rmdir_at(VAULT_DIR);
         }
@@ -501,8 +531,11 @@ impl Vault<'_> {
             State::Damaged => return refuse("damaged"),
             State::Locked | State::Unlocked => return refuse("exists"),
         }
-        // Slots left from an older folder could never open the new one.
         if let Some(dir) = self.data_app()? {
+            // As in `destroy`: without the file nothing would lead to the key in the wallet.
+            if holds_slot(&dir)? {
+                return refuse(NOT_YET);
+            }
             dir.remove_tree(KEYS_DIR.as_ref())?;
         }
         self.init()?;
@@ -510,7 +543,7 @@ impl Vault<'_> {
         done()
     }
 
-    /// Makes and initialises the cipher folder, whole or not at all.
+    /// Makes and initialises the cipher folder; what an unfinished attempt wrote goes.
     fn init(&self) -> Res<()> {
         let parent = self.env.open(&self.at.data, &[APP_DIR], true)?;
         let parent = parent.ok_or(OS_ERROR)?;
@@ -520,6 +553,11 @@ impl Vault<'_> {
             Ok(0) => Ok(()),
             // Not empty after all: nothing in there is this run's.
             Ok(code @ contract::EXIT_NOT_EMPTY) => refuse(contract::exit_error(Phase::Init, code)),
+            // No passphrase, so nothing was written: a file in there is not this run's.
+            Ok(code @ contract::EXIT_CANCELLED) => {
+                self.forget_folder(made);
+                refuse(contract::exit_error(Phase::Init, code))
+            }
             Ok(code) => {
                 self.forget_init(made);
                 refuse(contract::exit_error(Phase::Init, code))
@@ -593,7 +631,15 @@ impl Vault<'_> {
         clear_marker(app)?;
         // Left by a power cut, it would make every later change fail.
         self.forget_new_config();
-        let r = self.passwd_steps(app, &own);
+        let old = self.config();
+        let mut r = self.passwd_steps(app, &own);
+        // Stopped, but gocryptfs had just put the new config in place: that is finished.
+        if r == Err(Fail::Stopped)
+            && let (Some(old), Some(now)) = (old, self.config())
+            && !now.same(&old)
+        {
+            r = Ok(0);
+        }
         let _ = clear_marker(app);
         if r != Ok(0) {
             self.forget_new_config();
@@ -612,9 +658,10 @@ impl Vault<'_> {
             stdin: Some(reader.into()),
             stdout: None,
         };
-        let mut child = self.start(&argv, Some(own), ends)?;
-        // Declared after `child`: ended before it.
+        // Declared before `child`, so ended after it: a dialog that takes its time to close
+        // gives gocryptfs none to finish.
         let mut second: Option<Box<dyn Proc>> = None;
+        let mut child = self.start(&argv, Some(own), ends)?;
         let first = self.first_dialog(app, &*child)?;
         if first == Some(0) && self.wait(&mut *child, Some(PASSWD_GRACE), true)?.is_none() {
             let ends = Ends {
@@ -641,6 +688,10 @@ impl Vault<'_> {
             wait(self.kit, LOCK.poll)?;
         }
         Ok(None)
+    }
+
+    fn config(&self) -> Option<Meta> {
+        self.cipher().ok()??.stat_at(CONF_FILE).ok()?
     }
 
     /// A new config gocryptfs did not get to rename; the old one is whole.
