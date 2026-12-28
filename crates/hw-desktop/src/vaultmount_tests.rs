@@ -126,6 +126,45 @@ fn checks_the_device_and_the_root_itself() {
     std::fs::remove_dir_all(&r.root).unwrap();
 }
 
+/// The first `create` runs before the data folder exists: its name must be the later one.
+#[test]
+fn links_are_resolved_before_the_folder_exists() {
+    let r = Rig::new("real", &[]);
+    symlink(r.root.join("data"), r.root.join("link")).unwrap();
+    let link = r.root.join("link/new/deep").display().to_string();
+    let env = home_env(
+        &r.root,
+        &[
+            ("XDG_RUNTIME_DIR", r.root.join("run").to_str().unwrap()),
+            ("XDG_DATA_HOME", &link),
+        ],
+    );
+    let before = paths(&env).unwrap().cipher;
+    assert_eq!(before, r.root.join("data/new/deep/hearthwire/vault"));
+    std::fs::create_dir_all(&before).unwrap();
+    assert_eq!(paths(&env).unwrap().cipher, before);
+    std::fs::remove_dir_all(&r.root).unwrap();
+}
+
+/// A mount whose program is gone is told apart from anything else that is odd.
+#[test]
+fn a_dead_mount_is_dead() {
+    let mut r = Rig::new("dead", &[]);
+    let app = r.env.open(&r.root.join("run"), &["hearthwire"], false);
+    let app = app.unwrap().unwrap();
+    assert!(matches!(mount_root(&app, &r.places), Root::Ours(_)));
+    r.places.open_root = |_| Err(io::Error::from_raw_os_error(107));
+    assert!(matches!(mount_root(&app, &r.places), Root::Dead));
+    assert_eq!(r.check(), NOT_VERIFIED);
+    r.places.open_root = |_| Err(io::Error::from_raw_os_error(13));
+    assert!(matches!(mount_root(&app, &r.places), Root::Odd));
+    r.places = Places::real(r.env.owner);
+    let other = app.expecting(Owner(r.env.owner.0 + 1)).unwrap();
+    r.places.other_device = |_, _| true;
+    assert!(matches!(mount_root(&other, &r.places), Root::Odd));
+    std::fs::remove_dir_all(&r.root).unwrap();
+}
+
 #[test]
 fn a_mountpoint_with_a_space_is_found() {
     let mut r = Rig::new("space", &[]);

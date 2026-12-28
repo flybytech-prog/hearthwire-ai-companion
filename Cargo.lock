@@ -238,6 +238,7 @@ version = "0.0.0"
 dependencies = [
  "base64",
  "hw-core",
+ "hw-desktop",
  "hw-sys",
  "rustix",
  "zeroize",

@@ -12,6 +12,8 @@ use hw_desktop::{
     usagehistory, webdata,
 };
 
+use hw_vault::Operation as Vault;
+
 use crate::desktop::{Desktop, Job};
 
 /// What the arguments ask for.
@@ -29,8 +31,12 @@ pub enum Command {
     },
     /// A desktop command (task 038).
     Desktop(Desktop),
-    /// A 1.x command that 2.0 does not have yet.
-    NotYet,
+    /// `--vault` (task 039).
+    Vault(Vault),
+    /// `--version`: only the version, for the installer.
+    Version,
+    /// `--help`, `-h`.
+    Help,
     /// The test-transport probe (test-transport builds only).
     #[cfg(feature = "test-transport")]
     Probe,
@@ -73,9 +79,6 @@ pub enum ArgError {
     ClaudeRefreshHeldBack,
 }
 
-/// The 1.x options 2.0 does not implement yet (src/hearthwire/cli.py `parser()`).
-const NOT_YET: [&str; 5] = ["--vault", "--method", "--version", "--help", "-h"];
-
 /// Options without a value.
 const FLAGS: [&str; 9] = [
     "--json",
@@ -90,7 +93,7 @@ const FLAGS: [&str; 9] = [
 ];
 
 /// Options with one.
-const VALUES: [&str; 29] = [
+const VALUES: [&str; 31] = [
     "--providers",
     "--schema",
     "--http-allow",
@@ -120,6 +123,8 @@ const VALUES: [&str; 29] = [
     "--keep-providers",
     "--chat-http-warned",
     "--origin",
+    "--vault",
+    "--method",
 ];
 
 /// The options that name a desktop command; each stands alone.
@@ -135,6 +140,57 @@ const COMMANDS: [&str; 10] = [
     "--agents-panel",
     "--chat-http-warned",
 ];
+
+/// `--help`: every option of this version.
+pub const HELP: &str = "\
+usage: hearthwire [--json] [--schema 3] [--providers IDS] [--refresh IDS] [--session-bus IDS]
+                  [--http-allow LIST]
+       hearthwire --catalog | --detect
+       hearthwire COMMAND [its options]
+       hearthwire --version | --help
+
+Read local AI CLI sessions and print subscription usage as JSON.
+
+usage run:
+  --json                 print JSON (the default)
+  --schema 3             the 2.0 reply, with every account
+  --providers IDS        only these providers, comma-separated
+  --refresh IDS          providers whose sign-in may be refreshed (default: none)
+  --session-bus IDS      providers whose program may use the session bus (only antigravity)
+  --http-allow LIST      hosts that may be asked over plain http
+  --catalog              print the provider list; reads no sign-in, no network
+  --detect               the same with the installed providers
+
+commands (each stands alone; no network):
+  --vault OPERATION      the encrypted chat folder: status, create, unlock, lock,
+                         change-passphrase, destroy; add-key, remove-key and auto-unlock
+                         are not in this version yet
+      --method METHOD    for unlock: passphrase (the default) or wallet;
+                         add-key and remove-key take wallet
+  --web-data OPERATION   saved sign-ins inside the unlocked folder: prepare, prune,
+                         remove-site, remove; purge deletes the encrypted folder
+      --store encrypted  --applet N  --generation G  --keep G
+      --sites IDS  --known IDS  --site ID
+  --prompts OPERATION    saved prompts: list, add, replace, remove, set-persona
+      --kind KIND  --id N  --model NAME  --none
+  --usage-history OP     read, record or clear one widget's history
+      --applet N  --all  --sample PAIRS
+  --settings-backup OP   status, export or import
+      --applet N
+  --chat-http-warned OP  list, add, import or clear the confirmed http sites
+      --origin ORIGIN  --applet N
+  --omarchy-setup OP     status, add or remove one item
+      --keybind  --key KEY  --autostart  --bar
+  --agents-panel OP      clear or stale: the records in the Omarchy panel folder
+      --keep-providers IDS
+  --read-dropped HEX     print the text of one dropped file
+  --port-owner PORT      say who listens on this port
+      --address IP
+  --install-info         say where the helper is installed
+
+  --version              print the version
+  -h, --help             print this text
+";
 
 /// 1.x `_provider_ids`: comma-separated, items stripped, empty items skipped, every item a
 /// catalog id, duplicates dropped (first kept).
@@ -345,6 +401,25 @@ fn desktop(name: &str, value: &str, g: &mut Given) -> Result<Desktop, ArgError> 
     Ok(Desktop { applet, job })
 }
 
+/// `--vault OPERATION [--method METHOD]` (1.x cli.py): a key slot command names its method,
+/// `auto-unlock` has only one.
+fn vault(op: &str, g: &mut Given) -> Result<Vault, ArgError> {
+    let method = g.take("--method");
+    g.end()?;
+    Ok(match (op, method.as_deref()) {
+        ("status", None) => Vault::Status,
+        ("create", None) => Vault::Create,
+        ("unlock", None | Some("passphrase")) => Vault::Unlock,
+        ("lock", None) => Vault::Lock,
+        ("change-passphrase", None) => Vault::ChangePassphrase,
+        ("destroy", None) => Vault::Destroy,
+        ("unlock" | "add-key" | "remove-key", Some("wallet")) | ("auto-unlock", None) => {
+            Vault::Slot
+        }
+        _ => return Err(ArgError::Invalid),
+    })
+}
+
 /// Only the command: no option of a usage run.
 fn alone(command: Command) -> Args {
     Args {
@@ -383,7 +458,9 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
         match name {
             "--data" => return Err(ArgError::DataRefused),
             "--migrate" => return Err(ArgError::MigrateDropped),
-            n if NOT_YET.contains(&n) => return Ok(alone(Command::NotYet)),
+            // At once, whatever follows (as argparse does); neither takes a value.
+            "--version" if inline.is_none() => return Ok(alone(Command::Version)),
+            "--help" | "-h" if inline.is_none() => return Ok(alone(Command::Help)),
             _ => {}
         }
         let name = *known
@@ -405,6 +482,9 @@ pub fn parse(args: &[std::ffi::OsString]) -> Result<Args, ArgError> {
             }
         };
         given.0.push((name, value));
+    }
+    if let Some(op) = given.take("--vault") {
+        return Ok(alone(Command::Vault(vault(&op, &mut given)?)));
     }
     for name in COMMANDS {
         if let Some(value) = given.take(name) {
@@ -529,14 +609,78 @@ mod tests {
             p(&["--catalog", "--schema=3"]),
             Err(ArgError::SchemaWithCatalog)
         );
-        assert_eq!(p(&["--vault", "unlock"]), Ok(Command::NotYet));
-        assert_eq!(p(&["--json", "--version"]), Ok(Command::NotYet));
+        assert_eq!(p(&["--json", "--version"]), Ok(Command::Version));
+        assert_eq!(p(&["--version", "--nope"]), Ok(Command::Version));
+        assert_eq!(p(&["--nope", "--version"]), Err(ArgError::Invalid));
+        assert_eq!(p(&["--version=1"]), Err(ArgError::Invalid));
+        assert_eq!(p(&["--catalog", "-h"]), Ok(Command::Help));
+        assert_eq!(p(&["--help"]), Ok(Command::Help));
+        assert_eq!(p(&["--help=x"]), Err(ArgError::Invalid));
         assert_eq!(p(&["--detect", "--json"]), Ok(Command::Detect));
         assert_eq!(p(&["--detect", "--catalog"]), Ok(Command::Catalog));
         assert_eq!(
             p(&["--detect", "--schema=3"]),
             Err(ArgError::SchemaWithCatalog)
         );
+    }
+
+    /// 1.x test_vault.py `test_vault_cli_rejects_bad_arguments` and cli.py's method rules.
+    #[test]
+    fn vault_operations_and_methods() {
+        use hw_vault::Operation as V;
+        for (line, want) in [
+            ("status", Some(V::Status)),
+            ("create", Some(V::Create)),
+            ("unlock", Some(V::Unlock)),
+            ("unlock --method passphrase", Some(V::Unlock)),
+            ("unlock --method=wallet", Some(V::Slot)),
+            ("lock", Some(V::Lock)),
+            ("change-passphrase", Some(V::ChangePassphrase)),
+            ("destroy", Some(V::Destroy)),
+            ("add-key --method wallet", Some(V::Slot)),
+            ("remove-key --method wallet", Some(V::Slot)),
+            ("auto-unlock", Some(V::Slot)),
+            ("add-key", None),
+            ("remove-key", None),
+            ("add-key --method passphrase", None),
+            ("auto-unlock --method wallet", None),
+            ("unlock --method fido2", None),
+            ("status --method passphrase", None),
+            ("lock --method wallet", None),
+            ("open", None),
+            ("Status", None),
+            ("status --vault status", None),
+            ("status --applet 1", None),
+            ("status --catalog", None),
+            ("status --json", None),
+            ("status --providers claude", None),
+            ("status --prompts list", None),
+            ("status --web-data purge", None),
+        ] {
+            let args: Vec<&str> = ["--vault"].into_iter().chain(line.split(' ')).collect();
+            let want = want.map(Command::Vault).ok_or(ArgError::Invalid);
+            assert_eq!(p(&args), want, "{line}");
+        }
+        assert_eq!(p(&["--vault"]), Err(ArgError::Invalid));
+        assert_eq!(p(&["--method", "wallet"]), Err(ArgError::Invalid));
+        // The hidden ones are options like any unknown one.
+        for word in [hw_vault::WORKER_ARGUMENT, hw_vault::RELAY_ARGUMENT] {
+            assert_eq!(p(&[word]), Err(ArgError::Invalid));
+            assert_eq!(p(&["--vault", "status", word]), Err(ArgError::Invalid));
+            assert!(!super::HELP.contains(word));
+        }
+    }
+
+    #[test]
+    fn the_help_names_every_option() {
+        for name in super::FLAGS.iter().chain(&super::VALUES) {
+            let named = super::HELP
+                .split(|c: char| !(c.is_ascii_lowercase() || c == '-'))
+                .any(|w| w == *name);
+            assert!(named, "{name}");
+        }
+        assert!(super::HELP.starts_with("usage: hearthwire ") && super::HELP.ends_with('\n'));
+        assert!(super::HELP.lines().all(|l| l.len() <= 100));
     }
 
     /// Design §3: the list rides on argv only, given once, as the user stored it.

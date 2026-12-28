@@ -135,6 +135,11 @@ impl Env {
 /// installer's one-time move; 2.0 never moves it (plan Q7).
 pub(crate) const FORMER_NAME: &str = "hearthside";
 
+/// The former data folder's name, for another crate's tests: it is written only above.
+pub fn former_folder() -> &'static str {
+    FORMER_NAME
+}
+
 /// 1.x `refuse_legacy_data`: `legacy-data` while the former name's data folder exists, so
 /// no new folder is made that the move would then clash with. Anything unclear counts.
 pub fn refuse_former_data(env: &Env) -> Res<()> {

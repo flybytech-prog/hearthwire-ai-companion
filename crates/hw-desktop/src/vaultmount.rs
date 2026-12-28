@@ -1,14 +1,15 @@
-//! The encrypted chat folder as 2.0 may use it today: read-only checks of a mount 1.x made,
-//! and `--web-data purge`. Unlocking, locking and setting up are task 039; nothing here
-//! runs a tool or changes a mount.
+//! The encrypted chat folder's places, its lock and the one check of its mount, for every
+//! command that uses it, and `--web-data purge`. Unlocking, locking and setting up are in
+//! hw-vault (039), on the same functions; nothing here runs a tool or changes a mount.
 //!
 //! `verified` is 1.x vault.py `verified_mount`: under the vault lock, the top-most mount at
 //! `<runtime>/hearthwire/vault` must be our own gocryptfs mount of our own cipher folder,
 //! open to nobody else, and its root really another file system. Anything else, a dead
 //! mount included, is `not-verified`.
 
+use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use hw_core::dirops::Meta;
@@ -19,13 +20,13 @@ use crate::frontend::{self, Mode};
 use crate::json::J;
 use crate::mountinfo::{self, MOUNTINFO, Mount};
 
-const VAULT_DIR: &str = "vault";
-const KEYS_DIR: &str = "vault-keys";
+pub const VAULT_DIR: &str = "vault";
+pub const KEYS_DIR: &str = "vault-keys";
 const LOCK_FILE: &str = "vault.lock";
 /// The KDE Wallet slot of a data folder, and what an interrupted set-up leaves of it.
 const WALLET_SLOT: [&str; 3] = ["wallet.conf", "wallet.conf.old", "wallet.conf.new"];
 
-const LOCK: LockRule = LockRule {
+pub const LOCK: LockRule = LockRule {
     wait: Duration::from_secs(5),
     poll: Duration::from_millis(100),
     tighten: false,
@@ -41,6 +42,8 @@ pub struct Places {
     pub proc: PathBuf,
     /// Whether a mount root is on another file system than its parent.
     pub other_device: fn(&Meta, &Meta) -> bool,
+    /// Opens the mountpoint below the app folder.
+    pub open_root: fn(&PrivateDir) -> io::Result<PrivateDir>,
 }
 
 impl Places {
@@ -50,6 +53,7 @@ impl Places {
             default_runtime: format!("/run/user/{}", owner.0).into(),
             proc: "/proc".into(),
             other_device: |root, parent| root.dev != parent.dev,
+            open_root: |app| app.open_dir_os(VAULT_DIR.as_ref()),
         }
     }
 }
@@ -63,8 +67,38 @@ pub struct Verified {
     _held: Held,
 }
 
+/// The path without links, also when its last folders do not exist yet (Python's
+/// `realpath`): the first `create` must name the cipher folder as every later run does.
 fn real(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned())
+    if let Ok(done) = std::fs::canonicalize(p) {
+        return done;
+    }
+    match (p.parent(), p.components().next_back()) {
+        (Some(parent), Some(Component::Normal(last))) => real(parent).join(last),
+        _ => p.to_owned(),
+    }
+}
+
+/// Where the encrypted folder is, links resolved.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    /// The base of the data folder.
+    pub data: PathBuf,
+    pub cipher: PathBuf,
+    pub runtime: PathBuf,
+    pub mountpoint: PathBuf,
+}
+
+pub fn paths(env: &Env) -> Res<Paths> {
+    let runtime = runtime(&env.dirs)?;
+    let data = real(&env.data()?);
+    let below = |base: &Path| base.join(APP_DIR).join(VAULT_DIR);
+    Ok(Paths {
+        cipher: below(&data),
+        mountpoint: below(&runtime),
+        data,
+        runtime,
+    })
 }
 
 /// The resolved runtime folder, else `no-runtime-dir`.
@@ -75,14 +109,52 @@ fn runtime(dirs: &XdgDirs) -> Res<PathBuf> {
 }
 
 /// Holds `<runtime>/hearthwire/vault.lock`; gives that folder.
-fn vault_lock(env: &Env, runtime: &Path, sys: &dyn Sys) -> Res<(PrivateDir, Held)> {
+pub fn vault_lock(
+    env: &Env,
+    runtime: &Path,
+    rule: LockRule,
+    sys: &dyn Sys,
+) -> Res<(PrivateDir, Held)> {
     let app = env.open(runtime, &[APP_DIR], true)?.ok_or(OS_ERROR)?;
-    let held = base::lock(&app, LOCK_FILE, LOCK, sys)?;
+    let held = base::lock(&app, LOCK_FILE, rule, sys)?;
     Ok((app, held))
 }
 
+/// The top-most mount at `point`.
+pub fn top_mount(places: &Places, point: &Path) -> Res<Option<Mount>> {
+    let mounts = mountinfo::read(&places.mountinfo)?;
+    let at = |m: &Mount| m.point == point.as_os_str().as_bytes();
+    Ok(mounts.into_iter().rfind(at))
+}
+
+/// What is behind the mountpoint while something is mounted there.
+#[derive(Debug)]
+pub enum Root {
+    /// A folder of ours on a file system of its own.
+    Ours(PrivateDir),
+    /// The mount's program is gone (ENOTCONN).
+    Dead,
+    /// Anything else: a link, a stranger's folder, no other file system.
+    Odd,
+}
+
+pub fn mount_root(app: &PrivateDir, places: &Places) -> Root {
+    const ENOTCONN: i32 = 107;
+    let root = match (places.open_root)(app) {
+        Ok(root) => root,
+        Err(e) if e.raw_os_error() == Some(ENOTCONN) => return Root::Dead,
+        Err(_) => return Root::Odd,
+    };
+    match (root.meta(), app.meta()) {
+        (Ok(r), Ok(a)) if r.uid == app.owner().0 && (places.other_device)(&r, &a) => {
+            Root::Ours(root)
+        }
+        _ => Root::Odd,
+    }
+}
+
 /// Whether `m` is our own gocryptfs mount of `cipher`, shared with nobody.
-fn is_ours(m: &Mount, cipher: &Path, owner: Owner) -> bool {
+pub fn is_ours(m: &Mount, cipher: &Path, owner: Owner) -> bool {
     let split = |o: &'_ [u8]| -> Vec<Vec<u8>> { o.split(|b| *b == b',').map(Vec::from).collect() };
     let supers = split(&m.super_options);
     let shared = |o: &Vec<u8>| {
@@ -99,30 +171,18 @@ fn is_ours(m: &Mount, cipher: &Path, owner: Owner) -> bool {
 pub fn verified(env: &Env, places: &Places, sys: &dyn Sys) -> Res<Verified> {
     let not_verified = Fail::Code("not-verified");
     frontend::mode(env)?;
-    let runtime = runtime(&env.dirs)?;
-    let path = runtime.join(APP_DIR).join(VAULT_DIR);
-    let cipher = real(&env.data()?).join(APP_DIR).join(VAULT_DIR);
-    let (app, held) = vault_lock(env, &runtime, sys)?;
-    let mounts = mountinfo::read(&places.mountinfo)?;
-    let at = |m: &&Mount| m.point == path.as_os_str().as_bytes();
-    let top = mounts.iter().rfind(at).ok_or(not_verified)?;
-    if !is_ours(top, &cipher, env.owner) {
+    let at = paths(env)?;
+    let (app, held) = vault_lock(env, &at.runtime, LOCK, sys)?;
+    let top = top_mount(places, &at.mountpoint)?.ok_or(not_verified)?;
+    if !is_ours(&top, &at.cipher, env.owner) {
         return Err(not_verified);
     }
-    // A dead mount (ENOTCONN), a link or a stranger's folder: all the same.
-    let Ok(Some(root)) = app.child(VAULT_DIR, Access::Read) else {
+    let Root::Ours(root) = mount_root(&app, places) else {
         return Err(not_verified);
     };
-    let same = match (root.meta(), app.meta()) {
-        (Ok(r), Ok(a)) => !(places.other_device)(&r, &a),
-        _ => true,
-    };
-    if same {
-        return Err(not_verified);
-    }
     Ok(Verified {
         root,
-        path,
+        path: at.mountpoint,
         _held: held,
     })
 }
@@ -166,7 +226,7 @@ pub fn purge(env: &Env, places: &Places, sys: &dyn Sys) -> Res<J> {
     let app_mode = frontend::mode(env)? == Mode::App;
     // With the vault lock, so an unlock cannot race the delete.
     let _held = match runtimes.first() {
-        Some(r) => Some(vault_lock(env, r, sys)?),
+        Some(r) => Some(vault_lock(env, r, LOCK, sys)?),
         None => None,
     };
     let data = env.data()?;

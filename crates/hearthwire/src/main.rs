@@ -9,6 +9,8 @@
 //! `--test-fixtures DIR` gives the clock, the recorded answers (`transport.json`) and,
 //! for synthetic scenarios, the provider results (plan §2.2); no login shell is run then.
 //! Task 038: the desktop commands (desktop.rs), and `HEARTHWIRE_FRONTEND` for every command.
+//! Task 039: `--vault` runs in a second process of this program (hw-vault), and two hidden
+//! first arguments, for that worker and for gocryptfs's relay, that only they may use.
 #![forbid(unsafe_code)]
 
 mod cli;
@@ -21,7 +23,6 @@ use std::process::ExitCode;
 // Declared now so Cargo.lock and vendor/ hold the approved graph (task 034); used from
 // each crate's own phase on.
 use hw_update as _;
-use hw_vault as _;
 
 use hw_contract::catalog::ProviderId;
 use hw_contract::model::Snapshot;
@@ -29,7 +30,6 @@ use hw_contract::time::Timestamp;
 use hw_desktop::base::{Env, error_reply};
 
 /// stderr carries fixed sentences only (plan §2.5).
-const NOT_YET: &str = "hearthwire: not yet implemented";
 const BAD_ARGS: &str = "hearthwire: unknown, repeated or invalid option";
 const SCHEMA_WITH_CATALOG: &str = "hearthwire: --schema applies to usage runs only";
 /// 037 audit L2 (`cli::ArgError::ClaudeRefreshHeldBack`).
@@ -283,8 +283,24 @@ fn fixture_run(
     provider_run(&inputs, http_allow, opt, schema3, providers)
 }
 
-fn run(args: &[std::ffi::OsString]) -> Outcome {
-    let args = match cli::parse(args) {
+/// A hidden first argument that is not for whoever gave it: like any unknown option.
+const HIDDEN: Outcome = Outcome::Fail(BAD_ARGS, 2);
+
+fn run(given: &[std::ffi::OsString]) -> Outcome {
+    let (worker, given) = match given {
+        [word, rest @ ..] if word == hw_vault::RELAY_ARGUMENT => {
+            // Prints nothing: its stdout is the dialog's.
+            return hw_vault::relay(rest).map_or(HIDDEN, |code| reply((Vec::new(), code)));
+        }
+        [word, front, rest @ ..] if word == hw_vault::WORKER_ARGUMENT => {
+            match hw_vault::worker_of(front) {
+                Some(w) => (Some(w), rest),
+                None => return HIDDEN,
+            }
+        }
+        _ => (None, given),
+    };
+    let args = match cli::parse(given) {
         Ok(a) => a,
         Err(cli::ArgError::Invalid) => return Outcome::Fail(BAD_ARGS, 2),
         Err(cli::ArgError::SchemaWithCatalog) => return Outcome::Fail(SCHEMA_WITH_CATALOG, 2),
@@ -294,16 +310,25 @@ fn run(args: &[std::ffi::OsString]) -> Outcome {
         Err(cli::ArgError::DataRefused) => return Outcome::Fail(DATA_REFUSED, 2),
         Err(cli::ArgError::MigrateDropped) => return Outcome::Fail(MIGRATE_DROPPED, 2),
     };
-    if args.command == cli::Command::NotYet {
-        return Outcome::Fail(NOT_YET, 2);
+    match args.command {
+        cli::Command::Version => {
+            let line = concat!(env!("CARGO_PKG_VERSION"), "\n");
+            return reply((line.into(), 0));
+        }
+        cli::Command::Help => return reply((cli::HELP.into(), 0)),
+        _ => {}
     }
     // 1.x task 011: a front end we don't know runs nothing at all.
     let env = Env::from_process();
     let Ok(mode) = hw_desktop::frontend::mode(&env) else {
         return reply(desktop::line(&error_reply("bad-frontend"), 2));
     };
-    if let cli::Command::Desktop(d) = &args.command {
-        return reply(desktop::run(d, &env, mode));
+    match (&args.command, worker) {
+        (cli::Command::Vault(op), Some(w)) => return reply(desktop::vault(*op, &env, &w)),
+        (cli::Command::Vault(_), None) => return reply(hw_vault::front(given)),
+        (_, Some(_)) => return HIDDEN,
+        (cli::Command::Desktop(d), None) => return reply(desktop::run(d, &env, mode)),
+        _ => {}
     }
     // Parsed once at start (design §3); the providers get `&http_allow` in their context.
     let http_allow = match args.http_allow.as_deref().map(hw_net::HttpAllow::parse) {
@@ -331,7 +356,10 @@ fn run(args: &[std::ffi::OsString]) -> Outcome {
     };
     match args.command {
         // Answered above.
-        cli::Command::NotYet | cli::Command::Desktop(_) => Outcome::Fail(NOT_YET, 2),
+        cli::Command::Version
+        | cli::Command::Help
+        | cli::Command::Vault(_)
+        | cli::Command::Desktop(_) => HIDDEN,
         #[cfg(feature = "test-transport")]
         cli::Command::Probe => reply((
             format!("{}\n", hw_core::test_transport::MARKER).into_bytes(),
@@ -363,7 +391,7 @@ fn run(args: &[std::ffi::OsString]) -> Outcome {
                         None => Outcome::Fail(BAD_FIXTURES, 2),
                     },
                     #[cfg(not(feature = "test-transport"))]
-                    None => Outcome::Fail(NOT_YET, 2),
+                    None => Outcome::Fail(BAD_ARGS, 2),
                 },
                 None => live_run(&http_allow, &opt, schema3, providers),
             };

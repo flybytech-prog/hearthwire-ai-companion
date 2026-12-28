@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 const BAD_ARGS: &str = "hearthwire: unknown, repeated or invalid option\n";
-const NOT_YET: &str = "hearthwire: not yet implemented\n";
 const APP_ID: &str = "2147483648";
 const FRONTEND: &str = "HEARTHWIRE_FRONTEND";
 
@@ -109,8 +108,7 @@ fn write(p: &Path, data: &str, bits: u32) {
 
 // --- usage errors ------------------------------------------------------------------------
 
-/// Every bad command line of the 1.x tests, words split at spaces. (`--vault` lines get the
-/// "not yet" sentence, the rest the one for a bad option.)
+/// Every bad command line of the 1.x tests, words split at spaces.
 const BAD: &str = "\
 --web-data prepare --store encrypted --applet -1 --generation 0
 --web-data prepare --store encrypted --applet 2147483649 --generation 0
@@ -174,6 +172,18 @@ const BAD: &str = "\
 --site claude
 --catalog --site claude
 --vault status --known claude
+--vault
+--vault open
+--vault add-key
+--vault remove-key --method passphrase
+--vault status --method wallet
+--vault status --catalog
+--method wallet
+--vault-worker 1 --vault status
+--vault-worker
+--vault-relay
+--vault-relay /run/passwd.status /usr/bin/kdialog
+--vault status --vault-worker 1
 --prompts list --site claude
 --usage-history read --applet 1 --sites claude
 --web-data prepare --store encrypted --applet 01 --generation 0
@@ -385,10 +395,8 @@ fn bad_command_lines_run_nothing() {
         let out = h.output(args, env);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
-        let later = args.iter().any(|a| ["--vault", "--method"].contains(a));
         let err = String::from_utf8(out.stderr).unwrap();
-        let known = err == BAD_ARGS || (later && err == NOT_YET);
-        assert!(known, "{args:?}: {err}");
+        assert_eq!(err, BAD_ARGS, "{args:?}");
     };
     assert!(BAD.lines().count() > 200);
     for line in BAD.lines() {
@@ -751,6 +759,8 @@ fn no_run_can_be_looked_into() {
         &["--no-such-option"][..],
         &["--detect"],
         &["--install-info"],
+        &["--version"],
+        &["--vault", "status"],
     ] {
         closed_at_its_reply(args);
     }

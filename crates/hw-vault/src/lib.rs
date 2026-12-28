@@ -1,12 +1,39 @@
-//! hw-vault: gocryptfs worker, process groups, pidfd, extpass relay and the key slots; spawning goes through hw-sys (plan §2.1).
+//! hw-vault: the passphrase-encrypted chat folder (gocryptfs; plan §2.1, task 039; 1.x
+//! core/vault.py, worker.py, termination.py and extpass_relay.py).
 //!
-//! Task 034: an empty skeleton; the code comes in its own phase.
+//! The ciphertext is `$XDG_DATA_HOME/hearthwire/vault`, the open folder is mounted at
+//! `$XDG_RUNTIME_DIR/hearthwire/vault`. Four rules shape this crate:
+//!
+//! - **No passphrase in this process.** gocryptfs runs the dialog itself; a new passphrase
+//!   goes from the second dialog into gocryptfs through a pipe whose ends we only hand over.
+//!   Nothing here reads a pipe (a source test in crate `hearthwire` pins that).
+//! - **A killed helper still undoes its step.** The process the front end started (`front`)
+//!   only starts this program again as the worker, which does the job and gets SIGTERM when
+//!   the front dies. The worker looks at that between any two steps.
+//! - **An open folder outlives us.** gocryptfs leaves a daemon behind once it mounted; a
+//!   finished gocryptfs is only reaped, its group never signalled, and no orphan is adopted.
+//! - **A mount counts only once the mount table shows it is ours** (`hw_desktop::vaultmount`,
+//!   the one check of the workspace).
+//!
+//! The key slots (KDE Wallet, Secret Service) are the next slice: every command for one is
+//! refused with `not-yet`, and so is `destroy` while a slot file is there.
 #![forbid(unsafe_code)]
 
-// Declared now so Cargo.lock and vendor/ hold the approved graph (task 034); used from
-// each crate's own phase on.
+mod contract;
+mod flow;
+mod relay;
+mod worker;
+
+pub use flow::{Kit, Operation, Proc, run};
+pub use relay::{RELAY_ARGUMENT, relay};
+pub use worker::{WORKER_ARGUMENT, Worker, front, worker_of};
+
+// Declared now so Cargo.lock and vendor/ hold the approved graph (task 034); used from the
+// key slots on.
 use base64 as _;
-use hw_core as _;
 use hw_sys as _;
 use rustix as _;
 use zeroize as _;
+
+#[cfg(test)]
+mod testkit;

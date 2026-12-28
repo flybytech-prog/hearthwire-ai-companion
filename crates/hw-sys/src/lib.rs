@@ -232,8 +232,9 @@ pub mod spawn {
     //!    stay open until the exec, else a failed exec would look like a started child.
     //!
     //! PDEATHSIG fires when the parent THREAD ends: call this from a thread that lives as
-    //! long as the process. It is cleared for the child's own forks, so gocryptfs must run
-    //! with `-fg`. Do not combine with `Command::process_group` (setsid would get EPERM).
+    //! long as the process. It is cleared for the child's own forks: a gocryptfs that is to
+    //! end with us must run with `-fg`; the chat folder's runs without it, so its daemon
+    //! outlives the helper (039). Do not combine with `Command::process_group` (setsid would get EPERM).
     //! The pre_exec hook uses raw syscalls only (rustix linux_raw): no allocation, no locks.
     use rustix::process::{self, Pid, Signal};
     use std::io;

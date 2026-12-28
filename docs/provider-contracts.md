@@ -665,7 +665,9 @@ The 2.0 helper has the 1.x commands described below (`--detect`,
 `--install-info`, `--usage-history`, `--settings-backup`,
 `--chat-http-warned`, `--omarchy-setup`, `--agents-panel`), with the same
 options, replies, exit codes, front-end rules and files: 1.3 and 2.0 read
-each other's. `--vault` is not in it yet. What differs:
+each other's. So does `--vault`, without the KDE Wallet and keyring slots so
+far (see [The encrypted folder in 2.0](#the-encrypted-folder-in-20)). What
+differs:
 
 - A usage error prints one fixed sentence on stderr and never names an option
   or a value. `--data` and `--migrate` have their own; both are refused in
@@ -715,6 +717,42 @@ each other's. `--vault` is not in it yet. What differs:
     `limits`, `stale`, `fetchedAt`, `usageStatusText` and `authHelpText`. The
     fields above it describe the primary account. Only a run with
     `--schema=3` reads more than one account.
+
+### The encrypted folder in 2.0
+
+`--vault status`, `create`, `unlock`, `lock`, `change-passphrase` and
+`destroy` work as in 1.x (see [Commands](#commands) and
+[Signal handling](#signal-handling)): the same options, replies, exit codes,
+dialogs, folders and modes. What differs:
+
+- **Key slots are not there yet.** `add-key`, `remove-key`, `auto-unlock` and
+  `unlock --method wallet` reply `{"ok":false,"error":"not-yet"}` and do
+  nothing. `destroy` replies the same and deletes nothing while `vault-keys/`
+  has an entry named `wallet.conf` or `secret-service.conf` (or one of these
+  with `.old` or `.new`): the key itself is in the wallet, and 2.0 can't delete
+  it there yet. `status` reports `"wallet":"unavailable"`, and in app mode also
+  `"keyring":"secret-service","keyringStorage":"unknown"`. The passphrase opens
+  the folder, whatever slot is set up.
+- **The worker** is the same program, started again through `/proc/self/exe`
+  with `--vault-worker <pid>` before the same options, so it runs even when an
+  upgrade replaced or deleted the file meanwhile. It learns that the front was
+  killed from SIGTERM (the kernel's parent-death signal) and from its parent
+  being another process; the second also works when SIGTERM was ignored at the
+  start. The front never runs the job itself: if the worker can't be started,
+  the reply is `os-error`. The front prints the worker's reply.
+- **The relay** of `change-passphrase` is the same program with
+  `--vault-relay`. gocryptfs has to start it by its path: when that file is no
+  longer the one that runs, the reply is `missing-tool` before any dialog
+  opens. Try again: the next run is the new version. No Python runs.
+- Both hidden options are refused like any unknown option for whoever else
+  gives them.
+- A stopped or failed `-init` leaves nothing: `gocryptfs.conf` and
+  `gocryptfs.diriv` go too, not only `gocryptfs.conf.tmp`. With any other file
+  in the folder nothing is deleted.
+- A cut-off `gocryptfs.conf.tmp` next to a whole `gocryptfs.conf` is deleted
+  before and after a passphrase change; gocryptfs would refuse every later
+  change while it is there.
+- An unmount that belongs to an undo is retried like `lock`'s.
 
 ### Runtime requirements
 
