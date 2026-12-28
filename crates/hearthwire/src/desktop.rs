@@ -91,6 +91,12 @@ pub fn run(d: &Desktop, env: &Env, mode: Mode) -> (Vec<u8>, u8) {
     if refused(d, mode) {
         return line(&error_reply("applet-not-found"), 0);
     }
+    if matches!(d.job, Job::Prompts(_)) {
+        // It holds the text of the prompts, so no other program of the user may look into
+        // it. As in 1.x a failure does not stop the run: the prompts must stay readable, and
+        // their files are open to the same programs while the folder is unlocked.
+        let _ = hw_core::tool::not_dumpable();
+    }
     if matches!(d.job, Job::Prompts(_) | Job::OmarchySetup(_)) {
         // These undo their unfinished step first. A run that can't hold the signals still
         // works; a signal then ends it, as any other command.

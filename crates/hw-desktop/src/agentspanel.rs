@@ -25,8 +25,10 @@
 //! helper's own cache, `accounts` when a provider has two or more, and `stale`, which marks
 //! our records when the app quits.
 //!
-//! Every string is checked against a plain charset (no `<`, `>`, `&`, quote or backslash):
-//! the Omarchy shell's text may render markup.
+//! Every string that is not a fixed text of ours is checked against a plain charset (no `<`,
+//! `>`, `&`, quote or backslash): the Omarchy shell's text may render markup. The fixed texts
+//! need no check. `STALE_HELP`, 1.x's sentence, has an apostrophe the charset refuses, which
+//! is no markup.
 
 use hw_contract::catalog::{ProviderId, WindowKind};
 use hw_contract::model::{Report, Snapshot, Window};

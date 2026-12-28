@@ -729,35 +729,29 @@ fn read_state(env: &Env) -> State {
 /// A bind as `hyprctl binds -j` or the menu lists it.
 #[derive(Debug, PartialEq, Eq)]
 struct Bind {
-    mask: i64,
-    /// Lower case.
-    key: String,
+    /// Modifiers and key name in lower case; `None` for one listed without them (Lua
+    /// functions, key codes): it is at no key.
+    at: Option<(i64, String)>,
     ours: bool,
 }
 
 const OUR_DESCRIPTION: &str = "Hearthwire";
 
-/// `hyprctl binds -j`; anything but a list is `os-error`. Entries that are no bind, or have
-/// no key name (Lua functions, key codes), never count.
+/// `hyprctl binds -j`; anything but a list is `os-error`. An entry without a key name or a
+/// whole-number modmask is at no key, but one of ours is still ours (1.x `_our_bind`).
 fn binds(run: &Run<'_>, tool: &Path, kind: Kind) -> Res<Vec<Bind>> {
     let limits = (MAX_BINDS, HYPRCTL_TIMEOUT);
     let out = run.tool(tool, &["binds", "-j"], limits, kind, None)?;
     let list = parse(&out, 8, Repeats::LastWins).ok_or(OS_ERROR)?;
-    let one = |b: &J| {
+    let at = |b: &J| {
         let key = b.get("key")?.as_str()?.to_lowercase();
-        Some(Bind {
-            mask: b.get("modmask")?.as_int()?,
-            ours: b.get("description").and_then(J::as_str) == Some(OUR_DESCRIPTION),
-            key,
-        })
-        .filter(|b| !b.key.is_empty())
+        Some((b.get("modmask")?.as_int()?, key)).filter(|(_, key)| !key.is_empty())
     };
-    Ok(list
-        .as_arr()
-        .ok_or(OS_ERROR)?
-        .iter()
-        .filter_map(one)
-        .collect())
+    let one = |b: &J| Bind {
+        at: at(b),
+        ours: b.get("description").and_then(J::as_str) == Some(OUR_DESCRIPTION),
+    };
+    Ok(list.as_arr().ok_or(OS_ERROR)?.iter().map(one).collect())
 }
 
 /// The binds Omarchy's own keybinding menu prints: it lists the Lua binds, which hyprctl
@@ -818,14 +812,14 @@ fn menu_line(line: &str) -> Option<Bind> {
         mask |= bit;
     }
     Some(Bind {
-        mask,
-        key: key.to_lowercase(),
+        at: Some((mask, key.to_lowercase())),
         ours: text.trim() == OUR_DESCRIPTION,
     })
 }
 
 fn is_at(b: &Bind, key: Key) -> bool {
-    b.mask == key.mask && b.key == key.name.to_lowercase()
+    b.at.as_ref()
+        .is_some_and(|(mask, name)| *mask == key.mask && *name == key.name.to_lowercase())
 }
 
 /// Whether `binds` hold `key`; with `installed`, one bind of ours at it does not count.
@@ -845,7 +839,7 @@ fn taken(binds: &[Bind], menu: &[Bind], key: Key, installed: bool) -> bool {
         || clash(menu, key, installed)
 }
 
-/// Whether Hyprland shows our bind at `key` (`None`: at any key).
+/// Whether Hyprland shows our bind at `key` (`None`: anywhere, also at no key).
 fn our_bind(binds: &[Bind], key: Option<Key>) -> bool {
     binds
         .iter()

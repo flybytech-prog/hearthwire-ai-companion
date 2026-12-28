@@ -150,13 +150,26 @@ fn listeners(
     Ok(out)
 }
 
-/// The uid of the system `ollama` account in /etc/passwd, when there is one.
+/// The uid of the system `ollama` account in /etc/passwd, when there is one. The file is
+/// bytes (another account's name may be Latin-1); a line without a plain uid and gid is no
+/// account, as for the system. An account only another NSS source knows is not found: its
+/// listener is then `other`, the careful answer.
 fn ollama_uid(passwd: &Path) -> Option<u32> {
-    let text = std::fs::read_to_string(passwd).ok()?;
-    text.lines().find_map(|l| {
-        let mut f = l.split(':');
-        (f.next() == Some(OLLAMA_USER)).then(|| f.nth(1)?.parse().ok())?
-    })
+    let number = |field: &[u8]| -> Option<u32> {
+        let digits = std::str::from_utf8(field).ok()?;
+        let plain = digits.bytes().all(|b| b.is_ascii_digit());
+        plain.then(|| digits.parse().ok())?
+    };
+    let account = |line: &[u8]| {
+        let mut f = line.split(|b| *b == b':');
+        let named = f.next() == Some(OLLAMA_USER.as_bytes());
+        let _password = f.next()?;
+        let uid = number(f.next()?)?;
+        let _gid = number(f.next()?)?;
+        named.then_some(uid)
+    };
+    let data = std::fs::read(passwd).ok()?;
+    data.split(|b| *b == b'\n').find_map(account)
 }
 
 /// The chat's trust rule (module docs): the session user, root and `ollama`.

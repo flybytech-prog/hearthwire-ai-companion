@@ -3,7 +3,7 @@
 //!   inherited fd) via `pre_exec`,
 //!   and `adopt_orphans` (PR_SET_CHILD_SUBREAPER, no unsafe; 037c review M1).
 //! - `stop` (038): the stop signals held back and looked at between two steps, SIGCHLD at
-//!   its default, no core dumps.
+//!   its default, no core dumps, not dumpable.
 //!
 //! No FFI: the libfido2 fallback was removed (user decision, round 3). FIDO2 uses the
 //! `fido2-assert` CLI only, so nothing here links libfido2 at build or link time.
@@ -101,6 +101,16 @@ pub mod stop {
         )?)
     }
 
+    /// `PR_SET_DUMPABLE` 0 (1.x core/worker.py): no other program of the user can attach to
+    /// this process or read its memory, environment or open files under /proc, and the
+    /// kernel writes no core of it, also not to a program (`core_pattern` with a pipe
+    /// ignores `RLIMIT_CORE`). This process still reads its own /proc/self. A program it
+    /// starts is dumpable again (exec). No unsafe (rustix).
+    pub fn not_dumpable() -> io::Result<()> {
+        use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+        Ok(set_dumpable_behavior(DumpableBehavior::NotDumpable)?)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -122,6 +132,9 @@ pub mod stop {
                 return;
             };
             assert!(!requested());
+            // What `hold`, `requested` and a spawn do must also work when not dumpable, the
+            // order of `--prompts` (exec makes the process dumpable again).
+            not_dumpable().unwrap();
             if role == "held" {
                 hold().unwrap();
                 let e = Command::new(std::env::current_exe().unwrap())
@@ -133,6 +146,7 @@ pub mod stop {
             assert!(no_core_dumps().is_ok() && default_sigchld());
             let core = rustix::process::getrlimit(rustix::process::Resource::Core);
             println!("CORE={:?}/{:?}", core.current, core.maximum);
+            println!("DUMPABLE={:?}", rustix::process::dumpable_behavior());
             println!("READY");
             std::io::stdout().flush().unwrap();
             for _ in 0..100 {
@@ -184,6 +198,7 @@ pub mod stop {
                 let (s, ended) = role("held", signal, "");
                 assert!(ended && s.contains("REQUESTED=true"), "{signal:?}: {s}");
                 assert!(s.contains("CORE=Some(0)/Some(0)"), "{s}");
+                assert!(s.contains("DUMPABLE=Ok(NotDumpable)"), "{s}");
                 assert!(s.contains("CHILD SigBlk:\t0000000000000000"), "{s}");
             }
             // Without `hold` the signal still ends the process (the test has teeth).

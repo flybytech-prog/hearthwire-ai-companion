@@ -670,6 +670,42 @@ fn the_confirmed_http_sites() {
     assert_eq!(run(&["list"]), list(""));
 }
 
+/// `--prompts` holds the text of the prompts: before it reads any (here it still waits for
+/// the vault lock) no other program of the user can look into it. The kernel then keeps even
+/// the list of its open files from them. Its own reads of /proc go on.
+#[test]
+fn a_prompts_run_cannot_be_looked_into() {
+    let h = Home::new();
+    let lock = h.0.join("rt/hearthwire/vault.lock");
+    write(&lock, "", 0o600);
+    fs::set_permissions(lock.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+    let held = fs::File::options().write(true).open(&lock).unwrap();
+    held.lock().unwrap();
+    let mut child = h
+        .command(&["--prompts", "list"], &[])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let fds = format!("/proc/{}/fd", child.id());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let mut hidden = false;
+    while !hidden && std::time::Instant::now() < until {
+        hidden =
+            fs::read_dir(&fds).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // (An ended process shows nothing either.)
+    assert!(child.try_wait().unwrap().is_none(), "it did not wait");
+    drop(held);
+    let out = child.wait_with_output().unwrap();
+    assert!(hidden, "its open files can be read");
+    assert_eq!(out.status.code(), Some(0));
+    // From the mount table.
+    assert_eq!(out.stdout, (error("locked") + "\n").into_bytes());
+    assert!(out.stderr.is_empty());
+}
+
 /// The chat folder is locked here: nothing is made, and no text box opens.
 #[test]
 fn a_locked_chat_folder() {
