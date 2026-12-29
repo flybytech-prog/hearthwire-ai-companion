@@ -698,7 +698,9 @@ each other's. So does `--vault` (see
   below the site's folder (as deep as it can delete), 2,000,000 entries and 30
   seconds, where 1.x stops at 16 levels and 200,000 entries, so a page that
   stores very much can't keep its own data from being deleted. Beyond a limit
-  the reply is `os-error`, as in 1.x, and nothing is deleted.
+  the reply is `os-error`, as in 1.x, and nothing is deleted. An open file whose
+  path is too long for the kernel to give (4096 bytes or more) counts as in the
+  folder (`busy`) when it is on the folder's device or a device can't be read.
 - `--settings-backup` also knows `sessionBus`: `""` (the default) or
   `antigravity`. 1.3 reads a backup of 2.0 and drops that key (it counts as
   one dropped setting).
@@ -747,14 +749,19 @@ dialogs, folders and modes. What differs:
     line feed, is never stored and never used for a slot. The kernel moves the
     key from pipe to pipe; the helper never reads it.
   - `create` leaves the item in the keyring: another data folder may use it.
-  - After a stop, no new password prompt opens when the keyring is known to be
-    locked and not one that opens by itself. Then `add-key` leaves its spare item
-    `encrypted-chat-folder.new` and `remove-key` the item itself, the reply is
-    `interrupted`, and the next `add-key` or `remove-key` deletes it. When the
-    keyring does not say whether it is locked, the item is deleted all the same,
-    which may bring up its prompt; the same goes for KDE Wallet. A stopped
+  - After a stop, no new password prompt opens when the item is known to be in a
+    locked keyring that does not open by itself. Then `add-key` leaves its spare
+    item `encrypted-chat-folder.new` and `remove-key` the item itself, the reply
+    is `interrupted`, and the next `add-key` or `remove-key` deletes it. When the
+    keyring says neither where the item is nor that it is locked, the item is
+    deleted all the same, which may bring up its prompt; the same goes for a KDE
+    Wallet that doesn't say whether it is locked. A stopped
     `destroy` whose files are gone finishes, so the keyring may still ask for
     its password then, for at most 10 seconds per item (there can be a spare one).
+  - `auto-unlock` replies `wallet-closed` and starts nothing when the item is in
+    a locked keyring other than the plain default one, also while the default
+    keyring is unlocked (1.x looks only at the default one's lock and may
+    prompt). `unlock --method wallet` may ask for that keyring's password.
   - `auto-unlock` asks first whether a prompt could come up. A keyring that is
     locked in the moment between that answer and gocryptfs's own read can still
     show its prompt; the unlock is given up after 10 seconds (`wallet-closed`).
@@ -763,14 +770,25 @@ dialogs, folders and modes. What differs:
 - `destroy` deletes the slot files of both front ends, but only its own front
   end's key: in Plasma mode the KDE Wallet entry, in app mode the keyring's
   items. It asks that store only when this folder had that front end's slot.
-- **`--web-data purge`** says `"ok":true` only when the wallet entry is gone or
-  was never there, where 1.x also says so for a wallet that is off or without
-  its tools. Otherwise the reply is `wallet-failed`: the encrypted folder is
-  deleted, but `vault-keys/` stays, so another run (with the wallet on) deletes
-  the entry and the rest. The wallet is asked only when this data folder had a
-  wallet slot, and never in app mode. `purge` runs in a worker like `--vault`: a
-  stop before the first delete replies `interrupted` and nothing is deleted;
-  after it the worker finishes.
+  When something in `vault-keys/` or the bare mountpoint can't be deleted, the
+  key is deleted all the same, and then the reply is the error (1.x stops
+  before the key when it is `vault-keys/`). When the wallet is on but doesn't
+  say whether the entry is there, `destroy` tries to delete it and replies
+  `wallet-failed` unless the wallet then says it is gone (1.x replies
+  `"ok":true`). A wallet that is off, can't be reached or has no tools is no
+  error, as in 1.x.
+- **`--web-data purge`**, for a folder that still has a wallet slot file, says
+  `"ok":true` only when the wallet entry is gone or was never there, where 1.x
+  also says so for a wallet that is off or without its tools. Otherwise the
+  reply is `wallet-failed`: the encrypted folder is deleted, but `vault-keys/`
+  stays, so another run (with the wallet on) deletes the entry and the rest.
+  Without a slot file, and in app mode, the wallet is not asked. So an entry can
+  stay beside an `"ok":true`: after a `remove-key` that replied `wallet-failed`,
+  or the spare entry of a failed first `add-key`; `remove-key` clears both. The
+  wallet asked is always KDE's current local one: when another wallet was made
+  the local one after the set-up, the entry in the old one stays. `purge` runs
+  in a worker like `--vault`: a stop before the first delete replies
+  `interrupted` and nothing is deleted; after it the worker finishes.
 - A comma in the path of the data folder: gocryptfs writes its folder into the
   mount table with a `_` for every `,`. 2.0 knows that form, so such a folder
   also opens (1.x replies `not-verified`).
@@ -1810,7 +1828,8 @@ passphrase, a wallet error) leaves an existing slot and entry working:
 5. The staging entry is overwritten with a fresh value and deleted, after a
    success and after a failure. When the wallet itself did not answer
    (`wallet-failed`) it is not asked again; a staging entry left then is
-   deleted by the next set-up, `remove-key`, `destroy` or `purge`.
+   deleted by the next set-up or `remove-key`, and by `destroy` or `purge` when
+   `vault-keys/` holds a slot file (after a failed first set-up it doesn't).
 
 On the first set-up a failure leaves no slot. `remove-key` removes the slot
 first in every case; if it then fails (`missing-tool`, `wallet-disabled`,

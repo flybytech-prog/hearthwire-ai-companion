@@ -546,11 +546,57 @@ fn an_automatic_unlock_never_brings_a_prompt() {
     type Change = fn(&Rig);
     const LOCKED: &[&str] = &["get-property", "get-property"];
     const FOUND: &[&str] = &["get-property", "get-property", "call"];
-    let cases: [(Change, &str, &[&str]); 11] = [
+    let cases: [(Change, &str, &[&str]); 17] = [
         (|_| (), "ok", FOUND),
         (|r| r.keyring_file(ENCRYPTED), "ok", FOUND),
         // Unlocked: whichever collection holds it.
         (|r| r.ring().home.set(ELSEWHERE), "ok", FOUND),
+        // The default one is unlocked, but the one that holds it is not.
+        (elsewhere_locked, "wallet-closed", FOUND),
+        (
+            |r| {
+                r.keyring_file(PLAIN);
+                elsewhere_locked(r);
+            },
+            "wallet-closed",
+            FOUND,
+        ),
+        // An unlocked one has it too.
+        (
+            |r| {
+                r.keyring_file(PLAIN);
+                r.ring().raw_search.set(Some(
+                    "aoao 1 \"/org/freedesktop/secrets/collection/Default_5fkeyring/4\" 1 \
+                     \"/org/freedesktop/secrets/collection/other/3\"\n",
+                ));
+            },
+            "wallet-closed",
+            FOUND,
+        ),
+        // So has another locked one.
+        (
+            |r| {
+                r.keyring_file(PLAIN);
+                r.ring().raw_search.set(Some(
+                    "aoao 0 2 \"/org/freedesktop/secrets/collection/Default_5fkeyring/4\" \
+                     \"/org/freedesktop/secrets/collection/other/3\"\n",
+                ));
+            },
+            "wallet-closed",
+            FOUND,
+        ),
+        // The plain one was locked right after it was asked: it opens by itself.
+        (
+            |r| {
+                r.keyring_file(PLAIN);
+                r.ring().raw_locked.set(Some("b false\n"));
+                r.ring().locked.set(true);
+            },
+            "ok",
+            FOUND,
+        ),
+        // It does not say it a second time.
+        (|r| r.ring().tells_once.set(true), "wallet-closed", LOCKED),
         (
             |r| {
                 r.keyring_file(PLAIN);
@@ -632,6 +678,15 @@ fn an_automatic_unlock_never_brings_a_prompt() {
         let ran = r.tools_run();
         assert_eq!(ran.is_empty(), word != "ok", "case {i}");
     }
+}
+
+/// By hand, a second keyring may ask for its password too.
+#[test]
+fn an_unlock_by_hand_may_ask_for_another_keyring() {
+    let r = slot_rig("by-hand-other");
+    elsewhere_locked(&r);
+    assert_eq!(r.say(UnlockWallet), "ok");
+    assert_eq!(r.ring().prompts.get(), 1);
 }
 
 /// 1.x test_a_blocked_lookup_at_app_start_is_wallet_closed_within_the_short_bound: a prompt all
@@ -900,6 +955,11 @@ fn encrypted(r: &Rig) {
     r.keyring_file(ENCRYPTED);
     r.ring().locked.set(true);
 }
+/// The default one is open, our item is in another one that is not.
+fn elsewhere_locked(r: &Rig) {
+    r.ring().home.set(ELSEWHERE);
+    r.ring().other_locked.set(true);
+}
 
 /// The old slot works or the new one does, never neither; and nothing staged is left.
 #[test]
@@ -956,10 +1016,20 @@ fn a_stop_beside_a_locked_keyring_asks_nothing() {
     type Change = fn(&Rig);
     let other = |r: &Rig| {
         plain(r);
-        r.ring().plain.set(false);
-        r.ring().home.set(ELSEWHERE);
+        elsewhere_locked(r);
     };
-    for (change, left) in [(plain as Change, false), (encrypted, true), (other, true)] {
+    // It says that the item is there, then no longer where.
+    let untold = |r: &Rig| {
+        encrypted(r);
+        r.ring().one_search.set(true);
+    };
+    for (change, left) in [
+        (plain as Change, false),
+        (encrypted, true),
+        (elsewhere_locked, true),
+        (other, true),
+        (untold, true),
+    ] {
         let r = slot_rig("stop-locked");
         let reply = run_with(&r, AddKey, 300, || {
             assert!(item(&r, ENTRY_NEW).is_some(), "nothing staged yet");
@@ -971,6 +1041,8 @@ fn a_stop_beside_a_locked_keyring_asks_nothing() {
         assert_eq!(item(&r, ENTRY_NEW).is_some(), left);
         quiet(&r, 0);
         r.fake.0.stop_at.set(None);
+        r.ring().one_search.set(false);
+        r.ring().tells_keys.set(true);
         assert_eq!(r.say(AddKey), "ok");
         assert_eq!(r.ring().names(), [ENTRY]);
     }
@@ -1055,6 +1127,7 @@ fn a_stop_at_any_step_of_a_removal_from_the_keyring() {
         (unlocked as Change, false),
         (plain, false),
         (encrypted, true),
+        (elsewhere_locked, true),
     ] {
         let finished = Cell::new(0);
         at_every_look(
@@ -1113,7 +1186,7 @@ fn a_stop_at_any_step_of_an_unlock_with_the_keyring() {
 #[test]
 fn a_stop_at_any_step_of_destroy_in_the_app() {
     type Change = fn(&Rig);
-    for change in [unlocked as Change, plain, encrypted] {
+    for change in [unlocked as Change, plain, encrypted, elsewhere_locked] {
         at_every_look(
             || {
                 let r = slot_rig("stop-destroy").with_staged();

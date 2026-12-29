@@ -3,7 +3,7 @@
 
 use std::fs::File;
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::base::Fail;
@@ -410,6 +410,47 @@ fn an_open_or_mapped_file_makes_it_busy() {
     assert_eq!(r.clear("claude"), error("os-error"));
     assert!(r.at("applet-1-g0/site-claude/Cookies").exists());
     r.done();
+}
+
+/// `/proc` cannot say the path of a file that lies this deep. The process here is this one.
+#[test]
+fn an_open_file_with_a_very_long_path_makes_it_busy() {
+    let r = Rig::new("long-path", &[]);
+    r.fill("applet-1-g0", &["claude"]);
+    let site = r.at("applet-1-g0/site-claude");
+    symlink("/proc/self", r.places.proc.join("7")).unwrap();
+    let used = |folder: &Path| in_use(folder, &r.places.proc, r.env.owner);
+    let mut dir = PrivateDir::open(&site, &[], Access::Read, r.env.owner);
+    for _ in 0..17 {
+        let above = dir.unwrap().unwrap();
+        dir = above.child(&"d".repeat(250), Access::Write);
+    }
+    let deep = dir.unwrap().unwrap();
+    assert_eq!(used(&site), Ok(true), "the folder itself is open");
+    drop(deep.create_at("Cookies", b"", 0o600));
+    let file = deep.open_at("Cookies", dirops::How::Read).unwrap();
+    drop(deep);
+    assert_eq!(used(&site), Ok(true));
+    assert_eq!(r.clear("claude"), error("busy"));
+    // A folder on another device cannot hold it; one that cannot be looked at may.
+    assert_eq!(used("/proc/sys".as_ref()), Ok(false));
+    assert_eq!(used(&site.join("gone")), Ok(true));
+    drop(file);
+    assert_eq!(used(&site), Ok(false));
+    assert_eq!(used(&site.join("gone")), Ok(false));
+    assert_eq!(r.clear("claude"), OK);
+    r.done();
+}
+
+/// A file whose device cannot be read may be in the folder; every other error is a file that
+/// is gone or hidden.
+#[test]
+fn where_a_file_without_a_path_may_be() {
+    let here = std::env::temp_dir();
+    let device = dirops::stat(&here).unwrap().dev;
+    assert!(may_be_on(&here, Some(device)) && may_be_on(&here, None));
+    assert!(!may_be_on(&here, Some(device + 1)));
+    assert!(may_be_on(&here.join("not-there"), Some(device)));
 }
 
 #[test]

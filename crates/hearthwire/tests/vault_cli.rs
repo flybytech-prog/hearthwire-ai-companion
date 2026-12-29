@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use hw_desktop::frontend;
+
 struct Home(PathBuf);
 
 impl Drop for Home {
@@ -229,8 +231,11 @@ fn the_slot_commands() {
         text(&out, 0).trim_end().to_owned()
     };
     let off = r#"{"ok":true,"state":"locked","wallet":"off","keyring":"secret-service","keyringStorage":"unknown"}"#;
-    // Its own dialog is a file of root's, or nothing that asks for the passphrase works.
-    if Path::new(hw_desktop::frontend::ASKPASS_PATH).exists() {
+    // Its own dialog is a file of root's, or nothing that asks for the passphrase works. The
+    // gate runs the second branch (the app is not installed there); the reply of the first one
+    // is also in hw-vault's flow/keyring_tests.rs, `the_keyring_in_a_status`.
+    let dialog = Path::new(frontend::ASKPASS_PATH);
+    if frontend::trusted_program(dialog, &frontend::real_lstat) {
         assert_eq!(say(&["status"], "app"), off);
         assert_eq!(h.asked(), "Locked\n");
     } else {

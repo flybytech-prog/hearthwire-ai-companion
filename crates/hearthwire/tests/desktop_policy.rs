@@ -105,6 +105,7 @@ fn the_vault_code_reads_no_pipe() {
         "io::Read",
         "io::read",
         "io::copy",
+        "fs::read",
         "tee(",
         "File::from",
         "as_fd",
@@ -123,6 +124,14 @@ fn the_vault_code_reads_no_pipe() {
         "reap_adopted",
     ] {
         assert_eq!(uses(&ours, word), [""; 0], "{word}");
+    }
+    // Nor by the name of an open file.
+    for p in non_test_files() {
+        let texts = strings(&non_test(&std::fs::read_to_string(&p).unwrap()));
+        let by_name = |s: &String| s.contains("/proc/self/fd") || s.contains("/dev/fd");
+        let kit = p.file_name().unwrap().to_str().unwrap().starts_with("test");
+        let ours = p.to_str().unwrap().contains("/hw-vault/") && !kit;
+        assert!(!(ours && texts.iter().any(by_name)), "{}", p.display());
     }
     let count = |word: &str| -> usize { ours.iter().map(|(_, c)| c.matches(word).count()).sum() };
     // Five pipes (the new passphrase; KDE Wallet: a new key, a stored one; the keyring: what a

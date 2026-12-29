@@ -1,5 +1,6 @@
 //! KDE Wallet for the tests: its entries, what it says, and stand-ins for kwallet-query,
-//! openssl and qdbus6. testkeyring.rs has the app's keyring, on a `Store` of its own. Keys go through real pipes, as with the real tools.
+//! openssl and qdbus6. testkeyring.rs has the app's keyring, on a `Store` of its own. Keys go
+//! through real pipes, as with the real tools.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -22,8 +23,11 @@ pub enum Prompt {
 
 pub struct Store {
     pub entries: RefCell<BTreeMap<String, String>>,
+    /// The wallet, or the default keyring.
     pub locked: Cell<bool>,
-    /// Locked, but without a password: it opens at the first read, with no prompt.
+    /// The keyring that holds our items when `home` is not the default one.
+    pub other_locked: Cell<bool>,
+    /// The default one is locked without a password: it opens at the first read, no prompt.
     pub plain: Cell<bool>,
     pub prompt: Cell<Prompt>,
     /// Prompts shown, and those of them after a stop.
@@ -37,7 +41,11 @@ pub struct Store {
     /// The label of the default collection, and whether `Locked` is answered.
     pub label: Cell<Option<&'static str>>,
     pub tells_locked: Cell<bool>,
+    /// Only the first of these questions is answered.
+    pub tells_once: Cell<bool>,
     pub tells_keys: Cell<bool>,
+    /// The keyring answers one search more.
+    pub one_search: Cell<bool>,
     pub handle: Cell<&'static str>,
     /// `removeEntry` really removes.
     pub removes: Cell<bool>,
@@ -85,6 +93,7 @@ impl Store {
         Self {
             entries: RefCell::default(),
             locked: Cell::new(false),
+            other_locked: Cell::new(false),
             plain: Cell::new(false),
             prompt: Cell::new(Prompt::Opens),
             prompts: Cell::new(0),
@@ -94,7 +103,9 @@ impl Store {
             name: Cell::new(Some("kdewallet\n")),
             label: Cell::new(Some("kdewallet\n")),
             tells_locked: Cell::new(true),
+            tells_once: Cell::new(false),
             tells_keys: Cell::new(true),
+            one_search: Cell::new(false),
             handle: Cell::new("1804289383\n"),
             removes: Cell::new(true),
             keeps: Cell::new(""),
@@ -125,9 +136,23 @@ impl Store {
         self.entries.borrow().keys().cloned().collect()
     }
 
-    /// A tool that needs it open starts: its password prompt comes up.
-    pub fn touch(&self, stopped: bool) {
-        if self.locked.get() && !self.plain.get() {
+    fn is_home_default(&self) -> bool {
+        self.home.get() == crate::testkeyring::HOME
+    }
+
+    /// The lock that counts for our items.
+    pub fn item_lock(&self) -> &Cell<bool> {
+        if self.is_home_default() {
+            &self.locked
+        } else {
+            &self.other_locked
+        }
+    }
+
+    /// A tool that needs this lock open starts: its password prompt comes up.
+    pub fn touch(&self, lock: &Cell<bool>, stopped: bool) {
+        let silent = self.plain.get() && std::ptr::eq(lock, &raw const self.locked);
+        if lock.get() && !silent {
             self.note_prompt(stopped);
         }
     }
@@ -138,12 +163,13 @@ impl Store {
         self.late_prompts.set(self.late_prompts.get() + late);
     }
 
-    /// Whether the wallet is open now, after its prompt; `None` while that waits.
-    pub fn opened(&self) -> Option<bool> {
-        match (self.locked.get(), self.prompt.get()) {
+    /// Whether this lock is open now, after its prompt; `None` while that waits.
+    pub fn opened(&self, lock: &Cell<bool>) -> Option<bool> {
+        let silent = self.plain.get() && std::ptr::eq(lock, &raw const self.locked);
+        match (lock.get(), self.prompt.get()) {
             (false, _) => Some(true),
-            (true, prompt) if prompt == Prompt::Opens || self.plain.get() => {
-                self.locked.set(false);
+            (true, prompt) if prompt == Prompt::Opens || silent => {
+                lock.set(false);
                 Some(true)
             }
             (true, Prompt::Waits) => None,
@@ -197,7 +223,7 @@ impl Store {
                 if self.locked.get() {
                     self.note_prompt(stopped);
                 }
-                match self.opened() {
+                match self.opened(&self.locked) {
                     Some(true) => text(Some(self.handle.get())),
                     Some(false) => text(Some("-1\n")),
                     None => return (None, limit),
@@ -246,7 +272,7 @@ impl Store {
     /// `kwallet-query --folder Hearthwire --write-password|--read-password <entry> <wallet>`.
     pub fn query(&self, args: &[String], ends: Ends, stopped: bool) -> Program {
         let entry = args[4].clone();
-        self.touch(stopped);
+        self.touch(&self.locked, stopped);
         if args[3] == "--write-password" {
             store(entry, ends.stdin.unwrap(), |w| &w.wallet)
         } else {
@@ -266,7 +292,8 @@ pub fn store(entry: String, stdin: OwnedFd, of: fn(&World) -> &Store) -> Program
     let (mut got, mut end, mut stored) = (Vec::new(), None, false);
     Box::new(move |w, ms| {
         let s = of(w);
-        if s.opened()? {
+        // What is stored goes into the default one.
+        if s.opened(&s.locked)? {
             if end.is_none() {
                 match stdin.read_to_end(&mut got) {
                     Ok(_) => end = Some(ms),
@@ -306,7 +333,7 @@ fn print(entry: String, stdout: OwnedFd) -> Program {
         if ms < 40 {
             return None;
         }
-        let opened = w.wallet.opened()?;
+        let opened = w.wallet.opened(&w.wallet.locked)?;
         let value = w.wallet.entries.borrow().get(&entry).cloned();
         let code = code_for(w.wallet.read_code.get(), &entry);
         let (text, code) = match value.filter(|_| opened && code == 0) {
@@ -364,7 +391,7 @@ pub fn slot_mount_code(w: &World, config: &str) -> Option<i32> {
         return Some(11);
     };
     let s = w.store();
-    if !s.opened()? || code_for(s.read_code.get(), ENTRY) != 0 {
+    if !s.opened(s.item_lock())? || code_for(s.read_code.get(), ENTRY) != 0 {
         return Some(9);
     }
     match s.entries.borrow().get(ENTRY) {

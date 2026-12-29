@@ -50,8 +50,9 @@ pub trait Store {
         Ok(())
     }
 
-    /// A new random key as `entry`. After an error `entry` may hold nothing, or half a key: every
-    /// caller deletes it then.
+    /// A new random key as `entry`. After an error `entry` may hold nothing, or half a key:
+    /// callers delete it, except `add_key` after a store that did not answer; the next set-up
+    /// or removal does it then.
     fn write_new(&self, entry: &str) -> Res<()>;
 
     /// `entry` in a pipe, once its reader said it is the value.

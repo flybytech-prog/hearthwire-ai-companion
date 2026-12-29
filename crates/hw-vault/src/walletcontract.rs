@@ -39,10 +39,10 @@ pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(120);
 const KWALLETD: &str = "org.kde.kwalletd6";
 const KWALLETD_PATH: &str = "/modules/kwalletd6";
 const INTERFACE: &str = "org.kde.KWallet.";
-const SECRETS: &str = "org.freedesktop.secrets";
+pub const SECRETS: &str = "org.freedesktop.secrets";
 /// The collection the Secret Service calls the default one.
 pub const DEFAULT_COLLECTION: &str = "/org/freedesktop/secrets/aliases/default";
-const COLLECTIONS: &str = "/org/freedesktop/secrets/collection/";
+pub const COLLECTIONS: &str = "/org/freedesktop/secrets/collection/";
 
 fn argv<const N: usize>(program: &Path, words: [&str; N]) -> Vec<OsString> {
     let mut out = vec![program.as_os_str().to_owned()];

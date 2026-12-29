@@ -158,15 +158,16 @@ fn a_boolean_is_exactly_that() {
 fn the_items_of_both_groups() {
     let (a, b) = (format!("{HOME}/4"), format!("{HOME}/5"));
     let both = [a.clone(), b.clone()];
-    for (answer, want) in [
-        ("aoao 0 0\n".to_owned(), &[][..]),
-        (format!("aoao 1 \"{a}\" 0"), &both[..1]),
-        // Locked: in the second group.
-        (format!("aoao 0 1 \"{b}\"\n"), &both[1..]),
-        (format!("aoao 1 \"{a}\" 1 \"{b}\""), &both),
-        (format!("aoao 2 \"{a}\" \"{b}\" 0"), &both),
+    for (answer, unlocked, locked) in [
+        ("aoao 0 0\n".to_owned(), &[][..], &[][..]),
+        (format!("aoao 1 \"{a}\" 0"), &both[..1], &[]),
+        (format!("aoao 0 1 \"{b}\"\n"), &[], &both[1..]),
+        (format!("aoao 1 \"{a}\" 1 \"{b}\""), &both[..1], &both[1..]),
+        (format!("aoao 2 \"{a}\" \"{b}\" 0"), &both, &[]),
     ] {
-        assert_eq!(items(&answer).as_deref(), Some(want), "{answer}");
+        let (unlocked, locked) = (unlocked.to_vec(), locked.to_vec());
+        let want = Items { unlocked, locked };
+        assert_eq!(items(&answer), Some(want), "{answer}");
     }
     let long = format!("aoao 1 \"{HOME}/{}\" 0", "x".repeat(256));
     for bad in [

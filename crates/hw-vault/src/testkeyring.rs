@@ -46,7 +46,9 @@ impl Store {
                 let raw = self.raw_locked.get().map(str::to_owned);
                 raw.or_else(|| {
                     let locked = self.locked.get();
-                    self.tells_locked.get().then(|| format!("b {locked}\n"))
+                    let tells = self.tells_locked.get();
+                    self.tells_locked.set(tells && !self.tells_once.get());
+                    tells.then(|| format!("b {locked}\n"))
                 })
             }
             ("call", [path, interface, "SearchItems", "a{ss}", "2", rest @ ..]) => {
@@ -59,12 +61,14 @@ impl Store {
                 let raw = self.raw_search.get().map(str::to_owned);
                 raw.or_else(|| {
                     let path = format!("1 \"{}/{}\"", self.home.get(), entry.len());
-                    let said = match (there, self.locked.get()) {
+                    let said = match (there, self.item_lock().get()) {
                         (false, _) => "aoao 0 0\n".to_owned(),
                         (true, false) => format!("aoao {path} 0\n"),
                         (true, true) => format!("aoao 0 {path}\n"),
                     };
-                    self.tells_keys.get().then_some(said)
+                    let tells = self.tells_keys.get();
+                    self.tells_keys.set(tells && !self.one_search.get());
+                    tells.then_some(said)
                 })
             }
             _ => panic!("{args:?}"),
@@ -75,7 +79,13 @@ impl Store {
     /// `secret-tool store --label=… | lookup | clear … item <entry>`.
     pub fn secret_tool(&self, args: &[String], ends: Ends, stopped: bool) -> Program {
         let entry = args.last().unwrap().clone();
-        self.touch(stopped);
+        let default = args[1] == "store";
+        let lock = if default {
+            &self.locked
+        } else {
+            self.item_lock()
+        };
+        self.touch(lock, stopped);
         match &*args[1] {
             "store" => store(entry, ends.stdin.unwrap(), |w| &w.keyring),
             "lookup" => lookup(entry, ends.stdout.unwrap()),
@@ -93,7 +103,7 @@ fn lookup(entry: String, stdout: OwnedFd) -> Program {
             return None;
         }
         let s = &w.keyring;
-        let opened = s.opened()?;
+        let opened = s.opened(s.item_lock())?;
         let mut value = s.entries.borrow().get(&entry).cloned();
         if let Some((which, text)) = s.reads_as.get()
             && which == entry
@@ -123,7 +133,7 @@ fn clear(entry: String) -> Program {
             return None;
         }
         let s = &w.keyring;
-        if s.opened()? && s.removes.get() && s.keeps.get() != entry {
+        if s.opened(s.item_lock())? && s.removes.get() && s.keeps.get() != entry {
             s.entries.borrow_mut().remove(&entry);
         }
         (ms >= 60).then_some(1)
