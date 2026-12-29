@@ -1,5 +1,5 @@
 //! KDE Wallet for the tests: its entries, what it says, and stand-ins for kwallet-query,
-//! openssl and qdbus6. Keys go through real pipes, as with the real tools.
+//! openssl and qdbus6. testkeyring.rs has the app's keyring, on a `Store` of its own. Keys go through real pipes, as with the real tools.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -23,6 +23,8 @@ pub enum Prompt {
 pub struct Store {
     pub entries: RefCell<BTreeMap<String, String>>,
     pub locked: Cell<bool>,
+    /// Locked, but without a password: it opens at the first read, with no prompt.
+    pub plain: Cell<bool>,
     pub prompt: Cell<Prompt>,
     /// Prompts shown, and those of them after a stop.
     pub prompts: Cell<u32>,
@@ -51,6 +53,22 @@ pub struct Store {
     pub rekey_code: Cell<i32>,
     /// qdbus6 never answers.
     pub sleeps: Cell<bool>,
+    /// The keyring's tools reach no bus.
+    pub no_bus: Cell<bool>,
+    /// What busctl prints instead, whatever is true.
+    pub raw_locked: Cell<Option<&'static str>>,
+    pub raw_search: Cell<Option<&'static str>>,
+    /// The collection that holds our items.
+    pub home: Cell<&'static str>,
+    /// What openssl prints: a key, or `empty`, `short`, `long`, `no line feed`.
+    pub keygen: Cell<&'static str>,
+    /// This item reads as that text.
+    pub reads_as: Cell<Option<(&'static str, &'static str)>>,
+    /// A read ends with a line feed; a failed one prints something all the same.
+    pub line_feed: Cell<bool>,
+    pub half: Cell<bool>,
+    /// The lengths of what was stored.
+    pub lengths: RefCell<Vec<usize>>,
     /// Looked at by the first question: whether this file is there and nobody holds a lock
     /// on it.
     pub probe: Cell<Option<PathBuf>>,
@@ -67,6 +85,7 @@ impl Store {
         Self {
             entries: RefCell::default(),
             locked: Cell::new(false),
+            plain: Cell::new(false),
             prompt: Cell::new(Prompt::Opens),
             prompts: Cell::new(0),
             late_prompts: Cell::new(0),
@@ -85,6 +104,15 @@ impl Store {
             hangs: Cell::new(false),
             rekey_code: Cell::new(0),
             sleeps: Cell::new(false),
+            no_bus: Cell::new(false),
+            raw_locked: Cell::default(),
+            raw_search: Cell::default(),
+            home: Cell::new(crate::testkeyring::HOME),
+            keygen: Cell::new("a key"),
+            reads_as: Cell::default(),
+            line_feed: Cell::new(false),
+            half: Cell::new(false),
+            lengths: RefCell::default(),
             probe: Cell::default(),
             probed: Cell::default(),
             program: Cell::default(),
@@ -97,6 +125,13 @@ impl Store {
         self.entries.borrow().keys().cloned().collect()
     }
 
+    /// A tool that needs it open starts: its password prompt comes up.
+    pub fn touch(&self, stopped: bool) {
+        if self.locked.get() && !self.plain.get() {
+            self.note_prompt(stopped);
+        }
+    }
+
     pub fn note_prompt(&self, stopped: bool) {
         self.prompts.set(self.prompts.get() + 1);
         let late = u32::from(stopped);
@@ -104,15 +139,24 @@ impl Store {
     }
 
     /// Whether the wallet is open now, after its prompt; `None` while that waits.
-    fn opened(&self) -> Option<bool> {
+    pub fn opened(&self) -> Option<bool> {
         match (self.locked.get(), self.prompt.get()) {
             (false, _) => Some(true),
-            (true, Prompt::Opens) => {
+            (true, prompt) if prompt == Prompt::Opens || self.plain.get() => {
                 self.locked.set(false);
                 Some(true)
             }
-            (true, Prompt::Cancels) => Some(false),
             (true, Prompt::Waits) => None,
+            (true, _) => Some(false),
+        }
+    }
+
+    /// The first question looks at `probe`.
+    pub fn look(&self) {
+        if let Some(path) = self.probe.take() {
+            let free = |f: std::fs::File| f.try_lock().is_ok();
+            self.probed
+                .set(Some(std::fs::File::open(path).is_ok_and(free)));
         }
     }
 
@@ -125,11 +169,7 @@ impl Store {
     ) -> (Option<String>, Duration) {
         let words = args.iter().map(|a| (*a).to_owned()).collect();
         self.asked.borrow_mut().push(words);
-        if let Some(path) = self.probe.take() {
-            let free = |f: std::fs::File| f.try_lock().is_ok();
-            self.probed
-                .set(Some(std::fs::File::open(path).is_ok_and(free)));
-        }
+        self.look();
         if self.sleeps.get() {
             return (None, limit);
         }
@@ -186,9 +226,17 @@ impl Store {
             if ms < 20 {
                 return None;
             }
-            let code = w.wallet.keygen_code.get();
+            let code = w.store().keygen_code.get();
             if let Some(fd) = out.take() {
-                let part = if code == 0 { &key[..] } else { &key[..10] };
+                let long = "0".repeat(100);
+                let part = match w.store().keygen.get() {
+                    "empty" => "",
+                    "short" => &key[..63],
+                    "long" => &long,
+                    "no line feed" => &key[..64],
+                    _ if code == 0 => &key[..],
+                    _ => &key[..10],
+                };
                 let _ = std::fs::File::from(fd).write_all(part.as_bytes());
             }
             (ms >= 30).then_some(code)
@@ -198,28 +246,27 @@ impl Store {
     /// `kwallet-query --folder Hearthwire --write-password|--read-password <entry> <wallet>`.
     pub fn query(&self, args: &[String], ends: Ends, stopped: bool) -> Program {
         let entry = args[4].clone();
-        if self.locked.get() {
-            self.note_prompt(stopped);
-        }
+        self.touch(stopped);
         if args[3] == "--write-password" {
-            store(entry, ends.stdin.unwrap())
+            store(entry, ends.stdin.unwrap(), |w| &w.wallet)
         } else {
             print(entry, ends.stdout.unwrap())
         }
     }
 }
 
-fn code_for((which, code): (&str, i32), entry: &str) -> i32 {
+pub fn code_for((which, code): (&str, i32), entry: &str) -> i32 {
     if which == entry { code } else { 0 }
 }
 
-/// Takes its whole stdin, then stores it without the last line feed.
-fn store(entry: String, stdin: OwnedFd) -> Program {
+/// Takes its whole stdin, then stores it; kwallet-query without the last line feed.
+pub fn store(entry: String, stdin: OwnedFd, of: fn(&World) -> &Store) -> Program {
     rustix::io::ioctl_fionbio(&stdin, true).unwrap();
     let mut stdin = std::fs::File::from(stdin);
     let (mut got, mut end, mut stored) = (Vec::new(), None, false);
     Box::new(move |w, ms| {
-        if w.wallet.opened()? {
+        let s = of(w);
+        if s.opened()? {
             if end.is_none() {
                 match stdin.read_to_end(&mut got) {
                     Ok(_) => end = Some(ms),
@@ -233,16 +280,18 @@ fn store(entry: String, stdin: OwnedFd) -> Program {
             return Some(4);
         }
         let since = ms - end.unwrap();
-        if w.wallet.hangs.get() && entry == ENTRY {
+        if s.hangs.get() && entry == ENTRY {
             return None;
         }
         if since >= 50 {
-            let code = code_for(w.wallet.store_code.get(), &entry);
+            let code = code_for(s.store_code.get(), &entry);
             if code == 0 && !stored {
                 stored = true;
                 let text = String::from_utf8(got.clone()).unwrap();
-                let text = text.strip_suffix('\n').unwrap_or(&text).to_owned();
-                w.wallet.entries.borrow_mut().insert(entry.clone(), text);
+                s.lengths.borrow_mut().push(text.len());
+                let short = text.strip_suffix('\n').filter(|_| !w.app);
+                let text = short.unwrap_or(&text).to_owned();
+                s.entries.borrow_mut().insert(entry.clone(), text);
             }
             return (since >= 80).then_some(code);
         }
@@ -284,7 +333,7 @@ pub fn rekey(config: String, stdin: OwnedFd) -> Program {
         if ms < 200 {
             return None;
         }
-        let code = w.wallet.rekey_code.get();
+        let code = w.store().rekey_code.get();
         if code != 0 {
             return Some(code);
         }
@@ -308,16 +357,17 @@ pub fn rekey(config: String, stdin: OwnedFd) -> Program {
     })
 }
 
-/// The exit code of `gocryptfs -config <slot> -extpass kwallet-query …`; `None` while the
-/// wallet's prompt waits.
+/// The exit code of `gocryptfs -config <slot> -extpass …`; `None` while the prompt of the
+/// key's store waits.
 pub fn slot_mount_code(w: &World, config: &str) -> Option<i32> {
     let Ok(slot) = std::fs::read_to_string(config) else {
         return Some(11);
     };
-    if !w.wallet.opened()? || code_for(w.wallet.read_code.get(), ENTRY) != 0 {
+    let s = w.store();
+    if !s.opened()? || code_for(s.read_code.get(), ENTRY) != 0 {
         return Some(9);
     }
-    match w.wallet.entries.borrow().get(ENTRY) {
+    match s.entries.borrow().get(ENTRY) {
         Some(key) if slot == keyed(key) => Some(0),
         Some(_) => Some(12),
         None => Some(9),
@@ -349,7 +399,7 @@ impl Rig {
     /// The same with a staged entry that an interrupted set-up left.
     pub fn with_staged(self) -> Self {
         let staged = (ENTRY_NEW.to_owned(), "cd".repeat(32));
-        self.wallet().entries.borrow_mut().extend([staged]);
+        self.fake.0.store().entries.borrow_mut().extend([staged]);
         self
     }
 
@@ -364,9 +414,9 @@ impl Rig {
         slot.is_ok_and(|s| entries.get(ENTRY).is_some_and(|k| s == keyed(k)))
     }
 
-    /// The qdbus6 methods asked since the last call of this.
+    /// The qdbus6 methods, or busctl's verbs, asked since the last call of this.
     pub fn asked(&self) -> Vec<String> {
-        let words = self.wallet().asked.take();
+        let words = self.fake.0.store().asked.take();
         let last = |w: Vec<String>| w[2].rsplit('.').next().unwrap().to_owned();
         words.into_iter().map(last).collect()
     }

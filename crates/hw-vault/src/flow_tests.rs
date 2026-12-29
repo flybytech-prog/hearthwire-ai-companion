@@ -545,46 +545,11 @@ fn destroy_deletes_the_folder_and_nothing_else() {
     assert_eq!(r.say(Status), ABSENT);
 }
 
-/// The app's own slot is the next slice: with a file of it there, nothing goes.
-#[test]
-fn destroy_in_the_app_refuses_while_its_slot_is_there() {
-    for slot in [
-        "secret-service.conf",
-        "secret-service.conf.old",
-        "secret-service.conf.new",
-    ] {
-        let r = Rig::app("slot").locked().with_slot();
-        write(&r.keys().join(slot), "x");
-        assert_eq!(r.say(Destroy), "not-yet", "{slot}");
-        assert!(r.keys().join(slot).exists() && r.cipher().join("abcdef").exists());
-        // Not even a folder of that name is passed over.
-        std::fs::remove_file(r.keys().join(slot)).unwrap();
-        std::fs::create_dir(r.keys().join(slot)).unwrap();
-        assert_eq!(r.say(Destroy), "not-yet", "{slot}");
-        assert!(r.asked().is_empty() && r.slot_works());
-    }
-}
-
-#[test]
-fn a_slot_command_in_the_app_does_nothing() {
-    for op in [AddKey, RemoveKey, UnlockWallet, AutoUnlock] {
-        let r = Rig::app("slots").locked().with_slot();
-        assert_eq!(r.say(op), "not-yet");
-        assert!(r.tools_run().is_empty() && r.fake.0.looks.get() == 0);
-        assert!(
-            r.fake.0.env_names.borrow().is_empty(),
-            "not even the version"
-        );
-        assert_eq!(names(&r.keys()), ["wallet.conf"]);
-        assert!(!r.root.join("run/hearthwire").exists());
-    }
-}
-
 /// The passphrase works beside a slot, with gocryptfs's own config.
 #[test]
 fn the_passphrase_never_uses_the_slot() {
     for r in [Rig::new("beside-slot"), Rig::app("beside-slot")] {
-        let r = r.locked().with_slot();
+        let r = r.locked().with_slot().with_key();
         assert_eq!(r.say(Unlock), "ok");
         assert!(!r.calls()[0].contains(&"-config".to_owned()));
         assert!(r.asked().is_empty());
@@ -608,7 +573,7 @@ fn the_app_uses_only_its_own_dialog() {
     }
     assert_eq!(
         r.say(Status),
-        r#"{"ok":true,"state":"locked","wallet":"unavailable","keyring":"secret-service","keyringStorage":"unknown"}"#
+        r#"{"ok":true,"state":"locked","wallet":"unavailable","keyring":"secret-service","keyringStorage":"unknown","missing":["secret-tool","openssl"]}"#
     );
 }
 
@@ -864,7 +829,7 @@ fn only_what_init_wrote_is_forgotten() {
             kit: &r.fake,
             mode: Mode::Plasma,
             tools: find_tools(run),
-            wallet: Wallet::new(run),
+            keeper: Keeper::new(run),
             at: vaultmount::paths(&r.env).unwrap(),
         };
         v.forget_init(made);

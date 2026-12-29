@@ -1,5 +1,5 @@
 //! The files of a key slot in `<data>/hearthwire/vault-keys` (0700): a copy of
-//! `gocryptfs.conf` whose master key is wrapped with the key in KDE Wallet. No tool runs
+//! `gocryptfs.conf` whose master key is wrapped with the key in its store (store.rs). No tool runs
 //! here. gocryptfs rewrites every config as 0400, and only such a file of ours is a slot.
 
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ const MAX_CONF: u64 = 64 * 1024;
 
 const WRITE_FAILED: Fail = Fail::Code("wallet-write-failed");
 
-/// One slot's names (`vaultmount::WALLET_SLOT`) in the opened key folder.
+/// One slot's names (`Keeper::slot`) in the opened key folder.
 pub struct Slot {
     keys: PrivateDir,
     /// The slot gocryptfs mounts with.

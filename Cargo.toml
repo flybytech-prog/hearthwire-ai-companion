@@ -25,7 +25,7 @@ serde_json = { version = "1.0.157", default-features = false, features = ["std",
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default"] }
 native-tls = { version = "0.2.18", default-features = false }
 rusqlite = { version = "0.44.0", default-features = false }                         # system libsqlite3; libsqlite3-sys ^0.41 (>= 0.39 fix of RUSTSEC-2026-0459)
-rustix = { version = "1.1.6", default-features = false, features = ["std", "process", "fs"] }  # RUSTSEC-2026-0486
+rustix = { version = "1.1.6", default-features = false, features = ["std", "process", "fs", "pipe"] }  # RUSTSEC-2026-0486
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 time = { version = "0.3.47", default-features = false, features = ["std", "formatting", "parsing"] }  # RUSTSEC-2026-0009 fixed in 0.3.47
 base64 = { version = "0.23.1", default-features = false }                           # 033 decision 1: direct dep (fido2 hmac decode)

@@ -147,6 +147,13 @@ pub fn read_capped(file: &File, max: u64) -> io::Result<Option<Vec<u8>>> {
     Ok((out.len() as u64 <= max).then_some(out))
 }
 
+/// The first bytes of a file, at most `N`, in one read: nothing after them is ever read.
+pub fn read_head<const N: usize>(mut file: &File) -> io::Result<Vec<u8>> {
+    let mut out = [0u8; N];
+    let n = file.read(&mut out)?;
+    Ok(out[..n].to_vec())
+}
+
 /// `N` random bytes from the kernel.
 pub fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut out = [0u8; N];
@@ -676,6 +683,11 @@ mod tests {
         assert_eq!(read_capped(&f, 5).unwrap(), Some(b"12345".to_vec()));
         assert_eq!(read_capped(&f, 4).unwrap(), None);
         assert_eq!(read_capped(&f, 5).unwrap(), Some(b"12345".to_vec()));
+        // Only the head was read: what follows is still to come.
+        let f = dir.open_at("f", How::Read).unwrap();
+        assert_eq!(read_head::<3>(&f).unwrap(), b"123");
+        assert_eq!(read_head::<32>(&f).unwrap(), b"45");
+        assert!(read_head::<3>(&f).unwrap().is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -99,6 +99,25 @@ esac
         self
     }
 
+    /// The keyring's: unlocked, without our item. secret-tool and openssl must not run.
+    fn with_keyring(self) -> Self {
+        const BUSCTL: &str = r#"#!/bin/sh
+[ -z "$DBUS_SESSION_BUS_ADDRESS" ] || echo bus >> "$HOME/asked"
+case " $* " in
+  *" Locked ") echo Locked >> "$HOME/asked"; echo "b false" ;;
+  *" SearchItems "*) echo SearchItems >> "$HOME/asked"; echo "aoao 0 0" ;;
+  *) echo "$*" >> "$HOME/asked"; exit 1 ;;
+esac
+"#;
+        const FAILS: &str = "#!/bin/sh\necho \"${0##*/}\" >> \"$HOME/asked\"\nexit 1\n";
+        for (name, text) in [("busctl", BUSCTL), ("secret-tool", FAILS)] {
+            let p = self.0.join("bin").join(name);
+            fs::write(&p, text).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        self
+    }
+
     fn asked(&self) -> String {
         let p = self.0.join("asked");
         let text = fs::read_to_string(&p).unwrap_or_default();
@@ -199,21 +218,36 @@ const SLOT_LINES: [&[&str]; 4] = [
     &["auto-unlock"],
 ];
 
-/// The slot's commands reach the wallet's tools through the real program; in the app they
-/// are refused before anything runs.
+/// The slot's commands reach the tools of this front end's store through the real program,
+/// and never the other's.
 #[test]
 fn the_slot_commands() {
-    let h = Home::with_tools().with_wallet();
+    let h = Home::with_tools().with_wallet().with_keyring();
     let say = |args: &[&str], frontend: &str| {
         let mut c = h.command(&[&["--vault"], args].concat());
         let out = c.env("HEARTHWIRE_FRONTEND", frontend).output().unwrap();
         text(&out, 0).trim_end().to_owned()
     };
-    for args in SLOT_LINES {
-        assert_eq!(say(args, "app"), error("not-yet").trim_end());
+    let off = r#"{"ok":true,"state":"locked","wallet":"off","keyring":"secret-service","keyringStorage":"unknown"}"#;
+    // Its own dialog is a file of root's, or nothing that asks for the passphrase works.
+    if Path::new(hw_desktop::frontend::ASKPASS_PATH).exists() {
+        assert_eq!(say(&["status"], "app"), off);
+        assert_eq!(h.asked(), "Locked\n");
+    } else {
+        let gone = r#"{"ok":true,"state":"unavailable","missing":["hearthwire-askpass"]}"#;
+        assert_eq!(say(&["status"], "app"), gone);
+        assert_eq!(say(SLOT_LINES[1], "app"), error("missing-tool").trim_end());
+        assert_eq!(h.asked(), "");
     }
-    assert_eq!(h.asked(), "");
-    assert!(!h.0.join("rt/hearthwire").exists());
+    let search = "SearchItems\n";
+    for (args, reply, more) in [
+        (SLOT_LINES[0], error("not-set-up"), String::new()),
+        (SLOT_LINES[2], "{\"ok\":true}\n".into(), search.repeat(2)),
+        (SLOT_LINES[3], error("not-set-up"), String::new()),
+    ] {
+        assert_eq!(say(args, "app"), reply.trim_end());
+        assert_eq!(h.asked(), format!("Locked\n{more}"), "{args:?}");
+    }
 
     let off = r#"{"ok":true,"state":"locked","wallet":"off"}"#;
     assert_eq!(say(&["status"], "plasma"), off);

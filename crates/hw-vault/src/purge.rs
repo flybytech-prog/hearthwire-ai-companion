@@ -17,7 +17,8 @@ use hw_desktop::vaultmount::{
 };
 
 use crate::programs::{Kit, Programs};
-use crate::wallet::{self, AfterStop, Wallet};
+use crate::store::{AfterStop, FAILED, Store as _};
+use crate::wallet::Wallet;
 
 /// The usable runtime folders: the session's and systemd's default.
 fn runtimes(env: &Env, places: &Places) -> Vec<PathBuf> {
@@ -75,8 +76,8 @@ pub fn purge(env: &Env, places: &Places, kit: &dyn Kit) -> Res<J> {
     // The app never touches KDE Wallet: that entry is the widget's.
     let entry = slot && mode == Mode::Plasma && {
         let wallet = Wallet::new(Programs { env, mode, kit });
-        let name = wallet.name().map_err(|_| wallet::FAILED)?;
-        wallet.remove_entries(&name, AfterStop::MayAsk)?
+        let store = wallet.open().map_err(|_| FAILED)?;
+        store.remove_entries(AfterStop::MayAsk)?
     };
     if keys.is_some() {
         app.remove_tree(KEYS_DIR.as_ref())?;

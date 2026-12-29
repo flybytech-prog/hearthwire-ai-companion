@@ -13,7 +13,7 @@ use hw_desktop::frontend::Mode;
 
 use crate::contract::{self, Known};
 
-/// What a gocryptfs or kwallet-query that is already writing gets after a stop. The front
+/// What a gocryptfs or a store's tool that is already writing gets after a stop. The front
 /// end's kill comes sooner, but it reaches only the front.
 pub const FINISH: Duration = Duration::from_secs(10);
 /// The most `ask` takes of an answer.
@@ -75,9 +75,10 @@ impl Programs<'_> {
         self.kit.start(argv, &self.env.vars, ends).ok_or(MISSING)
     }
 
-    /// The one place that takes a tool's output: the version line, and qdbus6's answers (a
-    /// boolean, the wallet's name, a handle). `None` when it is no such question, the tool
-    /// failed, or it said more than an answer can be. A stop does not cut it short.
+    /// The one place that takes a tool's output: the version line, and the answers of qdbus6
+    /// and busctl (a boolean, the wallet's name, a handle, paths of items). `None` when it is
+    /// no such question, the tool failed, or it said more than an answer can be. A stop does
+    /// not cut it short.
     pub fn ask(&self, argv: &[OsString], timeout: Duration) -> Option<String> {
         contract::check_question(argv, self.mode).ok()?;
         let (program, args) = argv.split_first()?;
