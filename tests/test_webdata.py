@@ -1814,6 +1814,86 @@ def test_busy_reply_never_contains_a_path(data, capsys, mounted, _empty_proc):
     assert captured.err == ""
 
 
+_FILE_USER = """
+import mmap, os, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+for name in sys.argv[3:]:
+    os.mkdir(name, 0o700, dir_fd=fd)
+    below = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+    os.close(fd)
+    fd = below
+file = os.open("open.db", os.O_CREAT | os.O_RDWR, 0o600, dir_fd=fd)
+os.close(fd)
+os.write(file, b"x")
+if sys.argv[2] == "mapped":
+    mapping = mmap.mmap(file, 1)
+    os.close(file)
+print("ready", flush=True)
+sys.stdin.read()
+"""
+
+
+@contextmanager
+def file_with_a_long_path(proc, folder, how):
+    """Another process has a file open (or only mapped) 30 folders of 200 characters
+    below ``folder``: the kernel won't read such an fd link (ENAMETOOLONG). The fake
+    /proc shows that process's real fd folder and maps, and no other process."""
+    child = subprocess.Popen(
+        [sys.executable, "-I", "-c", _FILE_USER, str(folder), how, *["n" * 200] * 30],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env={"PATH": os.defpath},
+    )
+    try:
+        assert child.stdout.readline() == "ready\n"
+        process = fake_process(proc, 4242)
+        (process / "fd").rmdir()
+        (process / "maps").unlink()
+        for part in ("fd", "maps"):
+            (process / part).symlink_to(f"/proc/{child.pid}/{part}")
+        yield process
+    finally:
+        child.stdin.close()
+        child.wait(timeout=30)
+        child.stdout.close()
+
+
+@pytest.mark.parametrize("how", ["open", "mapped"])
+def test_a_file_in_use_with_a_path_too_long_to_read_counts(data, capsys, mounted, _empty_proc, how):
+    container = make_container(mounted, sites=("claude",), root_files=())
+    with file_with_a_long_path(_empty_proc, container / "site-claude", how):
+        assert web_op(capsys, "remove-site", site="claude") == {"ok": False, "error": "busy"}
+        assert names(container / "site-claude") == ["Cookies", "n" * 200]
+
+
+def test_a_long_path_counts_by_its_device(data, capsys, tmp_path, mounted, _empty_proc, monkeypatch):
+    """Whose file it is can't be read, so on the folder's device it counts, on another not;
+    one that can't be looked at counts."""
+    container = make_container(mounted, sites=("claude",), root_files=())
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    fd_dir = str(_empty_proc / "4242" / "fd") + os.sep
+    real_stat = os.stat
+    answer = []
+
+    def stat_link(path, *args, **kwargs):
+        # Only the fd links: a second device needs a mount, which a test can't make.
+        if not (isinstance(path, str) and path.startswith(fd_dir)):
+            return real_stat(path, *args, **kwargs)
+        if answer[0] is None:
+            raise PermissionError(errno.EACCES, "no")
+        fields = list(real_stat(path, *args, **kwargs)[:10])
+        fields[2] += answer[0]
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "stat", stat_link)
+    busy = {"ok": False, "error": "busy"}
+    with file_with_a_long_path(_empty_proc, elsewhere, "open"):
+        for answer[:], reply in (([0], busy), ([None], busy), ([1], {"ok": True})):
+            assert web_op(capsys, "remove-site", site="claude") == reply
+        # Deleted now, so the folder's own device is unknown: nothing to compare with.
+        assert webdata.site_folder_in_use(site_path(mounted)) is True
+    assert names(container) == []
+
+
 def test_the_default_proc_root_is_the_real_proc():
     import importlib.util
 
@@ -1954,12 +2034,6 @@ def test_a_socket_or_device_lock_entry_counts_as_held(data, capsys, mounted, mon
             if not self.entries:
                 raise StopIteration
             return self.entries.pop(0)
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
 
         def close(self):
             self.entries = []
@@ -2206,6 +2280,46 @@ def test_a_folder_moved_away_during_the_walk_counts_as_held(data, mounted, monke
     assert walk(site) is True
     assert not pending
     assert names(elsewhere) == ["db"]
+
+
+def test_a_folder_moved_away_further_down_counts_as_held_too(data, mounted, monkeypatch):
+    """Two levels down and still inside the site: going on in the new parent would
+    skip the old parent's other folders, one of them with a held lock."""
+    site = make_container(mounted, sites=("claude",), root_files=()) / "site-claude"
+    (site / "c").mkdir()
+    for name in ("b0", "b1", "b2"):
+        (site / "a" / name).mkdir(parents=True)
+    with os.scandir(site / "a") as listing:
+        order = [entry.name for entry in listing]
+    moved, locked = order[0], order[-1]
+    pending = when_opening(
+        monkeypatch, moved, lambda: (site / "a" / moved).rename(site / "c" / moved), after=True)
+    with lock_held(leveldb(site / "a" / locked)):
+        assert walk(site) is True
+    assert not pending
+    assert names(site / "c") == [moved]
+
+
+def test_no_way_back_up_counts_as_held(data, mounted, monkeypatch):
+    site = make_container(mounted, sites=("claude",), root_files=()) / "site-claude"
+    (site / "db").mkdir()
+
+    def gone():
+        raise FileNotFoundError(errno.ENOENT, "gone")
+
+    pending = when_opening(monkeypatch, "..", gone)
+    assert walk(site) is True
+    assert not pending
+
+
+def test_the_walk_leaves_no_descriptor_to_child_programs(data, mounted, monkeypatch):
+    site = make_container(mounted, sites=("claude",), root_files=()) / "site-claude"
+    (site / "a" / "b").mkdir(parents=True)
+    inheritable = []
+    real_scandir = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda fd: inheritable.append(os.get_inheritable(fd)) or real_scandir(fd))
+    assert walk(site) is False
+    assert inheritable == [False, False, False]
 
 
 def test_the_walk_goes_on_in_the_right_folder_after_a_subfolder(data, mounted, monkeypatch):
