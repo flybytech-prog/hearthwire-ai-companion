@@ -5,6 +5,8 @@ may hit only:
 
 - ``src/hearthwire/core/legacy.py``, the one Python file that knows the old
   names and plugin id, and the ``LEGACY_FOLDER`` line of ``walletkey.py``;
+- the ``FORMER_NAME`` line of ``crates/hw-desktop/src/base.rs`` (2.0 never migrates, but refuses
+  to make new data while the old folder waits for the 1.x installer's move);
 - the migration tests themselves (this file and ``test_legacy_migration.py``);
 - blocks between ``# >>> legacy-migration`` and ``# <<< legacy-migration``
   marker lines in ``scripts/install.sh`` and in other tests;
@@ -23,7 +25,10 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 OLD = re.compile("hearth" + "side", re.IGNORECASE)
 WHOLE_FILES = {"src/hearthwire/core/legacy.py", "tests/test_legacy_migration.py", "tests/test_stale_names.py"}
-SINGLE_LINES = {"src/hearthwire/core/walletkey.py": 'LEGACY_FOLDER = "Hearth' + 'side"'}
+SINGLE_LINES = {
+    "src/hearthwire/core/walletkey.py": 'LEGACY_FOLDER = "Hearth' + 'side"',
+    "crates/hw-desktop/src/base.rs": 'pub const FORMER_NAME: &str = "hearth' + 'side";',
+}
 BLOCK_BEGIN = "# >>> legacy-migration"
 BLOCK_END = "# <<< legacy-migration"
 BLOCK_FILES = re.compile(r"scripts/install\.sh|tests/[^/]+\.py")
@@ -139,6 +144,13 @@ def test_proof_a_second_walletkey_line_is_caught():
     found = {"src/hearthwire/core/walletkey.py": [(5, SINGLE_LINES["src/hearthwire/core/walletkey.py"]),
                                                   (9, "FOLDER = 'Hearth" + "side'")]}
     assert offenders(found, docs=False) == ["src/hearthwire/core/walletkey.py:9: FOLDER = 'Hearth" + "side'"]
+
+
+def test_proof_a_second_line_in_the_rust_crate_is_caught():
+    path = "crates/hw-desktop/src/base.rs"
+    found = {path: [(136, SINGLE_LINES[path]), (140, 'join("hearth' + 'side")')],
+             "crates/hw-desktop/src/config.rs": [(1, SINGLE_LINES[path])]}
+    assert len(offenders(found, docs=False)) == 2
 
 
 def test_proof_blocks_and_sections_bound_the_allowance():

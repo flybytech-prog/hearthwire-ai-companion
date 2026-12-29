@@ -436,7 +436,10 @@ fn test_transport_is_named_only_in_features_tables() {
     }
 }
 
-/// The release profile from the spike (size, no unwinding).
+/// The release profile from the spike (size). `panic = "unwind"` (037 decision 7): a
+/// provider that panics is reported as an error and the others still report (1.x
+/// `_safe_fetch`; `hw_providers::run::tests::a_panicking_provider_is_an_error_alone`).
+/// With `abort` one panic would end the whole run with no snapshot.
 #[test]
 fn release_profile() {
     let ws = read("Cargo.toml");
@@ -445,7 +448,7 @@ fn release_profile() {
         ("strip", "true"),
         ("lto", "true"),
         ("codegen-units", "1"),
-        ("panic", "\"abort\""),
+        ("panic", "\"unwind\""),
     ] {
         assert!(
             p.contains(&(kv.0.to_string(), kv.1.to_string())),

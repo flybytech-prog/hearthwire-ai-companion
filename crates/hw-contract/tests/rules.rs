@@ -177,6 +177,29 @@ fn v3_rule_window_scope_is_the_metric_scope() {
     });
 }
 
+/// 037 decision 6: a Codex `credits` window is refused. The window has the metric's own
+/// kind (monthly) and scope, and `available_metrics` stays right (credits is already the
+/// billing metric, listed last), so only this rule can refuse it. The same window on
+/// Copilot (its premium requests) is fine.
+#[test]
+fn v3_rule_codex_has_no_credits_window() {
+    let window = r#"{"id":"credits","kind":"monthly","label":"Credits","used_percent":5,"resets_at":null,"scope":null}"#;
+    refused(&golden_v3("codex_ok"), "codex credits window", |v| {
+        p0(v)["windows"].as_array_mut().unwrap().push(json(window));
+    });
+    let mut copilot = golden_v3("codex_ok");
+    let c = p0(&mut copilot);
+    c["id"] = json("\"copilot\"");
+    c["plan"] = json("null");
+    c["windows"] = json(&format!("[{window}]"));
+    c["billing"] = json("null");
+    c["available_metrics"] = json(r#"["credits"]"#);
+    assert_eq!(
+        SnapshotV3::parse(copilot.to_string().as_bytes()).map(|_| ()),
+        Ok(())
+    );
+}
+
 #[test]
 fn v3_rule_used_percent_at_most_100() {
     refused(&golden_v3("claude_ok"), "used_percent", |v| {

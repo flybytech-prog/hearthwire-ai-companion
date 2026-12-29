@@ -1,0 +1,11 @@
+#!/bin/sh
+# Hearthwire golden fixture: a fake `agy` that leaves two processes behind, each in its
+# own session (as a detached helper or server would), both holding its stdout: one keeps
+# the environment (so its HOME), one clears it (`env -i`). Each writes its pid into
+# agy's folder. Then it prints a good answer and exits 0.
+d="$HOME/.gemini/antigravity-cli"
+/usr/bin/setsid /bin/sh -c 'echo $$ > "$0/kept-env.pid"; exec /usr/bin/sleep 30' "$d" &
+/usr/bin/setsid /usr/bin/env -i /bin/sh -c 'echo $$ > "$0/no-env.pid"; exec /usr/bin/sleep 30' "$d" &
+while [ ! -s "$d/kept-env.pid" ] || [ ! -s "$d/no-env.pid" ]; do :; done
+printf '%s\n' '{"conversation_id":"fixture-conversation-1","status":"SUCCESS","response":"Fixture text line one.\nFixture text line two.","duration_seconds":3,"num_turns":1,"usage":{"input_tokens":1,"output_tokens":2,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":3},"command":{"name":"usage","data":{"description":"Fixture description.","groups":[{"name":"Gemini (fixture group)","buckets":[{"id":"fixture-bucket-a","window":"5h","remaining_fraction":0.7,"reset_time":"2027-01-15T05:00:00Z"}]}]}}}'
+exit 0

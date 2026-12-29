@@ -1,0 +1,13 @@
+{
+  "responses": [
+    {
+      "method": "GET",
+      "url": "https://chatgpt.com/backend-api/wham/usage",
+      "status": 429,
+      "body": "{}",
+      "headers": {
+        "Retry-After": "120"
+      }
+    }
+  ]
+}

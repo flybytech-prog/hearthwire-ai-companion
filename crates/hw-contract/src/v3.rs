@@ -355,6 +355,11 @@ impl SnapshotV3 {
                 if !entry.has_metric(w.id) || w.kind != kind || w.scope.as_deref() != scope {
                     return Err(Invalid("window id/kind/scope"));
                 }
+                // 037 decision 6: Codex credits are billing only (a balance), never a
+                // window (the `credits` window is Copilot's premium requests).
+                if p.id == ProviderId::Codex && w.id == MetricId::Credits {
+                    return Err(Invalid("codex credits window"));
+                }
                 let v = w.used_percent.as_f64();
                 if !(0.0..=100.0).contains(&v) {
                     return Err(Invalid("used_percent"));
