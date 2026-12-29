@@ -218,26 +218,46 @@ def _require_safe_rmtree() -> None:
         raise HelperError("os-error")
 
 
+# How often remove_entry starts over when something vanished under it.
+MAX_REMOVE_TRIES = 5
+
+
+def _entry_info(parent: int, name: str) -> Optional[os.stat_result]:
+    try:
+        return os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise HelperError("os-error") from None
+
+
 def remove_entry(parent: int, name: str) -> None:
-    """Delete ``name`` below ``parent``; a symlink is unlinked, never followed."""
+    """Delete ``name`` below ``parent``; a symlink is unlinked, never followed.
+
+    Returns only when the entry is gone. Before Python 3.13 ``rmtree`` stops with
+    FileNotFoundError at the first file somebody else deleted, and leaves the
+    rest: so look again and start over, at most MAX_REMOVE_TRIES times in all,
+    then os-error. Every try checks anew what the entry is and whose.
+    """
     _require_safe_rmtree()
-    try:
-        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    except FileNotFoundError:
-        return
-    except OSError:
-        raise HelperError("os-error") from None
-    try:
-        if stat.S_ISDIR(info.st_mode):
-            if info.st_uid != os.getuid():
-                raise HelperError("not-owned")
-            shutil.rmtree(name, dir_fd=parent)
-        else:
-            os.unlink(name, dir_fd=parent)
-    except FileNotFoundError:
-        return
-    except OSError:
-        raise HelperError("os-error") from None
+    for _ in range(MAX_REMOVE_TRIES):
+        info = _entry_info(parent, name)
+        if info is None:
+            return
+        try:
+            if stat.S_ISDIR(info.st_mode):
+                if info.st_uid != os.getuid():
+                    raise HelperError("not-owned")
+                shutil.rmtree(name, dir_fd=parent)
+            else:
+                os.unlink(name, dir_fd=parent)
+            return
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise HelperError("os-error") from None
+    if _entry_info(parent, name) is not None:
+        raise HelperError("os-error")
 
 
 def _remove_profiles(web: int, applet: int, keep: Optional[int]) -> None:

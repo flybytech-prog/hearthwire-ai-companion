@@ -267,6 +267,112 @@ def test_remove_uses_rmtree_relative_to_a_directory_fd(data, capsys, mounted, mo
     assert calls and all(name == "applet-1-g0" and isinstance(fd, int) for name, fd in calls)
 
 
+def old_rmtree(monkeypatch, meanwhile):
+    """``shutil.rmtree`` as before Python 3.13: it stops at the first name that vanished.
+
+    ``meanwhile(tries, folder)`` is what somebody else does after the folder was
+    listed; ``tries`` counts from 1. Returns the list of tries.
+    """
+    tries = []
+
+    def rmtree(path, *, dir_fd):
+        folder = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        try:
+            listed = sorted(os.listdir(folder))
+            tries.append(path)
+            meanwhile(len(tries), Path(os.path.realpath(f"/proc/self/fd/{folder}")))
+            for name in listed:
+                os.unlink(name, dir_fd=folder)
+        finally:
+            os.close(folder)
+        os.rmdir(path, dir_fd=dir_fd)
+
+    rmtree.avoids_symlink_attacks = True
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    return tries
+
+
+def site_with_files(mounted, count=9):
+    container = make_container(mounted, sites=("claude",), root_files=())
+    for index in range(count):
+        (container / "site-claude" / f"{index}").write_text("")
+    return container  # And Cookies, sorted last.
+
+
+def test_a_file_that_vanishes_during_the_delete_does_not_end_it(data, capsys, mounted, monkeypatch):
+    container = site_with_files(mounted)
+    tries = old_rmtree(monkeypatch, lambda tried, folder: (folder / "3").unlink() if tried == 1 else None)
+    assert web_op(capsys, "remove-site", site="claude") == {"ok": True}
+    assert names(container) == []
+    assert len(tries) == 2
+
+
+def test_a_delete_that_never_gets_through_is_no_success(data, capsys, mounted, monkeypatch):
+    container = site_with_files(mounted)
+    # Each try finds the first file it listed gone, so it deletes nothing itself.
+    tries = old_rmtree(monkeypatch, lambda tried, folder: (folder / f"{tried - 1}").unlink())
+    assert web_op(capsys, "remove-site", site="claude") == {"ok": False, "error": "os-error"}
+    assert names(container / "site-claude") == ["5", "6", "7", "8", "Cookies"]
+    assert len(tries) == 5
+
+
+@pytest.mark.parametrize("last", [1, 5])
+def test_a_folder_somebody_else_deleted_is_done(data, capsys, mounted, monkeypatch, last):
+    container = site_with_files(mounted)
+    real_rmtree = shutil.rmtree
+    tries = old_rmtree(
+        monkeypatch,
+        lambda tried, folder: real_rmtree(folder) if tried == last else (folder / f"{tried - 1}").unlink())
+    assert web_op(capsys, "remove-site", site="claude") == {"ok": True}
+    assert names(container) == []
+    assert len(tries) == last
+
+
+def test_a_link_put_there_between_two_tries_is_never_followed(data, capsys, tmp_path, mounted, monkeypatch):
+    target = outside_target(tmp_path)
+    container = site_with_files(mounted)
+
+    def swap(tried, folder):
+        folder.rename(tmp_path / "moved")
+        (tmp_path / "moved" / "0").unlink()
+        (container / "site-claude").symlink_to(target, target_is_directory=True)
+
+    tries = old_rmtree(monkeypatch, swap)
+    assert web_op(capsys, "remove-site", site="claude") == {"ok": True}
+    assert names(container) == []
+    assert_target_intact(target)
+    assert len(tries) == 1
+
+
+def test_another_users_folder_put_there_between_two_tries_is_refused(data, capsys, mounted, monkeypatch):
+    container = site_with_files(mounted)
+
+    def swap(tried, folder):
+        (folder / "0").unlink()
+        fake_foreign_owner(monkeypatch, "site-claude")
+
+    tries = old_rmtree(monkeypatch, swap)
+    assert web_op(capsys, "remove-site", site="claude") == {"ok": False, "error": "not-owned"}
+    assert len(names(container / "site-claude")) == 9
+    assert len(tries) == 1
+
+
+def test_a_folder_put_there_while_a_link_is_deleted_goes_too(data, capsys, tmp_path, mounted, monkeypatch):
+    container = make_container(mounted, root_files=())
+    (container / "site-claude").symlink_to(outside_target(tmp_path))
+    real_unlink = os.unlink
+
+    def unlink(path, *args, **kwargs):
+        real_unlink(path, *args, **kwargs)
+        if path == "site-claude":
+            (container / "site-claude").mkdir()
+            raise FileNotFoundError(errno.ENOENT, "gone")
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    assert web_op(capsys, "remove-site", site="claude") == {"ok": True}
+    assert names(container) == []
+
+
 # --- mount verification ---------------------------------------------------------------------
 
 
