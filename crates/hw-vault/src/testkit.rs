@@ -288,7 +288,8 @@ impl World {
                 let cipher = argv[argv.len() - 2].clone();
                 let config = self.config_of(argv);
                 if config.is_some() {
-                    self.store().touch(self.is_stopped());
+                    let store = self.store();
+                    store.touch(store.item_lock(), self.is_stopped());
                 }
                 // What fusermount3 and gocryptfs insist on.
                 assert_eq!(mode(Path::new(&last)), 0o700);

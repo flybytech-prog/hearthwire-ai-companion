@@ -17,6 +17,7 @@ use hw_desktop::vaultmount::{
 };
 
 use crate::programs::{Kit, Programs};
+use crate::slot::holds;
 use crate::store::{AfterStop, FAILED, Store as _};
 use crate::wallet::Wallet;
 
@@ -88,14 +89,6 @@ pub fn purge(env: &Env, places: &Places, kit: &dyn Kit) -> Res<J> {
     }
     let _ = base.rmdir_at(APP_DIR); // Not empty: other files of ours stay.
     Ok(reply(removed))
-}
-
-/// Whether the key folder holds one of these slot files: a regular file of ours. Only then
-/// does the entry belong to this data folder.
-pub fn holds(keys: &hw_core::storage::PrivateDir, names: [&str; 3]) -> bool {
-    let ours = |m: hw_core::dirops::Meta| m.is_file() && m.uid == keys.owner().0;
-    let is = |name: &str| keys.stat_at(name).ok().flatten().is_some_and(ours);
-    names.into_iter().any(is)
 }
 
 #[cfg(test)]

@@ -157,8 +157,8 @@ usage run:
 
 commands (each stands alone; no network):
   --vault OPERATION      the encrypted chat folder: status, create, unlock, lock,
-                         change-passphrase, destroy; with a key in KDE Wallet: add-key,
-                         remove-key, auto-unlock
+                         change-passphrase, destroy; with a key in KDE Wallet (in the
+                         app: the keyring): add-key, remove-key, auto-unlock
       --method METHOD    for unlock: passphrase (the default) or wallet;
                          add-key and remove-key take wallet
   --web-data OPERATION   saved sign-ins inside the unlocked folder: prepare, prune,

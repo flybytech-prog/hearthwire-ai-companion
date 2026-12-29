@@ -33,6 +33,14 @@ pub fn path(data: &Path, name: &str) -> PathBuf {
     data.join(APP_DIR).join(KEYS_DIR).join(name)
 }
 
+/// Whether the key folder holds one of these slot files: a regular file of ours. Only then
+/// does the entry belong to this data folder.
+pub fn holds(keys: &PrivateDir, names: [&str; 3]) -> bool {
+    let ours = |m: dirops::Meta| m.is_file() && m.uid == keys.owner().0;
+    let is = |name: &str| keys.stat_at(name).ok().flatten().is_some_and(ours);
+    names.into_iter().any(is)
+}
+
 impl Slot {
     /// `None` when there is no key folder and not `create`.
     pub fn open(
@@ -130,6 +138,8 @@ impl Slot {
             if had_old {
                 self.keys.rename_at(self.file, self.old)?;
             }
+            #[cfg(test)]
+            tests::between(&self.keys);
             self.keys.rename_at(self.new, self.file)?;
             self.keys.sync()
         })();

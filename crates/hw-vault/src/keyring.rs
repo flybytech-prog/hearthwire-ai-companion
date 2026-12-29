@@ -16,7 +16,7 @@ use rustix::pipe::{SpliceFlags, splice};
 
 use crate::contract::Known;
 use crate::keyringcontract::{
-    self as tools, AUTO_TIMEOUT, BUSCTL, KEY_LENGTH, QUERY_TIMEOUT, SECRET_TOOL,
+    self as tools, AUTO_TIMEOUT, BUSCTL, Items, KEY_LENGTH, QUERY_TIMEOUT, SECRET_TOOL,
 };
 use crate::keyringfile::{self, Storage};
 use crate::programs::{Ends, FINISH, MISSING, Programs};
@@ -97,8 +97,8 @@ impl<'a> Keyring<'a> {
         tools::boolean(&self.run.ask(&argv, QUERY_TIMEOUT)?)
     }
 
-    /// The paths of the items named `entry`, also in a locked keyring. Asks for no password.
-    fn items(&self, entry: &str) -> Option<Vec<String>> {
+    /// The items named `entry`, also in a locked keyring. Asks for no password.
+    fn items(&self, entry: &str) -> Option<Items> {
         let argv = tools::search(self.busctl.as_deref()?, entry);
         tools::items(&self.run.ask(&argv, QUERY_TIMEOUT)?)
     }
@@ -115,11 +115,19 @@ impl<'a> Keyring<'a> {
         }
     }
 
-    /// Whether using `entry` is known to bring up a password prompt: the keyring is locked,
-    /// and not a plain one that alone holds it.
+    /// Whether using `entry` is known to bring up a password prompt: it is in a locked keyring
+    /// that does not open by itself. Without an answer about it the default one's lock counts.
     fn asks_for_a_password(&self, entry: &str) -> bool {
-        let opens = |plain: String| self.items(entry).is_some_and(|i| all_in(&i, &plain));
-        self.default_locked() == Some(true) && !self.plain_default().is_some_and(opens)
+        match self.items(entry) {
+            Some(i) => !i.locked.is_empty() && !self.opens_by_itself(&i.locked),
+            None => self.default_locked() == Some(true),
+        }
+    }
+
+    /// Whether all of these items are in the default keyring, and that has no password.
+    fn opens_by_itself(&self, items: &[String]) -> bool {
+        let plain = self.plain_default();
+        plain.is_some_and(|p| items.iter().all(|i| i.starts_with(&p)))
     }
 
     /// Once the Secret Service answers and has a default collection.
@@ -188,16 +196,13 @@ impl<'a> Keyring<'a> {
     }
 }
 
-fn all_in(items: &[String], collection: &str) -> bool {
-    items.iter().all(|i| i.starts_with(collection))
-}
-
 /// The keyring once it answered, or for `forget`.
 struct Opened<'k, 'a>(&'k Keyring<'a>);
 
 impl Store for Opened<'_, '_> {
     fn is_gone(&self, entry: &str) -> Option<bool> {
-        self.0.items(entry).map(|i| i.is_empty())
+        let items = self.0.items(entry)?;
+        Some(items.unlocked.is_empty() && items.locked.is_empty())
     }
 
     fn write_new(&self, entry: &str) -> Res<()> {
@@ -218,7 +223,8 @@ impl Store for Opened<'_, '_> {
 
     fn delete(&self, entry: &str, after: AfterStop) -> Res<()> {
         match self.0.clear(entry, after) {
-            // Stopped while it waited: once more, now for good.
+            // Stopped while it waited: once more, now with the limit of a stopped run. Or
+            // stopped before it began, as it would ask for a password: refused again.
             Err(Fail::Stopped) => self.0.clear(entry, after)?,
             done => done?,
         }
@@ -228,20 +234,20 @@ impl Store for Opened<'_, '_> {
         }
     }
 
-    /// `automatic`, and the keyring is locked: gnome-keyring starts so after every login. It
-    /// opens without a prompt only when it is the plain default one, and only that one may
-    /// hold our item.
+    /// `automatic`: gnome-keyring starts locked after every login, and opens without a prompt
+    /// only when it is the plain default one. So while that is locked it alone may hold our
+    /// item, and a locked item may be in no other keyring at any time.
     fn reading(&self, automatic: bool) -> Res<Reading> {
         let closed = automatic && self.0.default_locked() != Some(false);
-        let plain = self.0.plain_default();
-        if closed && plain.is_none() {
+        if closed && self.0.plain_default().is_none() {
             return Err(CLOSED);
         }
         let items = self.0.items(ENTRY).ok_or(FAILED)?;
-        if items.is_empty() {
+        if items.unlocked.is_empty() && items.locked.is_empty() {
             return refuse("not-set-up");
         }
-        if closed && !plain.is_some_and(|p| all_in(&items, &p)) {
+        let opens = |items: &[String]| items.is_empty() || self.0.opens_by_itself(items);
+        if automatic && !(opens(&items.locked) && (!closed || opens(&items.unlocked))) {
             return Err(CLOSED);
         }
         let (limit, late) = if automatic {

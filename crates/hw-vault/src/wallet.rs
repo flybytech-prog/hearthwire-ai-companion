@@ -134,15 +134,18 @@ impl<'a> Wallet<'a> {
     }
 
     /// For `destroy`: deletes the entries of a wallet that can be asked. One that is off or
-    /// not there, or without its tools, is no error; an entry that may remain is.
+    /// not there, or without its tools, is no error; an entry that may remain is. So it is also
+    /// tried when the wallet does not say whether it is there: no later run would.
     pub fn forget(&self) -> Res<()> {
         let Ok(wallet) = self.open() else {
             return Ok(());
         };
-        if ENTRIES.iter().any(|e| wallet.is_gone(e) == Some(false)) {
-            wallet.remove_entries(AfterStop::MayAsk)?;
-        }
-        Ok(())
+        let done = ENTRIES.map(|entry| match wallet.is_gone(entry) {
+            Some(true) => Ok(()),
+            Some(false) => wallet.overwrite_and_delete(entry, AfterStop::MayAsk),
+            None => wallet.delete(entry, AfterStop::MayAsk),
+        });
+        done.into_iter().collect()
     }
 }
 

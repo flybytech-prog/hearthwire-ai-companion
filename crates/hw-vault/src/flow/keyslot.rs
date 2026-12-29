@@ -68,9 +68,11 @@ impl Vault<'_> {
         store.takes_a_key(&self.at.data)?;
         let slot = self.slot(true)?.ok_or(OS_ERROR)?;
         slot.clear_leftovers()?;
-        let r = slot
-            .stage(self.env, &self.at.data)
-            .and_then(|()| self.key_the_copy(&*store))
+        // A failure leaves no copy, and no key was made: the store is not asked, so no prompt
+        // comes up.
+        slot.stage(self.env, &self.at.data)?;
+        let r = self
+            .key_the_copy(&*store)
             .and_then(|()| slot.swap_in(|| store.commit()));
         let cleared = slot.clear_new();
         // A store that did not answer is not asked again; the next set-up or removal

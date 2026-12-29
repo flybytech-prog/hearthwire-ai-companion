@@ -7,6 +7,17 @@ use hw_desktop::vaultmount::WALLET_SLOT;
 use super::*;
 use crate::testkit::{Rig, chmod, mode, names, write};
 
+thread_local! {
+    /// Deletes this file between the two renames of a swap.
+    static CUT: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+pub fn between(keys: &PrivateDir) {
+    if let Some(name) = CUT.take() {
+        keys.unlink_at(name).unwrap();
+    }
+}
+
 fn open(r: &Rig) -> Slot {
     let slot = Slot::open(&r.env, &r.root.join("data"), WALLET_SLOT, true);
     slot.unwrap().unwrap()
@@ -59,8 +70,20 @@ fn a_failed_swap_is_taken_back() {
             assert_eq!(text(&r, "wallet.conf"), if had { "before" } else { "" });
         }
     }
-    // The first rename works, the second one does not: a folder is in the new slot's place.
-    let r = Rig::new("swap-second");
+    // The first rename works, the second one does not.
+    for had in [true, false] {
+        let r = Rig::new("swap-second");
+        let slot = keyed_copy(&r, had);
+        CUT.set(Some("wallet.conf.new"));
+        let done = slot.swap_in(|| panic!("the entry was written for a slot that is not there"));
+        assert_eq!(done, Err(Fail::Code("wallet-write-failed")));
+        assert_eq!(CUT.get(), None);
+        let want: &[&str] = if had { &["wallet.conf"] } else { &[] };
+        assert_eq!(names(&r.keys()), want);
+        assert_eq!(text(&r, "wallet.conf"), if had { "before" } else { "" });
+    }
+    // The first one does not: folders with something in them are in both places.
+    let r = Rig::new("swap-first");
     let slot = keyed_copy(&r, false);
     std::fs::create_dir_all(r.keys().join("wallet.conf/x")).unwrap();
     std::fs::create_dir_all(r.keys().join("wallet.conf.old/x")).unwrap();
@@ -75,6 +98,16 @@ fn a_failed_swap_is_taken_back() {
         "the entry was written for a slot that is not there"
     );
     assert!(r.keys().join("wallet.conf/x").exists());
+}
+
+/// Only a file of ours is a slot that `destroy` and `purge` go by.
+#[test]
+fn a_strangers_slot_file_is_no_slot_of_ours() {
+    let r = Rig::new("strangers-slot");
+    let keys = keyed_copy(&r, true).keys;
+    assert!(holds(&keys, WALLET_SLOT));
+    let other = hw_core::storage::Owner(keys.owner().0 + 1);
+    assert!(!holds(&keys.expecting(other).unwrap(), WALLET_SLOT));
 }
 
 /// What is swapped in is a file of ours with something in it.

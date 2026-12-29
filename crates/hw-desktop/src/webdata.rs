@@ -291,10 +291,19 @@ fn mapped_path(line: &[u8]) -> Option<&[u8]> {
     rest.starts_with(b"/").then_some(rest)
 }
 
+/// Whether the file behind `link` may be on `device`: also when either is not known.
+fn may_be_on(link: &Path, device: Option<u64>) -> bool {
+    let on = dirops::stat(link).ok().map(|m| m.dev);
+    device.is_none() || on.is_none() || on == device
+}
+
 /// Whether a process of ours has a file at or below `folder` open or mapped. What `/proc`
 /// does not show us is skipped (several desktop processes always hide theirs; the lock
-/// probe sees those). `/proc` itself unreadable: `os-error`.
+/// probe sees those). A path too long for the kernel to say (4096 bytes, and a site's folders
+/// can be that deep) counts when the file may be on the folder's device; `maps` has no such
+/// limit. `/proc` itself unreadable: `os-error`.
 fn in_use(folder: &Path, proc: &Path, owner: Owner) -> Res<bool> {
+    let device = dirops::stat(folder).ok().map(|m| m.dev);
     let folder = folder.as_os_str().as_bytes();
     for entry in os(std::fs::read_dir(proc))? {
         let Ok(entry) = entry else {
@@ -311,8 +320,13 @@ fn in_use(folder: &Path, proc: &Path, owner: Owner) -> Res<bool> {
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|fd| std::fs::read_link(fd.path()).ok())
-            .any(|to| names_folder(&to.into_os_string().into_vec(), folder));
+            .any(|fd| match std::fs::read_link(fd.path()) {
+                Ok(to) => names_folder(&to.into_os_string().into_vec(), folder),
+                Err(e) if e.kind() == io::ErrorKind::InvalidFilename => {
+                    may_be_on(&fd.path(), device)
+                }
+                Err(_) => false,
+            });
         let mapped = || {
             std::fs::read(process.join("maps")).is_ok_and(|maps| {
                 maps.split(|b| *b == b'\n')

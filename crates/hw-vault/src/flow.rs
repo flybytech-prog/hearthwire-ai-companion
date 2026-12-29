@@ -37,8 +37,8 @@ use hw_desktop::vaultmount::{
 
 use crate::contract::{self, CONF_FILE, CONF_TEMP, Known, MARKER_TEMP, PASSWD_MARKER, Phase};
 use crate::programs::{Ends, Kit, MISSING, Proc, Programs};
-use crate::purge::{self, holds};
-use crate::slot::{self, Slot};
+use crate::purge;
+use crate::slot::{self, Slot, holds};
 use crate::store::{Keeper, Reading};
 
 /// How long a short tool may take.
@@ -706,26 +706,26 @@ impl Vault<'_> {
         if self.settle(&app)? == State::Unlocked {
             return refuse("not-locked");
         }
-        let mut had_slot = false;
+        let (mut had_slot, mut keys_left) = (false, Ok(()));
         if let Some(dir) = self.data_app()? {
             // Anything odd holds no slot; what of it goes, `remove_tree` says.
             if let Ok(Some(keys)) = dir.child(KEYS_DIR, Access::Read) {
                 had_slot = holds(&keys, self.keeper.slot());
             }
-            for name in [VAULT_DIR, KEYS_DIR] {
-                dir.remove_tree(name.as_ref())?;
-            }
+            dir.remove_tree(VAULT_DIR.as_ref())?;
+            keys_left = dir.remove_tree(KEYS_DIR.as_ref());
         }
         // Nothing is mounted (above): the bare folder. Sealed, it cannot be emptied.
         if let Ok(Some(bare)) = app.child(VAULT_DIR, Access::Read) {
             let _ = dirops::chmod(bare.fd(), hw_core::storage::DIR_MODE);
         }
         let bare = app.remove_tree(VAULT_DIR.as_ref());
-        // Before that error: without the slot's file no later run would come back to it.
+        // Before those errors: without the slot's file no later run would come back to it.
         if had_slot {
             self.keeper.forget()?;
         }
-        bare.map_err(Fail::from).and_then(|()| done())
+        keys_left.and(bare).map_err(Fail::from)?;
+        done()
     }
 }
 

@@ -772,11 +772,10 @@ fn destroy_deletes_the_files_then_the_entries() {
 #[test]
 fn destroy_goes_on_without_the_wallet() {
     type Change = fn(&Rig);
-    let cases: [Change; 6] = [
+    let cases: [Change; 5] = [
         |r| r.wallet().enabled.set(Some("false\n")),
         |r| r.wallet().enabled.set(None),
         |r| r.wallet().name.set(None),
-        |r| r.wallet().tells_keys.set(false),
         |r| std::fs::remove_file(r.root.join("bin/qdbus6")).unwrap(),
         |r| std::fs::remove_file(r.root.join("bin/kwallet-query")).unwrap(),
     ];
@@ -787,6 +786,83 @@ fn destroy_goes_on_without_the_wallet() {
         assert!(!r.keys().exists() && !r.cipher().exists());
         assert_eq!(r.wallet().names(), [ENTRY]);
         assert_eq!(r.wallet().prompts.get(), 0);
+    }
+}
+
+/// Stricter than 1.x: the wallet is on, but does not say whether the entry is there. The delete
+/// is tried, and nothing claims that it worked.
+#[test]
+fn destroy_says_when_the_wallet_does_not_tell() {
+    for removes in [true, false] {
+        let r = slot_rig("destroy-untold").with_staged();
+        r.wallet().tells_keys.set(false);
+        r.wallet().removes.set(removes);
+        assert_eq!(r.say(Destroy), "wallet-failed");
+        assert!(!r.keys().exists() && !r.cipher().exists());
+        assert_eq!(r.wallet().names().is_empty(), removes);
+        assert_eq!(
+            writes(&r, ENTRY),
+            0,
+            "a new value for an entry that may not be there"
+        );
+    }
+}
+
+/// What cannot be deleted in `vault-keys/`, or at the bare mountpoint, does not keep the key: no
+/// later run would come back to it. The cipher folder comes first: without that nothing goes.
+#[test]
+fn a_half_failed_destroy_still_deletes_the_key() {
+    for app in [false, true] {
+        for place in ["keys", "point", "vault"] {
+            let r = if app {
+                Rig::app("destroy-half").locked().with_key()
+            } else {
+                slot_rig("destroy-half")
+            };
+            let folder = match place {
+                "keys" => r.keys(),
+                "point" => r.point(),
+                _ => r.cipher(),
+            };
+            if place == "point" {
+                // Made and sealed by a run before.
+                assert_eq!(r.say(Unlock), "ok");
+                assert_eq!(r.say(Lock), "ok");
+                chmod(&folder, 0o700);
+            }
+            write(&folder.join("odd/x"), "x");
+            chmod(&folder.join("odd"), 0);
+            let store = r.fake.0.store();
+            assert_eq!(r.say(Destroy), "os-error", "{place}");
+            let kept = place == "vault";
+            assert_eq!(!store.names().is_empty(), kept, "{place}");
+            assert_eq!(r.keys().exists(), place != "point", "{place}");
+            assert_eq!(r.cipher().exists(), kept, "{place}");
+            chmod(&folder.join("odd"), 0o700);
+            assert_eq!(r.say(Destroy), "ok", "{place}");
+            assert!(store.names().is_empty() && !r.keys().exists());
+            assert!(!r.cipher().exists() && !r.point().exists());
+        }
+    }
+}
+
+/// No key was made yet: the store is not asked, so no prompt can come up.
+#[test]
+fn a_set_up_without_a_copy_of_the_config_asks_no_store() {
+    for app in [false, true] {
+        let r = if app {
+            Rig::app("no-copy").locked().with_key()
+        } else {
+            slot_rig("no-copy")
+        };
+        let r = r.with_staged();
+        write(&r.cipher().join("gocryptfs.conf"), "");
+        let store = r.fake.0.store();
+        store.locked.set(true);
+        assert_eq!(r.say(AddKey), "os-error");
+        assert!(r.tools_run().is_empty());
+        assert_eq!((store.prompts.get(), store.names().len()), (0, 2));
+        assert_eq!(names(&r.keys()).len(), 1);
     }
 }
 

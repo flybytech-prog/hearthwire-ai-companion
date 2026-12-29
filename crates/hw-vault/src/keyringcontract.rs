@@ -15,7 +15,9 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::walletcontract::{self, ENTRIES, ENTRY, OPENSSL};
+use crate::walletcontract::{
+    self, COLLECTIONS, DEFAULT_COLLECTION, ENTRIES, ENTRY, OPENSSL, SECRETS,
+};
 
 pub const SECRET_TOOL: &str = "secret-tool";
 /// Part of systemd, so never named as missing.
@@ -33,10 +35,7 @@ pub const KEY_LENGTH: usize = 64;
 const LABEL: &str = "--label=Hearthwire encrypted chat folder";
 const APPLICATION: &str = "hearthwire";
 const BUS_LIMIT: &str = "--timeout=2";
-const SECRETS: &str = "org.freedesktop.secrets";
 const SECRETS_PATH: &str = "/org/freedesktop/secrets";
-const DEFAULT_COLLECTION: &str = "/org/freedesktop/secrets/aliases/default";
-const COLLECTIONS: &str = "/org/freedesktop/secrets/collection/";
 const COLLECTION: &str = "org.freedesktop.Secret.Collection";
 const SERVICE: &str = "org.freedesktop.Secret.Service";
 
@@ -97,21 +96,31 @@ pub fn boolean(answer: &str) -> Option<bool> {
     }
 }
 
-/// Every path in `aoao <n> <paths> <m> <paths>`: the unlocked items, then the locked ones.
-pub fn items(answer: &str) -> Option<Vec<String>> {
+/// The paths of the items found.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Items {
+    pub unlocked: Vec<String>,
+    /// In a keyring that is locked.
+    pub locked: Vec<String>,
+}
+
+/// `aoao <n> <paths> <m> <paths>`: the unlocked items, then the locked ones.
+pub fn items(answer: &str) -> Option<Items> {
     let mut words = answer.split_ascii_whitespace();
     if words.next() != Some("aoao") {
         return None;
     }
-    let mut out = Vec::new();
-    for _ in 0..2 {
+    let mut group = || -> Option<Vec<String>> {
         let count = words.next().filter(|n| is_count(n))?;
-        for _ in 0..count.parse::<u16>().ok()? {
-            let path = words.next()?.strip_prefix('"')?.strip_suffix('"')?;
-            out.push(is_item(path).then(|| path.to_owned())?);
-        }
-    }
-    words.next().is_none().then_some(out)
+        let count = count.parse::<u16>().ok()?;
+        let path = |word: &str| {
+            let path = word.strip_prefix('"')?.strip_suffix('"')?;
+            is_item(path).then(|| path.to_owned())
+        };
+        (0..count).map(|_| words.next().and_then(path)).collect()
+    };
+    let (unlocked, locked) = (group()?, group()?);
+    words.next().is_none().then_some(Items { unlocked, locked })
 }
 
 fn is_count(word: &str) -> bool {
