@@ -26,8 +26,8 @@ const SITE_PREFIX: &str = "site-";
 /// The built-in sites and 200 added ones.
 const MAX_SITE_IDS: usize = 207;
 /// How far the lock probe looks; beyond that nothing is deleted. The site's page decides how
-/// much there is, so the limits are far above any real profile (1.x: 16 levels and 200,000
-/// entries, 038 audit L1); the time is what ends the walk of a slow or endless folder.
+/// much there is, so the limits are far above any real profile (1.3.1 and older: 16 levels and
+/// 200,000 entries, 038 audit L1); the time is what ends the walk of a slow or endless folder.
 struct Limits {
     depth: usize,
     entries: usize,
