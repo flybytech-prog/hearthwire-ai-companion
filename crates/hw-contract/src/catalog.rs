@@ -87,7 +87,8 @@ pub struct Metric {
     pub short_label: &'static str,
     /// v3 window kind and scope (model name) when the metric is a usage window. The
     /// billing-only metric `extra_usage` has none; `credits` is a Copilot window
-    /// (premium requests, monthly) and Codex's billing figure.
+    /// (premium requests, monthly) and Codex's billing figure (never a Codex window: the
+    /// v3 rule `codex credits window`).
     pub window: Option<(WindowKind, Option<&'static str>)>,
 }
 

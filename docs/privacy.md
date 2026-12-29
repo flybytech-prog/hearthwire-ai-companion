@@ -18,12 +18,17 @@ the Usage tab, the panel tooltip and the settings page are shown as plain
 text only. Text such as `<img src="...">` in a provider's reply appears
 literally and can't make the widget load an image or a link.
 
-Usage snapshots, stale readings, and rate-limit cooldowns live only in the
-Plasma widget process. They disappear when Plasma restarts. Hearthwire does not
-read local chat transcripts. The widget keeps no usage history unless you turn
-on **Usage history** (off by default; see [Usage history](#usage-history)).
-The one other exception is the Omarchy app's opt-in "usage written to disk"
-(off by default; see [Usage written to disk](#usage-written-to-disk-opt-in)).
+In the widget, usage snapshots, stale readings, and rate-limit cooldowns live
+in the Plasma widget process and disappear when Plasma restarts. The helper
+also keeps Claude Code's read pace in a file, usually in your runtime folder,
+which is cleared at log-out (see below). The 2.0 helper keeps Antigravity's pace there
+too, and each account's last good numbers on disk, where they stay after
+log-out (see [Files the 2.0 helper keeps](#files-the-20-helper-keeps)).
+Hearthwire does not read local chat transcripts. The widget keeps no usage
+history unless you turn on **Usage history** (off by default; see
+[Usage history](#usage-history)). The one other exception is the Omarchy
+app's opt-in "usage written to disk" (off by default; see
+[Usage written to disk](#usage-written-to-disk-opt-in)).
 
 Usage notifications (**Settings → General → Usage → Notifications**, off by
 default) are sent to Plasma's notification server through KDE's notification
@@ -69,54 +74,176 @@ an account, a plan name, a reading or an error from a provider.
 | `chatUserSites` | Chat → Add site…, Edit, Remove | The sites you added: for each one an id (`user-` and 8 random hex digits, never made from the name or address), the name and the address you typed, for example `[{"id":"user-3fa9c01b","name":"Le Chat","url":"https://chat.example.org/"}]`; `[]` (the default) when none. Nothing else is stored for a site: its hosts and whether it is local are worked out from the address each time. A value the widget can't read whole is shown as far as it is valid, and never deletes anything |
 | `chatSiteOrder` | Chat → ↑ ↓ | The order of the chat sites (built-in and added ids and `ollama`), for example `["user-3fa9c01b","claude","ollama"]`; empty (the default) is the built-in order with added sites after the built-ins and Ollama last |
 
-Antigravity is the one provider that requires a derived access-token cache
-because its Secret Service entry can contain only a refresh token. That cache
-is written to `$XDG_CACHE_HOME/hearthwire/antigravity-auth.json` (falling back
-to `~/.cache`) with mode `0600`. It contains a short-lived access token, expiry,
+In the 1.x helper, Antigravity is the one provider that requires a derived
+access-token cache because its Secret Service entry can contain only a refresh
+token. That cache is written to
+`$XDG_CACHE_HOME/hearthwire/antigravity-auth.json` (falling back to
+`~/.cache`) with mode `0600`. It contains a short-lived access token, expiry,
 and a SHA-256 refresh-token fingerprint. It never contains the refresh token.
 When upgrading from the previous release, `scripts/install.sh` deletes the old
-cache files in `$XDG_CACHE_HOME/ai-usage-kde/`; a manual `pip` install leaves them in
-place until you remove that directory yourself.
+cache files in `$XDG_CACHE_HOME/ai-usage-kde/`; a manual `pip` install leaves
+them in place until you remove that directory yourself.
 
-When a credential file is a symlink, refreshed credentials are written to the
-file it points to with mode `0600`, and only if that file already exists, is a
-regular file, and is owned by the current user.
+The 2.0 helper keeps no Antigravity cache. It reads Antigravity only through
+the official `agy` CLI, and every 2.0 usage run deletes `antigravity-auth.json`
+and its temporary files (`.antigravity-auth.json.<32 hex>.tmp`) from
+`$XDG_CACHE_HOME/hearthwire/`, by those exact names only. While `agy` runs,
+its HOME is a private scratch folder in `$XDG_RUNTIME_DIR/hearthwire/`
+(mode `0700`, named `agy-<pid>-<n>`). The helper puts only this in it: a
+link to agy's own `~/.gemini/antigravity-cli`, do-nothing stand-ins for the
+programs that open a web page (`xdg-open`, `gio`, `kde-open`, `kde-open5`,
+`sensible-browser`, `x-www-browser`, `www-browser`) and, only with the
+session-bus setting below and only when you have agy's (empty) marker
+`~/.gemini/antigravity-unified-session`, an empty private (`0600`) stand-in
+file of that name, made new by the helper (never a link to your marker).
+agy's own temporary, cache and settings files land in that folder too, since
+its HOME, TMPDIR and XDG folders point there. The folder, with all of it, is
+deleted after the run (or by a later run, when the helper was killed); the
+link is removed as a link, and agy's own folder is never entered. The
+helper reads no file in agy's folder and never opens, links or writes your
+marker; it only looks whether it is there. agy's own output (stdout and stderr) is
+read into memory only, never printed or stored.
 
-To keep two helper runs from refreshing the same token, the helper creates
+agy writes into its own folder through that link on every run, as it does
+when you run it yourself: a lab check of agy 1.6.0 saw one new file of about
+270 bytes per run (`implicit/<id>.pb`, its record of the `/usage` turn), plus
+writes to its conversation database (`conversation_summaries.db`) and its
+state files. Hearthwire never removes or prunes them (it never opens that
+folder). So that this does not grow with the widget's refresh interval, the
+helper runs agy at most once every 5 minutes; in between it returns the last
+reading. At that pace the folder gains at most about 290 small files a day
+while the widget runs; agy's own tools are the way to clear them.
+
+The session bus ("Let Antigravity use the session bus", off by default; for
+now the helper option `--session-bus=antigravity`, the widget and the app get
+the setting with the 2.0 frontends): a sign-in made on a desktop is kept in
+your keyring, and agy can read it only over the session bus. With the setting
+on, agy gets the helper's own session bus address (only a socket of yours in
+your runtime folder) and so can reach desktop services on the bus as any
+program you run can, among them the keyring item agy keeps for itself
+(`service=gemini`). With it off (the default), agy gets no bus, and a keyring
+sign-in reads as "Not logged in" with a hint to this setting. With it on but a
+bus address the helper does not accept, agy also runs without a bus, and a
+keyring sign-in reads as "Antigravity could not use the session bus."
+
+The 2.0 helper also reads Omarchy's account registry,
+`$XDG_STATE_HOME/omarchy/agents/accounts/<claude|codex|grok>.json`
+(read only): it takes only each account's folder paths and label, never a
+token, an email or a plan. While it reads a registry it holds a shared lock
+on Omarchy's registry lock next to it (`accounts/.claude.lock`, `.codex.lock`,
+`.grok.lock`; opened read-only, never created), as Omarchy's own Claude usage
+collector does; for Claude it keeps that lock while it reads the local
+sign-in files of the run, and lets it go before any request. While another
+process (an account switch, for example) holds the lock exclusively for more
+than 5 seconds, or when the lock file is not a regular file of yours, those
+accounts are not read in that run and nothing is sent for them: their last
+good numbers are shown, marked stale, and one with no saved numbers is left
+out (unless it would be the provider's only card). A registry of fewer than 2
+usable accounts is ignored, as Omarchy does. To find it and Grok's own
+folder, the login-shell capture also reads `XDG_STATE_HOME` and `GROK_HOME`.
+
+The 2.0 helper writes no other tool's credential file or keyring item (it
+refreshes nothing, see
+[Provider contracts](provider-contracts.md#read-only-by-default)). In the 1.x
+helper, when a credential file is a symlink, refreshed credentials are written
+to the file it points to with mode `0600`, and only if that file already
+exists, is a regular file, and is owned by the current user.
+
+To keep two helper runs from refreshing the same token, the 1.x helper creates
 empty lock files named `<provider>.lock` in `$XDG_RUNTIME_DIR/hearthwire/`
 (falling back to `<temp dir>/hearthwire-<uid>/` when `XDG_RUNTIME_DIR` is
 unset, relative, or not a folder owned by you and closed to everyone else).
 The directory is mode
 `0700` and each file is mode `0600`. The files hold no data; only their
 advisory lock is used. Claude Code's paced reads (task 030) take turns under
-`claude.read.lock` in the same directory.
+`claude.read.lock` in the same directory. The 2.0 helper makes no refresh
+lock files (it refreshes nothing) and has no temp-folder fallback; its read
+locks and pace files are listed in
+[Files the 2.0 helper keeps](#files-the-20-helper-keeps).
+
+Antigravity's pace (at most one `agy` run every 5 minutes) is kept the same
+way, in `antigravity-<key>-pacing.json` with `antigravity-<key>.read.lock` in
+that directory: the last reading, when the next run may happen, how many
+`429`s came in a row, whether the session-bus setting was on and agy got the
+bus and, with the bus, whether agy's marker
+`~/.gemini/antigravity-unified-session` was there (so a sign-in or sign-out
+ends the wait). It never holds a token, agy's output, a file path or an
+account name.
 
 Claude Code's read pace is kept in `claude-pacing.json` in that directory
-(mode `0600`), so the widget, the app and manual refreshes together read
-Claude at most once per 15 minutes. It holds the last Claude reading field
-by field (plan, windows with their percent and reset time, the extra-usage
-amount), when the next read may happen, how many `429`s came in a row, and
-the credentials file's inode, modification time and size (to notice a new
+(mode `0600`; the 2.0 helper keeps one per account, `claude-<key>-pacing.json`
+with `claude-<key>.read.lock`, with the same contents plus the account key and
+no fallback folder), so the widget, the app and manual refreshes together read
+Claude at most once per 15 minutes. It holds the last Claude reading field by
+field (plan, windows with their percent and reset time, the extra-usage
+amount), when the next read may happen, how many `429`s came in a row, and the
+credentials file's inode, modification time and size (to notice a new
 sign-in). It never holds a token, a raw response, a file path or an account
-name. It is usually in the runtime folder, which is cleared at log-out; in
-the temp-folder fallback it stays until that folder is cleaned. Deleting it
-only allows the next read at once. It is written as a new file that replaces
-whatever is at its name, never through a link, and a non-file there (a link,
-a pipe, a folder) is ignored when reading.
+name. It is usually in the runtime folder, which is cleared at log-out; in the
+temp-folder fallback it stays until that folder is cleaned. Deleting it only
+allows the next read at once. In 1.x it is written as a new file that
+replaces whatever is at its name, never through a link; the 2.0 helper leaves
+a link at that name alone and keeps no pace until it is gone. Both ignore a
+non-file there (a link, a pipe, a folder) when reading.
 
-To find CLIs and profile directories, the helper may start the user's login
-shell once per run. That shell prints only the allow-listed variables
+To find CLIs and profile directories, the 1.x helper may start the user's
+login shell once per run. That shell prints only the allow-listed variables
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
-`XDG_DATA_HOME`, and `PATH`. The values stay in memory and are never cached to
-disk.
+`XDG_DATA_HOME`, and `PATH`. In 1.x the values stay in memory and are never
+cached to disk. The 2.0 helper captures 8 names: those 6 plus `GROK_HOME` and
+`XDG_STATE_HOME`. It keeps what the shell printed for 10 minutes in
+`$XDG_RUNTIME_DIR/hearthwire/login-env.json` (mode `0600`, in the runtime
+folder, which is cleared at log-out; without a private runtime folder nothing
+is kept), so it does not start the shell on every run. That file holds no
+secrets: the values of those 8 names (folders and the search path), when they
+were captured, and what they are checked against: your shell's path, your home
+folder, and the names, modification times and sizes of the shell's start files.
+It is used again only while those are unchanged; delete it to make the next run
+ask the shell again. The login shell runs your own profile, so tools it starts may update
+their own caches as they do in any new terminal (a lab check saw zoxide's
+`~/.cache/omarchy/bash/zoxide.bash` and mise's `~/.local/state/mise/` being
+written); Hearthwire itself writes nothing there.
 
 Hearthwire makes no network requests other than to the tracked providers'
 endpoints and the chat websites you open, plus whatever those sites load, and,
 if you use the built-in Ollama chat, requests over loopback to the Ollama
-server on this computer. No analytics or telemetry are collected.
+server on this computer. No analytics or telemetry are collected. In 2.0 the
+Antigravity requests are agy's own (it talks to Google as when you run it);
+the helper sends nothing for Antigravity.
 
 The project's `.claude/` folder (local development notes and settings) is never
 part of the repository or of the packages.
+
+## Files the 2.0 helper keeps
+
+Every folder the 2.0 helper makes is mode `0700` and every file it writes
+`0600`, except the do-nothing stand-ins in agy's scratch folder (`0700`, so
+they can run). It writes a file as a new file that replaces the old name,
+never through a link, and ignores (never follows or uses) a link, a file of
+another user, or a file others can write at one of these names. None of the
+helper's own files holds a token, a refresh-token fingerprint, a raw provider
+response, an email or an account name; of them, only `login-env.json` holds
+paths (the captured folders and search path, and your shell and home folder,
+see above), and the scratch folder's link points at agy's folder. What agy
+itself writes into the scratch folder is agy's; it is deleted with the
+folder. `<key>` is the account key:
+12 hex digits of a SHA-256 over the account's folder path, not the path
+itself.
+
+| File | Where | What it holds | How long |
+| --- | --- | --- | --- |
+| `<provider>-<key>.json` | `$XDG_CACHE_HOME/hearthwire/limits/` (else `~/.cache/hearthwire/limits/`) | The last good reading of one account: the plan name, each window's id, caption, percent used and reset time, the billing figure, and when it was measured. It is written only after a good reading newer than the stored one. Within 15 seconds a run uses it in place of a new request, and a v3 reading after a failed check shows these numbers marked stale (a rate limit within 15 minutes of the reading shows them as current) | Until you delete it; the cache folder stays after log-out. Deleting it only loses the stale numbers |
+| `claude-<key>-pacing.json`, `antigravity-<key>-pacing.json` | `$XDG_RUNTIME_DIR/hearthwire/` | The read pace of one account (see above): the last reading field by field, when the next read may happen, how many `429`s came in a row, and the sign-in stamp (Claude: the credentials file's inode, modification time and size; Antigravity: the session-bus setting and marker state) | Cleared at log-out with the runtime folder. Deleting it only allows the next read at once |
+| `claude-<key>.read.lock`, `antigravity-<key>.read.lock` | `$XDG_RUNTIME_DIR/hearthwire/` | Nothing; only its advisory lock is used, so two runs take turns | Cleared at log-out |
+| `login-env.json` | `$XDG_RUNTIME_DIR/hearthwire/` | The login-shell capture (see above): the values of 8 names, when they were captured, and what they are checked against | Used for 10 minutes; cleared at log-out |
+| `agy-<pid>-<n>/` | `$XDG_RUNTIME_DIR/hearthwire/` | agy's scratch folder during one run (see above): `home/` (agy's HOME), `tmp/` (its TMPDIR), `bin/` with the seven `0700` do-nothing stand-ins, the link `home/.gemini/antigravity-cli` to agy's own folder and, only when agy gets the session bus and you have agy's marker, the empty `0600` stand-in `home/.gemini/antigravity-unified-session`; plus whatever agy writes there itself | Deleted after the run, or by the next agy run when the helper was killed |
+
+The runtime folder is used only when `$XDG_RUNTIME_DIR` is a real folder of
+yours with mode `0700`. Without one there is no pace, no capture cache and
+no agy run (Antigravity reports that its sign-in data could not be read);
+nothing goes to the temp folder instead. Omarchy's registry lock files are
+only opened read-only, never created. Every 2.0 usage run also deletes 1.x's
+`antigravity-auth.json` and its temporary files (see above).
 
 ## Usage history
 
@@ -705,10 +832,16 @@ the widget's configuration (that file is readable by other users here).
 
 - New and replaced items are typed into a KDE text window (kdialog) that the
   helper starts; kdialog writes the text straight into the folder, and it
-  never passes through process arguments.
+  never passes through process arguments. If the 2.0 helper is killed
+  (SIGKILL) while that window is open, the window's file
+  (`library/pending-….tmp`) can stay in the encrypted folder until you next
+  add or replace an item.
 - To show them, the helper reads the files and hands the text to the widget
   (`--prompts list`): this is the one place where your text passes through the
-  helper process, in memory only, never to disk or logs. The widget keeps
+  helper process, in memory only, never to disk or logs. Meanwhile other
+  programs of yours can't attach to that process or read its memory (with the
+  2.0 helper this holds for every run, also those that hold sign-in tokens; it
+  does not protect the sign-in files themselves). The widget keeps
   that copy in Plasma's memory and drops it as soon as the folder is locked.
 - With Ollama, a prompt is put into the message box (nothing is sent until
   Send), and a saved personality can be made a model's default. On a web site
@@ -766,7 +899,9 @@ The configuration file is readable by other users on many systems (mode
 can log in to this computer.
 
 Apart from your settings and approved downloads, Hearthwire writes to disk
-only in these places: the Antigravity token cache described above; only if
+only in these places: with the 1.x helper, the Antigravity token cache
+described above; with the 2.0 helper, each account's last good numbers (see
+[Files the 2.0 helper keeps](#files-the-20-helper-keeps)); only if
 you choose Encrypted, the encrypted folder (written by Qt WebEngine through
 gocryptfs) and, with Unlock with KDE Wallet, its key slot next to it; only if
 you turn on Usage history, the [usage history](#usage-history) folder; only
@@ -782,7 +917,8 @@ Installing or removing a release package (pacman, dnf, apt) changes only
 files under `/usr`. A package runs nothing as you and never reads, moves or
 deletes anything in your home folder, so removing it keeps the usage history,
 the settings backup and its key, the encrypted folder with its key slots, the KDE Wallet
-key, the Antigravity token cache and the widget settings. To delete the
+key, the Antigravity token cache, the 2.0 helper's last good numbers
+(`$XDG_CACHE_HOME/hearthwire/limits/`) and the widget settings. To delete the
 chat sign-ins and the usage history, use the helper commands in the
 README's "Install from a package" section before you remove the package.
 
@@ -1253,7 +1389,7 @@ It does not protect against:
   (core size limit 0, which its Qt WebEngine processes inherit), as
   `hearthwire-askpass` and the helper's encrypted-folder worker do. The
   helper itself, also when the widget starts it, sets its core size limit to
-  0 (soft and hard) first thing, so a helper run never dumps core. The
+  0 (soft and hard) at the start, so a helper run never dumps core. The
   setting still covers Ollama and the rest of your system.
 - Text you copy is handled by your clipboard manager. If Klipper (or another
   clipboard manager) keeps its history across sessions, copied chat text
@@ -1536,7 +1672,13 @@ latest reading; nothing older is kept. They are updated only while the app
 runs, so with the app closed they go stale: the bar shows `–` after 125
 minutes without an update. Omarchy's panel has no such rule: a record is
 marked out of date only when it was written with an old reading, so with the
-app closed the panel keeps showing the last numbers without a mark.
+app closed the panel keeps showing the last numbers without a mark. (The 2.0
+helper has a command that marks them when the app quits; the 2.0 app will use
+it.)
+
+For a provider with two or more accounts, a record of the 2.0 helper also
+holds each account's limits. The accounts are only numbered ("Account 1"):
+their names and folders are never in it.
 
 Who can read them: you, and any program running as you. Omarchy's panel shows
 the records to whoever sees your screen. If you turn on Omarchy's own agent

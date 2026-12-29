@@ -1,0 +1,10 @@
+{
+  "responses": [
+    {
+      "method": "GET",
+      "url": "https://api.anthropic.com/api/oauth/usage",
+      "status": 200,
+      "body": "{\"five_hour\":{\"utilization\":42,\"resets_at\":\"2027-01-15T12:00:00.123456\"},\"seven_day\":{\"utilization\":18,\"resets_at\":1800100000},\"seven_day_sonnet\":{\"utilization\":55,\"resets_at\":1800200000000},\"limits\":[{\"kind\":\"weekly_scoped\",\"scope\":{\"model\":{\"display_name\":\"Fable\"}},\"percent\":73,\"resets_at\":\"2027-01-20T00:00:00Z\"}],\"extra_usage\":{\"is_enabled\":true,\"used_credits\":500,\"monthly_limit\":1000}}"
+    }
+  ]
+}

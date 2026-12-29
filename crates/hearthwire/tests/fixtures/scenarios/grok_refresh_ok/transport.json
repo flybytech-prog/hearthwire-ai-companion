@@ -1,0 +1,28 @@
+{
+  "responses": [
+    {
+      "method": "GET",
+      "url": "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+      "status": 401,
+      "body": "{\"error\": {\"message\": \"fixture-tok-leak sk-leak ghp_leak Bearer eyJleak\"}}"
+    },
+    {
+      "method": "POST",
+      "url": "https://auth.x.ai/oauth2/token",
+      "status": 200,
+      "body": "{\"access_token\": \"fixture-tok-grok-new\", \"refresh_token\": \"fixture-tok-grok-r2\", \"expires_in\": 3600}"
+    },
+    {
+      "method": "GET",
+      "url": "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+      "status": 200,
+      "body": "{\"config\": {\"currentPeriod\": {\"type\": \"USAGE_PERIOD_TYPE_WEEKLY\", \"end\": \"2027-02-01T00:00:00Z\"}, \"creditUsagePercent\": 36}}"
+    },
+    {
+      "method": "GET",
+      "url": "https://cli-chat-proxy.grok.com/v1/settings",
+      "status": 200,
+      "body": "{\"subscription_tier_display\": \"SuperGrok\"}"
+    }
+  ]
+}

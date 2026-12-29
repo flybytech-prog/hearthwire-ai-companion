@@ -1,0 +1,10 @@
+{
+  "responses": [
+    {
+      "method": "GET",
+      "url": "https://api.anthropic.com/api/oauth/usage",
+      "status": 503,
+      "body": "{\"error\": {\"message\": \"fixture-tok-leak sk-leak ghp_leak Bearer eyJleak\"}}"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Hearthwire golden fixture: a fake `agy` (shell builtins only). It prints an answer of
+# the shape a real `agy` 1.6.0 gave for `agy -p /usage --output-format json` (037 vm-agy
+# "Signed-in run", a throwaway account), every value replaced: fake ids, names and text.
+# 037c review L8: the answer also carries a fake token and an email in fields the
+# mapper never takes; the golden run's output scan proves that neither reaches the
+# output, stderr or any file written.
+printf '%s\n' '{"conversation_id":"fixture-conversation-1","status":"SUCCESS","response":"Fixture text line one.\nFixture text line two.","duration_seconds":3,"num_turns":1,"usage":{"input_tokens":1,"output_tokens":2,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":3},"command":{"name":"usage","data":{"description":"Fixture description.","groups":[{"name":"Gemini (fixture group)","description":"Fixture.","buckets":[{"id":"fixture-bucket-a","name":"Fixture A","window":"5h","remaining_fraction":0.7,"reset_time":"2027-01-15T05:00:00Z"},{"id":"fixture-bucket-b","name":"Fixture B","window":"weekly","remaining_fraction":0.81}]},{"name":"Partner models (fixture group)","description":"Fixture.","buckets":[{"id":"fixture-bucket-c","name":"Fixture C","window":"5h","remaining_fraction":0.6},{"id":"fixture-bucket-d","name":"Fixture D","window":"weekly","remaining_fraction":0.5}]}]}},"account":{"email":"me@example","access_token":"fixture-tok-agy-access"},"refresh_token":"fixture-tok-agy-refresh"}'
+exit 0

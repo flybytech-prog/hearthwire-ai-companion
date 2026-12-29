@@ -610,13 +610,24 @@ TestCase {
         tryCompare(spark.segments, "length", 1)
         compare(spark.segmentColors.length, 1)
         verify(Qt.colorEqual(spark.segmentColors[0], "#ff0000"), "barColor of percent used")
-        var segment = spark.segments[0]
-        var x = Math.round((segment.x1 + segment.x2) / 2)
-        var y = Math.floor((segment.y1 + segment.y2) / 2)
+        // The stroke is looked up again on every poll: on a busy machine the
+        // layout can still resize the canvas after the first look, which moves
+        // the stroke and repaints it somewhere else.
+        settlePaint(spark)
         tryVerify(function () {
-            var data = spark.getContext("2d").getImageData(x, y, 1, 1).data
+            if (!spark.available || spark.segments.length !== 1)
+                return false
+            var spot = strokePixel(spark)
+            var data = spark.getContext("2d").getImageData(spot.x, spot.y, 1, 1).data
             return data[0] === 255 && data[1] === 0 && data[3] > 128
-        }, 5000, "a red pixel on the stroke")
+        }, 15000, "a red pixel on the stroke")
+    }
+
+    // Wait until the canvas has a size and a rendered frame has gone by, so
+    // the paint the pixel checks read has had its chance to run.
+    function settlePaint(spark) {
+        tryVerify(function () { return spark.available && spark.width > 0 && spark.height > 0 }, 15000, "canvas ready")
+        waitForRendering(spark, 15000)
     }
 
     function strokePixel(spark) {
@@ -632,12 +643,25 @@ TestCase {
     function test_sparklineRepaintsWhenItsPointsChange() {
         var spark = showSparkline([[historyHour - 3600, 80], [historyHour, 80]])
         tryCompare(spark.segments, "length", 1)
-        var before = strokePixel(spark)
-        tryVerify(function () { return alphaAt(spark, before) > 128 }, 5000, "first stroke drawn")
+        settlePaint(spark)
+        // Same pixel check as before, but the spot is read in the same step as
+        // the check, so it is the spot of the stroke that is really drawn.
+        var before
+        tryVerify(function () {
+            if (!spark.available || spark.segments.length !== 1)
+                return false
+            var spot = strokePixel(spark)
+            if (alphaAt(spark, spot) <= 128)
+                return false
+            before = spot
+            return true
+        }, 15000, "first stroke drawn")
         root.historyData = {"claude.weekly": [[historyHour - 3600, 20], [historyHour, 20]]}
-        tryVerify(function () { return strokePixel(spark).y !== before.y }, 5000, "new geometry")
-        var after = strokePixel(spark)
-        tryVerify(function () { return alphaAt(spark, before) === 0 && alphaAt(spark, after) > 128 }, 5000, "repainted")
+        tryVerify(function () { return strokePixel(spark).y !== before.y }, 15000, "new geometry")
+        tryVerify(function () {
+            var after = strokePixel(spark)
+            return alphaAt(spark, before) === 0 && alphaAt(spark, after) > 128
+        }, 15000, "repainted")
     }
 
     // Left drains, Used fills, like the bars.

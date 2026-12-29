@@ -11,8 +11,11 @@ names and local data locations. The login-shell capture runs `$SHELL -ilc`
 with a command built only from `echo` and `printenv`, so it works the same in
 POSIX shells and fish. It reads only the allow-listed variables
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
-`XDG_DATA_HOME`, and `PATH`, parses only the text between its begin and end
-markers, and ignores startup-file noise. `--detect` runs only this discovery
+`XDG_DATA_HOME`, and `PATH` (the 2.0 helper also reads `GROK_HOME` and
+`XDG_STATE_HOME`, for Grok's env account and Omarchy's account registry, and
+keeps what it captured for 10 minutes: see [Privacy](privacy.md)),
+parses only the text between its begin and end markers, and ignores
+startup-file noise. `--detect` runs only this discovery
 step: it reads no credentials and makes no network requests.
 
 Only tracked and installed providers are contacted. A sign-in file that cannot
@@ -146,7 +149,9 @@ The states that are new in v3:
 
 - `paused`: the sign-in lapsed and Hearthwire does not refresh it (2.0 is
   read-only toward other tools' credentials by default). The last good
-  numbers may be kept with `stale: true`.
+  numbers may be kept with `stale: true`. Its `failure_kind` is
+  `authentication` and its message is always the one `paused` sentence of
+  the vocabulary below.
 - `not_installed`: a provider that is not installed. It carries no
   numbers: no windows, no billing, no `fetched_at`, never stale.
 - `not_shared` (a `failure_kind`): the tool does not share its usage with
@@ -164,9 +169,82 @@ The states that are new in v3:
 A label is the Omarchy registry label, else a name from the folder
 (`~/.claude` gives `Default`). It is 1 to 64 characters with no control
 character, and it never contains an email: any `@` is refused, not only
-address-shaped text. When the name would hold an `@`, discovery must use a
-neutral label such as `Account 2` instead (not built yet). Window labels follow the same
+address-shaped text. When the name would hold an `@`, discovery uses a
+neutral label such as `Account 2` instead. Window labels follow the same
 rules.
+
+Accounts (2.0). Each provider lists, in this order:
+
+1. The env home, when its variable is set to an absolute path:
+   `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME`. `source: env`, never
+   `primary` (Omarchy selects added accounts by these variables). It comes
+   first because it is the account 1.x read. A variable that names the
+   default folder itself (`CLAUDE_CONFIG_DIR=~/.claude`) is the default
+   account below, not an env account.
+2. The default folder (`~/.claude`, `~/.codex`, `~/.grok`, `~/.cursor`,
+   `~/.config/github-copilot`, `~/.local/share/devin`,
+   `~/.gemini/antigravity-cli`): `source: default`, `primary: true`. It is
+   listed when it or one of its sign-in files exists, or when nothing else
+   was found (so "Not logged in" still shows).
+3. Omarchy's registry,
+   `$XDG_STATE_HOME/omarchy/agents/accounts/<claude|codex|grok>.json`
+   (else `~/.local/state/...`; Omarchy keeps no agy accounts): `source:
+   omarchy`. It is read only, as a regular file of the current user, and only
+   `home`, `label` and Claude's `login` are taken. Tokens, emails and plans
+   are never read. At most 16 accounts per file. `home` is the tool's own
+   folder; an empty `home` is Omarchy's primary account, `~/.claude`,
+   `~/.codex` or `~/.grok`, and marks that card `primary`. A Claude account's
+   sign-in is read at its `login` (where Omarchy keeps it now: `~/.claude` for
+   the seated account, `accounts/claude/.primary` for an unseated primary),
+   not at its `home`. A registry with fewer than 2 usable accounts is ignored,
+   as Omarchy does, so a single account shows as "Default". Only usable
+   entries count (those that pass the checks above); Omarchy counts every
+   entry with an `id`. So a registry with one good and one broken entry shows
+   one "Default" card here, where Omarchy shows 2 accounts. This is intended:
+   no card is shown for a folder the helper refuses to read.
+
+   Each registry is read under Omarchy's registry lock next to it,
+   `accounts/.claude.lock`, `.codex.lock` or `.grok.lock`, taken as a shared
+   `flock` (opened read-only, never created, never through a link). Omarchy's
+   own Claude usage collector takes `.claude.lock` the same way; for Codex and
+   Grok it was not checked whether Omarchy's readers take it. A shared take
+   waits only for a process that holds the lock exclusively (which Omarchy
+   steps do that was not recorded). No lock file at all is read without one. For Claude the lock is held from the
+   registry read through the run's local sign-in reads (each account's sign-in
+   file is read then, with the listing) and released before the first request;
+   no lock is held across a request. A Claude refresh (`--refresh=claude`,
+   refused for now: see Claude below) is meant to re-read the sign-in later,
+   under Claude Code's own locks, not under this one.
+
+   While another process holds the lock exclusively (an account switch, for
+   example), the read waits up to 5 seconds. If
+   it is still busy, or the lock file is not a regular file of the current
+   user, the registry is read without the lock for its list only (folders and
+   labels), and none of its accounts is read or fetched in that run: each
+   shows its last good numbers, marked stale, with "Omarchy is switching
+   accounts. The last numbers are shown." An account with no
+   last good reading is left out, unless that would leave no card at all; then
+   the first one shows that sentence alone. Accounts the registry does not
+   list (an env folder, a default folder the registry does not name) are read
+   as usual.
+
+Joins, in two passes, so the registry's order does not matter:
+
+1. The same folder found twice is one account. A registry entry for a folder
+   already listed gives it the registry label and `source: omarchy` (so the
+   default card carries the primary's label), makes it `primary` when the
+   entry is the primary, and keeps its place. For Claude the card's sign-in
+   is then read at the entry's `login`. So after a switch the primary's card
+   (keyed by `~/.claude`) reads `accounts/claude/.primary`, and the seated
+   account's card (keyed by its own `home`) reads `~/.claude`: two cards.
+2. Two Claude accounts whose sign-in file is in the same folder are one
+   account: a registry entry joined that way gives an unmarked card its
+   label and `source: omarchy`. The card keeps its own folder.
+
+v3 lists and reads every account. v2 lists one entry per provider, the
+account 1.x read (the env or the default folder, without the registry), and
+reads only that one, so no other account's token is sent and no other `agy`
+is started.
 
 `providers[].windows[]`:
 
@@ -210,6 +288,8 @@ Metric ids per provider, with their v3 `kind` and `scope` (from
 | `grok` | `weekly` | `weekly` | null |
 
 `credits` is a monthly window for Copilot and the billing metric for Codex.
+Codex never has a `credits` window: its credits are only the billing
+balance (rule `codex credits window` below).
 
 `providers[].billing` (null when the provider reports no billing figure):
 
@@ -257,6 +337,9 @@ parsing), each with the fixed rule word it fails with:
 - `window metric`: a window `id` is a window metric (not `extra_usage`).
 - `window id/kind/scope`: the window `id` is one of the provider's metrics,
   and its `kind` and `scope` are the ones in the table above.
+- `codex credits window`: a `codex` provider has no window with id
+  `credits` (Codex credits are billing only, a `balance`; a `credits`
+  window is Copilot's premium requests).
 - `used_percent`: 0 to 100.
 - `billing metric`: the billing metric (`credits` or `extra_usage`) is one of
   the provider's metrics.
@@ -301,7 +384,7 @@ How the v3 states appear in v2:
 
 | v3 | v2 |
 |----|----|
-| `status: paused` | `status: unauthenticated`, with its message (the 1.x widget shows a sign-in hint). |
+| `status: paused` | `status: unauthenticated`, with its message, the `paused` sentence (the 1.x widget shows a sign-in hint). |
 | `status: not_installed` | Not listed in `providers`. |
 | `failure_kind: not_shared` | `failure_kind: authentication`. |
 | `fetched_at` | `last_updated` (so a paused provider with kept numbers has one). |
@@ -320,6 +403,20 @@ three-digit HTTP status from 100 to 599:
   `Codex`, `Copilot`, `Cursor`, `Devin` or `Grok`.
 - `<who> token refresh failed (<status>).`, where `<who>` is `Claude` or
   `Codex`.
+
+Claude Code, Codex and Grok when Omarchy's registry lock is busy or not a
+regular file of the current user (new in 2.0; `failure_kind: transient`; see
+Accounts above):
+
+```text
+Omarchy is switching accounts. The last numbers are shown.
+```
+
+Any provider that is `paused` (new in 2.0; `failure_kind: authentication`):
+
+```text
+Limits paused. Run the CLI once to renew the sign-in.
+```
 
 Claude Code:
 
@@ -357,6 +454,7 @@ Codex is being refreshed by another process. Try again shortly.
 GitHub Copilot:
 
 ```text
+Copilot returned unreadable usage data.
 Copilot usage data is unavailable for this account.
 Copilot usage response changed.
 GitHub Copilot could not be reached.
@@ -372,6 +470,7 @@ Cursor could not be reached.
 Cursor could not refresh its session.
 Cursor is rate limited. Try again later.
 Cursor quota response changed.
+Cursor returned unreadable usage data.
 Cursor session could not be saved.
 Cursor session expired. Sign in again.
 No active Cursor subscription.
@@ -386,6 +485,7 @@ Devin could not be reached.
 Devin is rate limited. Try again later.
 Devin quota data is unavailable.
 Devin quota response changed.
+Devin returned unreadable usage data.
 Devin session expired. Run `devin auth login`.
 Not logged in. Run `devin auth login`.
 ```
@@ -398,12 +498,25 @@ Grok could not refresh its session.
 Grok credentials could not be updated.
 Grok is rate limited. Try again later.
 Grok quota response changed.
+Grok returned unreadable usage data.
 Grok session expired. Run `grok login`.
 Grok sign-in data could not be read.
 Grok weekly quota is unavailable for this account.
 Not logged in. Run `grok login`.
 Grok is being refreshed by another process. Try again shortly.
 ```
+
+The 2.0 helper refreshes no provider (see [The 2.0 helper](#the-20-helper)),
+so it never shows the refresh sentences: Codex's "Session expired", "Token
+conflict", "Token revoked" and "credentials could not be updated", and Grok's
+"could not refresh its session", "credentials could not be updated" and
+"session expired"; nor Claude's "Session expired", "returned an invalid
+refreshed token", "credentials could not be updated" and "is being
+refreshed", Cursor's "could not refresh its session", "session could not be
+saved" and "session expired", Antigravity's "could not refresh its session",
+or the "<who> token refresh failed (<status>)." template. They stay in the
+list for the 1.x helper, and so do "Codex is being refreshed by another
+process. Try again shortly." and Grok's sentence of the same form.
 
 Antigravity:
 
@@ -412,9 +525,26 @@ Antigravity could not be reached.
 Antigravity could not refresh its session.
 Antigravity is rate limited. Try again later.
 Antigravity quota response changed.
+Antigravity returned unreadable usage data.
 Antigravity session expired. Sign in again.
+Install Antigravity's CLI.
 Not logged in. Sign in through Antigravity.
+Not logged in. Sign in through Antigravity. A sign-in kept in the desktop keyring needs the setting "Let Antigravity use the session bus".
+Antigravity could not use the session bus.
 ```
+
+The five "returned unreadable usage data" sentences of Copilot, Cursor,
+Devin, Grok and Antigravity, and "Install Antigravity's CLI.", are new in
+2.0. An answer the transport refuses (over the size cap, or not a readable
+reply) reports `invalid_response` with the unreadable sentence; the
+provider's "response changed" sentence stays for an answer that was read
+but has the wrong shape. "Install Antigravity's CLI." is an `error` with no
+failure kind. The keyring hint (new in 2.0) is the `unauthenticated` sentence
+of an agy that asked for a sign-in while the session-bus setting was off
+(with the setting on it is the plain "Not logged in. Sign in through
+Antigravity."). "Antigravity could not use the session bus." (new in 2.0,
+`unauthenticated` too) is the same case with the setting on but the helper's
+bus address refused or missing.
 
 Any provider, when its check fails unexpectedly (`transient`):
 
@@ -469,8 +599,327 @@ renames and mappings above, times with `Z`, `stale: false`, and one account
 per scenario with `label` `Default`, `source` `default`, `primary` `true`,
 `helper_version` `2.0.0`, and a `key` over the fixture folder `/hw-golden/`
 plus the provider's first installation indicator (for example
-`/hw-golden/.claude` gives `8c7c04805c34`). A change to any golden is a contract
+`/hw-golden/.claude` gives `8c7c04805c34`). The Antigravity v3 goldens are the
+exception since 037c: their `key` is over agy's own folder
+`/hw-golden/.gemini/antigravity-cli` (`ccf7c24127e3`), the folder the 2.0
+helper reads Antigravity through. A change to any golden is a contract
 change and must be called out in review.
+
+## The 2.0 helper
+
+The Rust helper of 2.0 (`crates/`) replaces the 1.x Python helper; the
+provider sections below say where it differs. It is not released yet, and
+the widget and the app still run the 1.x helper; they get the settings below
+with the 2.0 frontends.
+
+### Read only by default
+
+The 2.0 helper refreshes no provider's sign-in, never sends a refresh
+token, and writes no other tool's file or keyring item. The read-only rule
+for Claude Code, Codex, Cursor and Grok: a token whose expiry has not passed
+is sent for the usage request (also within the five minutes before it, where
+1.x refreshed early); one past its expiry is `paused` and no request is sent;
+a token the usage request refuses is `paused` too (Claude and Codex: "Token
+expired. ..." when the sign-in has no refresh token at all). Copilot and
+Devin answer as in 1.x, which never refreshed them; agy reads its own
+sign-in itself.
+
+- `--refresh=IDS` (comma-separated catalog ids, given once; default empty:
+  read only) names the providers whose sign-in the helper may refresh. In
+  2.0 it changes nothing for any provider:
+  - `claude` is refused in every build with "hearthwire: --refresh=claude is
+    held back until it can take all of Claude Code's locks" (exit 2, nothing
+    on stdout), also next to other ids. See [Claude Code](#claude-code).
+  - `codex` and `grok` are accepted and never refresh: neither tool has a
+    lock that would keep a refresh from racing its own CLI (see
+    [Codex](#codex) and [Grok](#grok)).
+  - `cursor`, `copilot`, `devin` and `antigravity` are accepted and never
+    refresh: Cursor would need a write, 1.x never refreshed Copilot or Devin,
+    and agy reads its own sign-in.
+- `--session-bus=IDS` (given once; default none): the providers whose own
+  program may use your session bus. Only `antigravity` is accepted; any other
+  id stops the helper with "hearthwire: unknown, repeated or invalid option"
+  (exit 2). What it allows is in [Antigravity](#antigravity).
+
+Neither option holds a secret. An unknown id in either one is refused the
+same way as an unknown option.
+
+Every run of the 2.0 helper, whatever the command, first sets
+`PR_SET_DUMPABLE` to 0; a failure there is ignored. No other program of the
+user, its parent included, can then attach to it or open its
+`/proc/<pid>/mem`, `environ` or `fd`, and the kernel writes no core dump of
+it. In 1.x only the worker of `--vault` and `--prompts` does this. What it
+does not protect:
+
+- the sign-in files, keyring entries and saved prompts themselves: a program
+  of yours can still read them where they are kept;
+- against root, or a program that already traces the helper or opened its
+  memory before that first step (such as a debugger that started it);
+- the programs the helper starts (agy, `secret-tool`, a dialog): they are
+  ordinary programs again.
+
+### Desktop commands
+
+The 2.0 helper has the 1.x commands described below (`--detect`,
+`--web-data`, `--prompts`, `--read-dropped`, `--port-owner`,
+`--install-info`, `--usage-history`, `--settings-backup`,
+`--chat-http-warned`, `--omarchy-setup`, `--agents-panel`), with the same
+options, replies, exit codes, front-end rules and files: 1.3 and 2.0 read
+each other's. So does `--vault` (see
+[The encrypted folder in 2.0](#the-encrypted-folder-in-20), also for
+`--web-data purge`). What differs:
+
+- A usage error prints one fixed sentence on stderr and never names an option
+  or a value. `--data` and `--migrate` have their own; both are refused in
+  every form (exit 2, nothing on stdout). 2.0 does not move the data of
+  release 1.0; 1.3 does.
+- `--prompts` has no worker process: the helper the front end started runs the
+  job itself. SIGTERM, SIGHUP and SIGINT stop the job as described under
+  [Signal handling](#signal-handling), but SIGKILL does not: the text box gets
+  SIGTERM, and its file, `library/pending-<pid>-<16 hex>.tmp`, can stay in the
+  encrypted folder until the next `--prompts add` or `replace` deletes it
+  (1.x's worker deleted it at once). No reply lists it.
+- An internal error (a panic) of one of these commands gives
+  `{"ok":false,"error":"os-error"}` (`unreadable` for `--port-owner`) and exit
+  0, as in 1.x, and also the one fixed line `hearthwire: internal error` on
+  stderr, where 1.x prints nothing. It never says what failed.
+- `--port-owner` looks up the `ollama` account in `/etc/passwd` only, not
+  through the system's other account sources (NSS). A listener of an `ollama`
+  account that only those know (systemd's `DynamicUser`, `/usr/lib/passwd`,
+  LDAP) is `other`.
+- `--install-info`: a copy of the helper is an executable file `hearthwire` in
+  a `bin` folder (`~/.local/bin` for `user_helper`; `/usr/bin` or
+  `/usr/local/bin` for `system_helper`; links are followed), or a 1.x package
+  (`hearthwire/__init__.py`) in a `python3*/site-packages` or `dist-packages`
+  folder below `~/.local/lib`, or below `/usr/lib`, `/usr/lib64`,
+  `/usr/local/lib` or `/usr/local/lib64`. `helper` is `user` or `system` when the
+  running program is in such a `bin` folder, else `other`.
+- `--web-data remove-site` looks for held `LOCK` files up to 511 folder levels
+  below the site's folder (as deep as it can delete), 2,000,000 entries and 30
+  seconds, where 1.3.1 and older stop at 16 levels and 200,000 entries, so a page that
+  stores very much can't keep its own data from being deleted. Beyond a limit
+  the reply is `os-error`, as in 1.x, and nothing is deleted. An open file whose
+  path is too long for the kernel to give (4096 bytes or more) counts as in the
+  folder (`busy`) when it is on the folder's device or a device can't be read.
+- `--settings-backup` also knows `sessionBus`: `""` (the default) or
+  `antigravity`. 1.3 reads a backup of 2.0 and drops that key (it counts as
+  one dropped setting).
+- `--usage-history` can also reply `applet-not-found` and `bad-frontend`.
+- `--agents-panel stale` (the app's quit) marks Hearthwire's records in
+  Omarchy's Agents panel out of date and keeps their numbers. Reply
+  `{"ok":true,"marked":N}`, or `unsafe-file` / `os-error` as for `clear`.
+- The records (see [Agents-panel records](#agents-panel-records)):
+  - a limit of a session, weekly or monthly window also has
+    `"title":"Session"`, `"Weekly"` or `"Monthly"`;
+  - `usageStatusText` is `Limits paused` for a paused provider and
+    `Sign-in expired` for every sign-in problem;
+  - `limitsStale` is also true for numbers kept past a failed check;
+  - a provider with two or more accounts also has `accounts`, one entry each:
+    `label` (`Account 1`, `Account 2`, ...: never an account's name),
+    `limits`, `stale`, `fetchedAt`, `usageStatusText` and `authHelpText`. The
+    fields above it describe the primary account. Only a run with
+    `--schema=3` reads more than one account.
+
+### The encrypted folder in 2.0
+
+`--vault status`, `create`, `unlock`, `lock`, `change-passphrase` and
+`destroy` work as in 1.x (see [Commands](#commands) and
+[Signal handling](#signal-handling)): the same options, replies, exit codes,
+dialogs, folders and modes. What differs:
+
+- **The KDE Wallet key slot** works as in 1.x (see
+  [Commands](#commands)): `add-key`, `remove-key`, `unlock --method wallet`,
+  `auto-unlock`, and `wallet` and `missing` in `status`. The differences:
+  - `create` with a slot of an older folder deletes the slot's files and leaves
+    the key in the wallet: there is one entry per user, so another data folder
+    may use it. A new `add-key` replaces it.
+  - After a stop, no new password prompt opens. When the wallet is known to be
+    locked by then, `add-key` leaves its spare entry
+    `encrypted-chat-folder.new` and `remove-key` the entry itself, and the reply
+    is `interrupted`; the next `add-key` or `remove-key` deletes it. A stop
+    after `destroy` or `purge` deleted the files is different: they finish, so
+    KDE Wallet may still ask for its password then.
+  - When the swap of the slot's files itself fails, the old slot is put back
+    too, not only when the wallet fails.
+- **The app's keyring slot** works as in 1.x (see "Secret Service" under
+  [Commands](#commands)): the same commands, the same item, slot file, tools,
+  replies and time limits, and `keyring`, `keyringStorage` and `missing` in
+  `status`. The differences:
+  - A set-up only counts the characters of a key: anything but 64, or 64 and a
+    line feed, is never stored and never used for a slot. The kernel moves the
+    key from pipe to pipe; the helper never reads it.
+  - `create` leaves the item in the keyring: another data folder may use it.
+  - `secret-tool store` writes to the default keyring, but a lookup takes the
+    first unlocked item it finds in any keyring. So `add-key` replies
+    `wallet-write-failed` when the staged item is not the only one of its name,
+    when another keyring already holds the real one (for example from before you
+    changed the default keyring), or when the keyring does not say. It looks before the passphrase window opens
+    and again before it writes the real item; the old slot and its key still
+    work. 1.x does not look: its new slot can end up with a key that the unlock
+    doesn't find. `remove-key`, then `add-key` puts it right. Unlock the other
+    keyring first: by libsecret's source `secret-tool` deletes only in unlocked
+    ones, and `remove-key` replies `wallet-failed` while an item is left.
+  - A second item that another program writes at the very moment of the last step
+    is seen after it: `add-key` replies `wallet-write-failed` too, but the new
+    slot stays, because the old key is overwritten by then. One written still
+    later, or between the look and the lookup, is not seen.
+  - With two items, `status` still says `set-up`: it looks only at the slot.
+    `unlock --method wallet` and `auto-unlock` use the item the lookup gives: the
+    right one opens the folder, any other gives `wallet-mismatch` and opens
+    nothing. `auto-unlock` replies `wallet-closed` when one of them is in a locked
+    keyring other than the plain default one.
+  - No tool gets the variable `SECRET_BACKEND`. With `file` libsecret would keep
+    the key in a file of its own, while `busctl` asks the Secret Service whether it
+    is gone.
+  - After a stop, no new password prompt opens when the item is known to be in a
+    locked keyring that does not open by itself. Then `add-key` leaves its spare
+    item `encrypted-chat-folder.new` and `remove-key` the item itself, the reply
+    is `interrupted`, and the next `add-key` or `remove-key` deletes it. When the
+    keyring says neither where the item is nor that it is locked, the item is
+    deleted all the same, which may bring up its prompt; the same goes for a KDE
+    Wallet that doesn't say whether it is locked. A stopped
+    `destroy` whose files are gone finishes, so the keyring may still ask for
+    its password then, for at most 10 seconds per item (there can be a spare one).
+  - `auto-unlock` replies `wallet-closed` and starts nothing when the item is in
+    a locked keyring other than the plain default one, also while the default
+    keyring is unlocked (1.x looks only at the default one's lock and may
+    prompt). `unlock --method wallet` may ask for that keyring's password. To get
+    the silent unlock back, unlock that keyring, then run `remove-key` and
+    `add-key`; `add-key` alone is not enough.
+  - `auto-unlock` asks first whether a prompt could come up. A keyring that is
+    locked in the moment between that answer and gocryptfs's own read can still
+    show its prompt; the unlock is given up after 10 seconds (`wallet-closed`).
+    KDE Wallet has the same moment, there for up to 120 seconds
+    (`wallet-failed`).
+- `destroy` deletes the slot files of both front ends, but only its own front
+  end's key: in Plasma mode the KDE Wallet entry, in app mode the keyring's
+  items. It asks that store only when this folder had that front end's slot.
+  When something in `vault-keys/` or the bare mountpoint can't be deleted, the
+  key is deleted all the same, and then the reply is the error (1.x stops
+  before the key when it is `vault-keys/`). When the wallet is on but doesn't
+  say whether the entry is there, `destroy` tries to delete it and replies
+  `wallet-failed` unless the wallet then says it is gone (1.x replies
+  `"ok":true`). A wallet that is off, can't be reached or has no tools is no
+  error, as in 1.x. When both `vault-keys/` and the store fail, the reply is the
+  store's, `wallet-failed`, although a part of `vault-keys/` is left too; another
+  `destroy` clears both.
+- `destroy` also replies `not-locked`, and deletes nothing, when the encrypted
+  folder is mounted anywhere else in the mount table, for example by a second
+  session with a runtime folder of its own, as `purge` does (1.x deletes the
+  files under it). A mount in another mount namespace or on another machine can't
+  be seen.
+- `status`, `lock` and every other command clean up a dead mount (its program is
+  gone) at the mountpoint only when it is a gocryptfs mount of the encrypted
+  folder. Any other is `not-verified` and stays; 1.x unmounts it.
+  No command here clears a dead mount at another mountpoint, or one from before
+  the data folder was moved. `fusermount3 -u <mountpoint>` or a restart does.
+- **`--web-data purge`**, for a folder that still has a wallet slot file, says
+  `"ok":true` only when the wallet entry is gone or was never there, where 1.x
+  also says so for a wallet that is off or without its tools. Otherwise the
+  reply is `wallet-failed`: the encrypted folder is deleted, but `vault-keys/`
+  stays, so another run (with the wallet on) deletes the entry and the rest.
+  Without a slot file, and in app mode, the wallet is not asked. So an entry can
+  stay beside an `"ok":true`: after a `remove-key` that replied `wallet-failed`,
+  or the spare entry of a failed first `add-key`; `remove-key` clears both. The
+  wallet asked is always KDE's current local one: when another wallet was made
+  the local one after the set-up, the entry in the old one stays. `purge` runs
+  in a worker like `--vault`: a stop before the first delete replies
+  `interrupted` and nothing is deleted; after it the worker finishes.
+- A comma in the path of the data folder: gocryptfs writes its folder into the
+  mount table with a `_` for every `,`. 2.0 knows that form, so such a folder
+  also opens (1.x replies `not-verified`).
+- **The worker** is the same program, started again through `/proc/self/exe`
+  with `--vault-worker <pid>` before the same options, so it runs even when an
+  upgrade replaced or deleted the file meanwhile. It learns that the front was
+  killed from SIGTERM (the kernel's parent-death signal) and from its parent
+  being another process; the second also works when SIGTERM was ignored at the
+  start. The front never runs the job itself: if the worker can't be started,
+  the reply is `os-error`. The front prints the worker's reply.
+- **The relay** of `change-passphrase` is the same program with
+  `--vault-relay`. gocryptfs has to start it by its path: when that file is no
+  longer the one that runs, the reply is `missing-tool` before any dialog
+  opens. Try again: the next run is the new version. No Python runs.
+- `--vault-worker` is refused like any unknown option unless the front itself
+  started this process. `--vault-relay` is refused for every command line but
+  gocryptfs's own, and without a pipe as its output; it does not ask who calls.
+  It gives nothing away: any of your programs can open the same dialog, and
+  the relay writes only the dialog's exit status.
+- When `-init` fails or is stopped, the one file it can have left is deleted,
+  and only when it is alone in the folder: `gocryptfs.conf.tmp`, or a
+  `gocryptfs.conf` that is still alone a second later. Anything else stays (two
+  files, or a `gocryptfs.diriv` alone), because another session with the same
+  home folder (another machine, a container) may have made it. After a cancelled
+  dialog, or when gocryptfs never started, no file is deleted at all: gocryptfs
+  asks before it writes. The new folder itself goes only when it is empty.
+  One case is accepted: a folder made by hand with `-plaintextnames` or
+  `-deterministic-names` never has a `gocryptfs.diriv`, so if another session
+  makes one while our `-init` fails or is stopped, and it is still empty a
+  second later, its config is deleted.
+- When an `unlock` or `create` fails or is stopped, its undo looks at the top
+  mount at the mountpoint before every unmount and stops at the first one that
+  is not a gocryptfs mount of the encrypted folder: another program's mount is
+  never taken down. The reply is `busy` when gocryptfs failed, `not-verified`
+  when it did not, `interrupted` after a stop. A mount of ours below another
+  one stays, open, until that one is gone; then `lock` works again. A mount of
+  the encrypted folder that did not pass the check is taken down. The bare
+  mountpoint is made read-only only when nothing at all is mounted there.
+- gocryptfs's exit 19 (already mounted) with a mount there replies `busy` and
+  undoes nothing, also when that mount is one of our own folder: it is another
+  session's, or an earlier run's. `status` and `lock` then treat it like any
+  other.
+- When the mount table can't be read, one unmount is tried and nothing is made
+  read-only.
+- A change of the passphrase that is stopped counts as finished only when the
+  config was replaced after the new passphrase was asked for.
+- A SIGKILL of the worker itself (not of the front) is not undone, as in 1.x.
+  gocryptfs gets SIGTERM from the kernel, but not the process it split off to
+  mount, nor a dialog: these can stay, and the unlock can still finish. A
+  cut-off `-init` can leave files behind.
+  The next `status` says what is there (`unlocked`, or `damaged` for files
+  without a config; a config without the rest still says `locked`), and
+  `lock` or `destroy` cleans up. No front end does this.
+  With either key slot: killed while `add-key` puts the new slot in place, the
+  slot and the key in the wallet or keyring may not fit each other
+  (`unlock --method wallet` replies `wallet-mismatch`), and
+  `wallet.conf.old` (the app: `secret-service.conf.old`) or
+  `encrypted-chat-folder.new` can stay. The passphrase always opens the folder,
+  and another `add-key` or `remove-key` puts it right. Killed in `destroy` after
+  the files went, the key stays in the wallet or keyring: it opens nothing any
+  more, and KWalletManager, or a keyring manager such as Seahorse, can delete
+  it. Killed in `purge`, another `purge` finishes.
+- `kwallet-query`, or `secret-tool` in the app, gets 120 seconds (10 after a
+  stop) to write the entry of a new slot. One that is cut off then may have
+  written it all the same: the old slot is back, but its key is gone, so
+  `unlock --method wallet` replies `wallet-mismatch`. The passphrase opens the folder; run `add-key` again.
+- A cut-off `gocryptfs.conf.tmp` next to a whole `gocryptfs.conf` is deleted
+  before and after a passphrase change; gocryptfs would refuse every later
+  change while it is there.
+- An unmount that belongs to an undo is retried like `lock`'s.
+
+### Runtime requirements
+
+What the 2.0 helper needs on the system (the packages, task 041, are to
+declare these minimums):
+
+- glibc 2.34 or newer. The helper calls `close_range` (new in glibc 2.34)
+  when it starts a program, so it does not start on an older glibc.
+- Linux 5.11 or newer is recommended, not required: on an older kernel the
+  helper marks every inherited file descriptor close-on-exec one by one, with
+  the same result.
+- libsqlite3 3.43 or newer, the system's (the helper links it; it is not
+  bundled). Reading Cursor's and Devin's editor databases uses
+  `octet_length`, which is new in 3.43. With an older SQLite those databases
+  read as holding no sign-in (the other sign-ins are still tried).
+- The system OpenSSL (`libssl`, `libcrypto`, the version it was built
+  against) for HTTPS, with the system's certificate store. No TLS library is
+  bundled.
+- A private runtime folder: `$XDG_RUNTIME_DIR` absolute, a real folder of
+  yours, mode `0700`. Without one, Antigravity reports "Antigravity sign-in
+  data could not be read." (agy needs its scratch folder there), Claude's
+  read pace is not kept (every run reads), and the login-shell capture is
+  not cached. Unlike 1.x there is no fallback in the temp folder.
+- Optional: `secret-tool` (libsecret) for sign-ins kept in the Secret Service
+  (Codex, Cursor, Copilot), and agy (`antigravity-cli`) for Antigravity.
 
 ## Claude Code
 
@@ -510,17 +959,54 @@ OAuth sign-ins, so its usage can't be read. Signing in again won't change
 this." The refresh token is not spent and the sign-in is left as it is.
 Any other `401`/`403` still tries one refresh.
 
+The 2.0 helper does not refresh Claude yet. `--refresh=claude` is refused in
+every build with "hearthwire: --refresh=claude is held back until it can take
+all of Claude Code's locks" (exit 2, nothing on stdout; it is refused however
+it is given, also next to other ids). Claude Code also takes a
+`.storage-write.lock` around writes of its credentials file, which the helper
+does not take yet: a refresh racing such a write would drop the rotated tokens
+after the old refresh token was spent, and sign Claude Code out. An account
+switch in Omarchy during a refresh is not re-checked either. The refresh code
+stays for the release that turns it on (037 decisions 8 and 26). It is to
+refresh only under Claude Code's own locks, both about the folder that
+holds the sign-in (the account folder, or a registry account's `login`; never
+the registry `home`): `<folder resolved>.lock` (the canonical folder plus
+`.lock`, as Claude Code and Omarchy's account switch take it) outside,
+`<folder>/.oauth_refresh.lock` inside. A lock that cannot be taken safely
+skips the refresh and the read-only rule applies.
+
+Until then the read-only rule applies in every mode (see
+[The 2.0 helper](#read-only-by-default)): a token whose expiry has not
+passed is sent; one past it is reported `paused` with no request; a token
+the usage request refuses is `paused` ("Token expired. Run `claude` to log
+in again." when there is no refresh token at all). `.credentials.json` is
+never written. The read pace above is kept per account in 2.0
+(`claude-<key>-pacing.json`, see [Privacy](privacy.md)); a run that can't
+get its turn reports "Claude Code is being read by another process. Try
+again shortly." (`transient`).
+
 ## Codex
 
 - Auth: `$CODEX_HOME/auth.json` exclusively when set; otherwise
   `~/.config/codex/auth.json`, `~/.codex/auth.json`, then Secret Service
   `Codex Auth`
 - Usage: `GET https://chatgpt.com/backend-api/wham/usage`
-- Refresh: `POST https://auth.openai.com/oauth/token`
+- Refresh (1.x only): `POST https://auth.openai.com/oauth/token`
 - Metrics: Session, Weekly, Spark, Spark Weekly, Credits
 
 API-key-only documents are detected but cannot read ChatGPT subscription
 usage.
+
+The 2.0 helper never refreshes Codex. Codex has no lock of its own, and
+Omarchy takes none for it either, so nothing could keep a refresh from racing
+the `codex` CLI over a rotating refresh token. `--refresh=codex` is accepted
+and changes nothing. The read-only rule applies in every mode: an access token
+whose JWT expiry has not passed is sent for the usage request; one past it is
+reported `paused` with no request; a token the usage request refuses is
+`paused` too ("Token expired. Run `codex` to log in again." when there is no
+refresh token at all). The refresh token is never sent and the sign-in is
+never written, from a file or the Secret Service. The 2.0 helper's Codex hosts
+are the usage host only.
 
 ## Cursor
 
@@ -552,8 +1038,33 @@ Service login (the Cursor CLI's) is used instead when present; otherwise
 the provider reports `unauthenticated` with "Cursor's editor sign-in is
 encrypted and can't be read. Signing in to the Cursor CLI (`agent login`)
 may help." It helps when the CLI keeps its login in the Secret Service; the
-CLI's file login (`~/.config/cursor/auth.json`) is not read yet (planned
-for 2.0).
+1.x helper does not read the CLI's file login (`~/.config/cursor/auth.json`),
+the 2.0 helper does (below).
+
+The 2.0 helper reads Cursor without writing anything, in every mode
+(`--refresh=cursor` included). It opens `state.vscdb` read-only and
+immutable: no lock, no journal, no `-wal` or `-shm` file. It runs none of
+the database's own SQL: `ItemTable` must be a plain table (not a view, not a
+virtual table such as FTS5, no generated column), else the database reads as
+holding no sign-in. The connection is hardened (SQLite's defensive mode,
+`trusted_schema` off, `query_only` and `cell_size_check` on), a read of one
+database is cut off after 2 seconds, and a value longer than 1 MiB is not
+read. These checks need SQLite 3.43 or newer; with an older one the database
+reads as holding no sign-in (see
+[Runtime requirements](#runtime-requirements)). Devin's editor database is
+read with the same rules. It never sends a refresh. An access token whose
+JWT expiry has passed, or that the usage
+request refuses, is reported `paused` and the next sign-in is tried. After
+the editor and Secret Service logins it also reads the Cursor CLI's file
+login: `$XDG_CONFIG_HOME/cursor/auth.json` (else `~/.config/cursor/auth.json`),
+then `~/.cursor/auth.json`, field `accessToken` (or `access_token`). A sealed
+value there is never sent either. While Cursor is writing its database, a
+read may see the value before its last change. The next run reads it again.
+The helper first opens `state.vscdb` itself (a link is followed; it must be a
+regular file of the current user). SQLite then opens it by its resolved name,
+never through a link, and that name must still hold the file the helper
+checked, both before SQLite opens it and after the read; otherwise the
+database gives no value.
 
 ## Antigravity
 
@@ -576,6 +1087,118 @@ expires after the token endpoint's `expires_in` (one hour only when the field
 is missing; `0` means already expired).
 
 The derived access-token cache is documented in [Privacy](privacy.md).
+
+The 2.0 helper reads Antigravity only through its official CLI (checked
+against a real `agy` 1.6.0 in an Omarchy lab VM, task 037). It reads no
+Antigravity token, takes no client secret from the editor, sends nothing
+itself, and keeps no token cache. It runs
+`agy -p /usage --output-format json --log-file /dev/null` (argv only, no
+shell), found on the user's search path (absolute folders only). Without it
+the provider reports "Install Antigravity's CLI." The one account folder is
+agy's own `~/.gemini/antigravity-cli` (Omarchy keeps no agy accounts and
+`$AGY_DIR` is not read). It must be a folder of the current user, otherwise
+"Not logged in. Sign in through Antigravity." and agy does not run. The
+isolation:
+
+- HOME is a new private scratch folder
+  (`$XDG_RUNTIME_DIR/hearthwire/agy-<pid>-<n>/home`, 0700, next to `tmp/`,
+  agy's TMPDIR, and `bin/`, the stand-ins), removed after the run with
+  whatever agy wrote into it. Without a private runtime folder agy does not
+  run: "Antigravity sign-in data could not be read." (`storage`).
+- It holds a link `.gemini/antigravity-cli` to the account folder. agy reads
+  its own sign-in through the link and writes there as it does when you run
+  it yourself (see [Privacy](privacy.md)). The helper never opens or copies a
+  file there.
+- The environment holds only `HOME`, `TMPDIR` and the four `XDG_*_HOME`
+  (inside the scratch folder), `PATH` (first a folder with `xdg-open`,
+  `gio`, `kde-open`, `kde-open5`, `sensible-browser`, `x-www-browser` and
+  `www-browser` stand-ins that do nothing, then the search path), `BROWSER`
+  (the `xdg-open` stub) and
+  `DBUS_SESSION_BUS_ADDRESS=disabled:`. There is no display, no runtime
+  folder and no SSH agent.
+- The session bus, opt-in: the setting "Let Antigravity use the session bus"
+  (`--session-bus=antigravity`; off by default, only `antigravity` is
+  accepted; the widget and the app offer the setting with the 2.0
+  frontends, until then it is only the helper option). A sign-in made on a
+  desktop is kept in the keyring (Secret
+  Service `service=gemini`), and agy reads it only over the session bus and
+  only with its marker `~/.gemini/antigravity-unified-session` in its HOME.
+  With the setting on, `DBUS_SESSION_BUS_ADDRESS` is the helper's own when it
+  is exactly `unix:path=<socket>`, the socket is the current user's, below
+  `$XDG_RUNTIME_DIR` (no `..`, no link in its folder), else the run is as with
+  the setting off. Then, when that marker is a regular file of the current
+  user (looked at without following a link; a link, a folder or a missing
+  marker gives none), the scratch HOME also holds a new, empty file
+  `.gemini/antigravity-unified-session` of its own (mode `0600`, made new,
+  never through a link). The marker itself is an empty file, so this stand-in
+  is all agy needs (checked with agy 1.6.0 in a lab VM); your own marker is
+  never opened, linked or written, and
+  whatever agy writes into the stand-in goes away with the scratch folder.
+  With the bus, agy can talk to desktop services; that is why it is off by
+  default.
+- stdin is closed. stdout (at most 1 MiB) and stderr (at most 64 KiB) are
+  read into separate buffers; neither is ever printed or stored. The run gets
+  a new session and 30 seconds; then its whole process group is killed.
+- Not signed in, agy writes "Authentication required" on stderr and waits 60
+  seconds for a pasted code. That text (any case, either stream) ends the run
+  at once, with "Not logged in. Sign in through Antigravity. A sign-in kept in
+  the desktop keyring needs the setting "Let Antigravity use the session bus"."
+  when the setting is off, or "Not logged in. Sign in through Antigravity."
+  when it is on, or "Antigravity could not use the session bus." when it is
+  on but the helper's bus address was refused or missing.
+- When agy exits, its process group is killed and only what is already in
+  the pipes is read, for 200 ms: a process that left agy's session and keeps
+  a pipe open cannot turn an answer into a timeout.
+- A usage run makes the helper adopt orphans (`PR_SET_CHILD_SUBREAPER`).
+  After every agy run, on a normal exit, at the deadline and after the
+  sign-in text, what agy left outside its group (a detached helper or
+  server: in a group one of them leads, or started with the run's own
+  `HOME`) is killed and reaped. Other children of the helper are left. At the
+  end of the usage run, every child still left is killed and reaped.
+- At most two agy runs go on at once; the other accounts wait for a slot.
+- At most one agy run every 5 minutes, whatever the widget's interval: each
+  run writes into agy's own folder. In between, every helper run returns the
+  last run's reading as it was (a good one with its `last_updated`, a
+  failure as it was; v3 keeps the last good numbers past a failure as
+  stale). A rate limit waits its `retryDelay` or 5 minutes, whichever is
+  later, doubling with each `429` in a row up to an hour. Turning the
+  session-bus setting on or off ends the wait, and so does, with the setting
+  on, signing in or out (agy's marker `~/.gemini/antigravity-unified-session`
+  appears or goes; only looked at, once per helper run). With the setting off
+  the marker plays no part, since agy gets no stand-in. The pace is kept as
+  Claude's is (`antigravity-<key>-pacing.json`, see [Privacy](privacy.md)).
+  A run that can't get its turn within 30 seconds (another helper run is
+  deciding or running agy for that account) reports "Antigravity could not
+  be reached." (`transient`).
+- A scratch folder that a killed helper left behind (`agy-<pid>-<n>` of a
+  pid that is gone, a folder of the current user) is removed by the next
+  agy run. A link inside is removed as a link; its target is never entered.
+
+The answer (the shape a real signed-in `agy` printed): one JSON object,
+`{"status": "SUCCESS", "command": {"name": "usage", "data": {"groups":
+[{"name", "buckets": [{"id", "name", "window", "remaining_fraction",
+"reset_time"}]}]}}, "response": <text>, ...}`.
+
+- A `status` other than `SUCCESS`, a nonzero exit, or an `error` key is a
+  failure. An `error` object in Google's API shape is a refused sign-in (401,
+  403, `UNAUTHENTICATED`, `PERMISSION_DENIED`: "Antigravity session expired.
+  Sign in again."), a rate limit (429, `RESOURCE_EXHAUSTED`, with its
+  `retryDelay`) or `transient`; any other failure is `transient`. No failure
+  answer has been recorded yet; the Google shape is the one agy is a client
+  of.
+- No `status` at all, or no usable bucket: "Antigravity quota response
+  changed."
+- Each bucket: used = 1 - `remaining_fraction` (in percent, clamped to 0-100,
+  rounded half to even as 1.x), `window` `5h` (Session) or `weekly`
+  (Weekly), `reset_time` (RFC 3339). A group whose `name` holds "Gemini"
+  (any case) is the Gemini pool; any other group is the partner models' pool
+  (`claude_pool`, `claude_pool_weekly`, as 1.x). The first bucket of each
+  kind wins; other windows are skipped.
+- No plan: agy's answer names none (1.x read it from `loadCodeAssist`).
+
+Every 2.0 usage run, whether or not it reads Antigravity, removes 1.x's
+`antigravity-auth.json` cache and its temporary files from
+`$XDG_CACHE_HOME/hearthwire/`, by exact name only.
 
 ## GitHub Copilot
 
@@ -607,10 +1230,18 @@ Proto3 JSON leaves out zero values, so a quota with a reset time
 (`*QuotaResetAtUnix`) but no `*QuotaRemainingPercent` has none left: it is
 shown as 100 % used, not dropped or reported as a changed response.
 
+The 2.0 helper reads Devin read-only (1.x never refreshed a Devin key). It
+reads the CLI file through the same checks as other tools' files, and the
+editor database the way Cursor's is read (read-only, immutable, checked
+name). The key goes only to Devin's own host, `server.codeium.com` over
+https on port 443. An `api_server_url` that names another host is refused,
+the key is never sent there, and the next sign-in is tried. A value that is
+not an https URL uses the default server, as in 1.x.
+
 ## Grok
 
 - Auth: `~/.grok/auth.json`
-- Refresh: `POST https://auth.x.ai/oauth2/token`
+- Refresh (1.x only): `POST https://auth.x.ai/oauth2/token`
 - Usage: `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits`
 - Plan: `GET https://cli-chat-proxy.grok.com/v1/settings`
 - Metric: Weekly
@@ -627,9 +1258,10 @@ through to its final target, leaving the link in place; the write is refused
 (`storage`) if the target is missing, is not a regular file, or is not owned
 by the current user.
 
-Claude Code, Codex, and Grok rotate refresh tokens, so each refresh holds a
-per-provider cross-process lock (`flock` on an empty lock file, waiting up to
-30 seconds). Under the lock the helper re-reads the exact credential source.
+In the 1.x helper, Claude Code, Codex, and Grok rotate refresh tokens, so each
+refresh holds a per-provider cross-process lock (`flock` on an empty lock file,
+waiting up to 30 seconds). Under the lock the helper re-reads the exact
+credential source.
 If another process already rotated the tokens, the helper uses them and sends
 no refresh. Otherwise it sends at most one refresh `POST` per refresh token
 and writes the result back with compare-before-write. If that write fails, the
@@ -647,6 +1279,15 @@ the Secret Service lookup fails, it reports `storage`. Neither case sends a
 refresh. The usage request
 itself never runs under the lock. Provider CLIs do not take this lock;
 compare-before-write still catches their concurrent writes.
+
+The 2.0 helper never refreshes Grok, for the same reason as Codex: the Grok
+CLI has no known lock of its own and Omarchy takes none for it.
+`--refresh=grok` is accepted and changes nothing. The read-only rule applies in
+every mode: a token whose expiry has not passed is used (also within five
+minutes of it); an expired or refused token is reported `paused` and the next
+account entry is tried. The refresh token is never read or sent and
+`auth.json` is never written. The 2.0 helper's Grok hosts are the usage host
+only.
 
 ## Chat tab
 
@@ -1223,7 +1864,8 @@ passphrase, a wallet error) leaves an existing slot and entry working:
 5. The staging entry is overwritten with a fresh value and deleted, after a
    success and after a failure. When the wallet itself did not answer
    (`wallet-failed`) it is not asked again; a staging entry left then is
-   deleted by the next set-up, `remove-key`, `destroy` or `purge`.
+   deleted by the next set-up or `remove-key`, and by `destroy` or `purge` when
+   `vault-keys/` holds a slot file (after a failed first set-up it doesn't).
 
 On the first set-up a failure leaves no slot. `remove-key` removes the slot
 first in every case; if it then fails (`missing-tool`, `wallet-disabled`,
@@ -1364,7 +2006,8 @@ like a cancel). Any other code becomes `failed`; a non-zero exit or output
 that is not one of the replies above becomes `bad-reply`. Every failure keeps
 the Chat tab on its card or in the private session; nothing is saved.
 
-gocryptfs exit codes are mapped as measured with gocryptfs 2.6.1: 12
+gocryptfs exit codes are mapped as measured with gocryptfs 2.6.1 (2.7.0 was
+compared with it by its source only, not run): 12
 `wrong-passphrase`; 9 `cancelled`; 10 `mount-failed`; 6 `absent` (`exists`
 for `create`); 11 `absent`; 19 `busy` when a mount is present afterwards,
 else `mount-failed`; anything else `init-failed` (`create`), `mount-failed`
@@ -1657,7 +2300,8 @@ plain form.
     `::ffff:0.0.0.0` in `tcp6` (dual-stack sockets);
   - for an IPv6 `<ip>`: `<ip>` and `::`.
 - Trusted owners are your own uid, root (uid 0), and the system `ollama`
-  account when that user exists (`getpwnam("ollama")`).
+  account when that user exists (`getpwnam("ollama")`; the 2.0 helper reads
+  `/etc/passwd` only, see [Desktop commands](#desktop-commands)).
 - A missing `/proc/net/tcp6` (kernel without IPv6) counts as no IPv6 sockets.
   A missing or unreadable `/proc/net/tcp`, an unreadable `tcp6`, or any line
   that does not parse gives `unreadable`, never `none`.
@@ -2392,7 +3036,7 @@ exactly as in 1.1.0.
     not answer in 10 s), `not-set-up` (no slot, or SearchItems finds no
     item), `wallet-failed` (a query or lookup failed or timed out),
     `wallet-write-failed` (a store failed, or a slot file could not be
-    swapped), `wallet-mismatch` and `wallet-passwd-*` as in Plasma mode.
+    swapped; 2.0 also: a second item was found), `wallet-mismatch` and `wallet-passwd-*` as in Plasma mode.
     `missing-tool` when `secret-tool`, or `openssl` for a set-up, is missing.
   - Auto-unlock never prompts. While `Locked` is not `false` nothing more
     runs and the reply is `wallet-closed`, except for a `plain` keyring whose

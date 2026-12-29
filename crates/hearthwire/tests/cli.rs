@@ -1,14 +1,35 @@
 //! The 035 command line: fixed sentences on stderr, nothing on stdout, for everything but
-//! `--catalog` (and, in a test-transport build, the fixture runs: golden_runner.rs).
+//! `--catalog` and usage runs (and, in a test-transport build, the fixture runs:
+//! golden_runner.rs).
+//!
+//! 037a: usage runs are real, so every run here gets an empty scratch HOME (never the
+//! passwd home), no PATH, no XDG folders and `SHELL=/bin/true` (no login shell runs). An
+//! empty home has nothing installed, so no request is ever made.
 
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
+fn scratch() -> PathBuf {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("hw-cli-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_hearthwire"))
+    let home = scratch();
+    let out = Command::new(env!("CARGO_BIN_EXE_hearthwire"))
         .args(args)
         .env_clear()
+        .env("HOME", &home)
+        .env("SHELL", "/bin/true")
+        .current_dir(&home)
         .output()
-        .expect("run hearthwire")
+        .expect("run hearthwire");
+    let _ = std::fs::remove_dir_all(&home);
+    out
 }
 
 fn fails_with(args: &[&str], code: i32, line: &[u8]) {
@@ -18,32 +39,26 @@ fn fails_with(args: &[&str], code: i32, line: &[u8]) {
     assert_eq!(out.stderr, line, "{args:?}");
 }
 
-/// Real provider runs come in 037: a usage run (the 1.x default) says so and exits 2.
+/// 037a: a usage run (the 1.x default) is real; in an empty home nothing is installed,
+/// so the snapshot has no providers and nothing goes to stderr.
 #[test]
-fn usage_runs_are_not_implemented_yet() {
+fn a_usage_run_in_an_empty_home_reports_nothing() {
     for args in [
         &[][..],
         &["--json"][..],
         &["--json", "--schema=3"][..],
         &["--providers=claude,codex"][..],
+        &["--refresh=codex"][..],
     ] {
-        fails_with(
-            args,
-            2,
-            b"hearthwire: usage runs are not implemented in 2.0 yet\n",
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(out.stderr.is_empty(), "{args:?}");
+        let v = hw_contract::parse_json_value(&out.stdout).unwrap();
+        assert_eq!(
+            v["providers"],
+            hw_contract::JsonValue::Array(vec![]),
+            "{args:?}"
         );
-    }
-}
-
-#[test]
-fn other_1x_commands_are_not_implemented_yet() {
-    for args in [
-        &["--version"][..],
-        &["--detect"][..],
-        &["--vault", "status"][..],
-        &["--web-data=list"][..],
-    ] {
-        fails_with(args, 2, b"hearthwire: not yet implemented\n");
     }
 }
 
@@ -68,6 +83,24 @@ fn bad_options_get_one_fixed_sentence() {
         2,
         b"hearthwire: --schema applies to usage runs only\n",
     );
+}
+
+/// 037 audit L2 (decisions 8 and 26): `--refresh=claude` is refused in every build with
+/// one fixed sentence (exit 2, nothing on stdout), however it is given.
+#[test]
+fn claude_refresh_is_refused() {
+    for args in [
+        &["--refresh=claude"][..],
+        &["--json", "--refresh", "codex,claude"],
+        &["--json", "--schema=3", "--refresh=claude"],
+        &["--catalog", "--refresh=claude"],
+    ] {
+        fails_with(
+            args,
+            2,
+            b"hearthwire: --refresh=claude is held back until it can take all of Claude Code's locks\n",
+        );
+    }
 }
 
 /// `--catalog` without fixtures uses the system clock; everything else is the 1.x bytes
@@ -151,4 +184,20 @@ fn bad_fixtures_get_one_fixed_sentence() {
         2,
         b"hearthwire: the test fixtures could not be read\n",
     );
+}
+
+/// 055: the helper speaks https only, so there is no list of plain-http hosts any more.
+#[test]
+fn http_allow_is_an_unknown_option() {
+    for args in [
+        &["--json", "--http-allow=nas.lan:8080"][..],
+        &["--catalog", "--http-allow", "127.0.0.1"][..],
+        &["--http-allow="][..],
+    ] {
+        fails_with(
+            args,
+            2,
+            b"hearthwire: unknown, repeated or invalid option\n",
+        );
+    }
 }

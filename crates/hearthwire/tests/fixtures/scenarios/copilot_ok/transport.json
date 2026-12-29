@@ -1,0 +1,10 @@
+{
+  "responses": [
+    {
+      "method": "GET",
+      "url": "https://api.github.com/copilot_internal/user",
+      "status": 200,
+      "body": "{\"copilot_plan\": \"individual_pro\", \"quota_reset_date\": \"2027-02-01\", \"quota_snapshots\": {\"premium_interactions\": {\"entitlement\": 300, \"remaining\": 225, \"percent_remaining\": 75}, \"chat\": {\"entitlement\": 0, \"remaining\": 0, \"unlimited\": true}, \"completions\": {\"entitlement\": 2000, \"remaining\": 1500}}}"
+    }
+  ]
+}

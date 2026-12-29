@@ -1,0 +1,7 @@
+{
+  "active": "work",
+  "accounts": [
+    {"id": "work", "label": "Work", "email": "me@example", "plan": "pro", "home": "~/accounts/codex-work", "primary": false},
+    {"id": "main", "label": "Main", "home": "", "primary": true}
+  ]
+}

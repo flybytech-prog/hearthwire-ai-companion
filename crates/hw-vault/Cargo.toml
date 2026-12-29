@@ -16,3 +16,9 @@ zeroize.workspace = true
 base64.workspace = true
 hw-core.workspace = true
 hw-sys.workspace = true
+hw-desktop.workspace = true
+
+# Real processes (its own main: it is the helper and the stand-in tools too).
+[[test]]
+name = "processes"
+harness = false
