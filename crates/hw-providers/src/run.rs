@@ -1288,17 +1288,19 @@ mod tests {
         claude_sign_in_file(&primary_login, "fixture-tok-work");
         claude_sign_in_file(&home.join(".claude"), "fixture-tok-main");
         let dirs = dirs_in(&s);
-        for (card, token) in [(&c[0], "fixture-tok-main"), (&c[1], "fixture-tok-work")] {
+        for (name, card, token) in [
+            ("first account", &c[0], "fixture-tok-main"),
+            ("second account", &c[1], "fixture-tok-work"),
+        ] {
             let t = Script::default();
             let ctx = context(&t, &dirs, ts("2027-01-15T00:00:00Z"), &[]);
             let _ = crate::claude::fetch(&ctx, card);
             let calls = t.calls();
-            assert_eq!(calls.len(), 1, "{}", card.account.label.as_str());
+            assert_eq!(calls.len(), 1, "{name}");
             assert_eq!(
                 calls[0].header("Authorization"),
                 Some(format!("Bearer {token}").as_str()),
-                "{}",
-                card.account.label.as_str()
+                "{name}"
             );
         }
         // The production path reads ahead too, and the lock is free at every request.

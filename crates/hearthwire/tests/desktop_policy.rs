@@ -339,11 +339,11 @@ fn who_the_chat_page_trusts_with_a_local_port() {
     } else {
         "7F000001"
     };
-    for (uid, word) in [
-        (1000, "self"),
-        (0, "system"),
-        (970, "system"),
-        (1001, "other"),
+    for (who, uid, word) in [
+        ("the user", 1000, "self"),
+        ("root", 0, "system"),
+        ("the ollama account", 970, "system"),
+        ("another user", 1001, "other"),
     ] {
         let table = format!(
             "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   \
@@ -351,7 +351,7 @@ fn who_the_chat_page_trusts_with_a_local_port() {
         );
         std::fs::write(d.join("tcp"), table).unwrap();
         let reply = portowner::run(11434, None, &places);
-        assert_eq!(reply.get("owner").and_then(J::as_str), Some(word), "{uid}");
+        assert_eq!(reply.get("owner").and_then(J::as_str), Some(word), "{who}");
     }
     std::fs::remove_dir_all(&d).unwrap();
 }

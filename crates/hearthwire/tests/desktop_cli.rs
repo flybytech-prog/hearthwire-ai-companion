@@ -474,12 +474,22 @@ fn data_and_migrate_are_refused() {
     let data =
         "hearthwire: --data is not accepted; --settings-backup export reads the settings itself\n";
     let gone = "hearthwire: --migrate is gone; 1.3 moves the data of release 1.0\n";
-    for (args, line) in [
-        (&["--data", secret][..], data),
-        (&["--data="], data),
-        (&["--settings-backup", "status", "--data", secret], data),
-        (&["--settings-backup", "import", "--data", secret], data),
+    // The name is what a failure prints, never the arguments (CodeQL: cleartext logging).
+    for (name, args, line) in [
+        ("--data alone", &["--data", secret][..], data),
+        ("--data=", &["--data="], data),
         (
+            "--data after status",
+            &["--settings-backup", "status", "--data", secret],
+            data,
+        ),
+        (
+            "--data after import",
+            &["--settings-backup", "import", "--data", secret],
+            data,
+        ),
+        (
+            "--data after export",
             &[
                 "--settings-backup",
                 "export",
@@ -489,15 +499,15 @@ fn data_and_migrate_are_refused() {
             ],
             data,
         ),
-        (&["--migrate", "status"], gone),
-        (&["--migrate", "run"], gone),
-        (&["--migrate=run", "--install-info"], gone),
-        (&["--migrate"], gone),
+        ("--migrate status", &["--migrate", "status"], gone),
+        ("--migrate run", &["--migrate", "run"], gone),
+        ("--migrate=run", &["--migrate=run", "--install-info"], gone),
+        ("--migrate alone", &["--migrate"], gone),
     ] {
         for env in [&[][..], &[(FRONTEND, "app")], &[(FRONTEND, "nonsense")]] {
             let out = h.output(args, env);
-            assert_eq!(out.status.code(), Some(2), "{args:?}");
-            assert!(out.stdout.is_empty(), "{args:?}");
+            assert_eq!(out.status.code(), Some(2), "{name}");
+            assert!(out.stdout.is_empty(), "{name}");
             assert_eq!(String::from_utf8(out.stderr).unwrap(), line);
         }
     }

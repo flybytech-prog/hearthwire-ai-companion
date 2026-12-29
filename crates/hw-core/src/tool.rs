@@ -571,8 +571,10 @@ mod tests {
     fn a_steps_streams_and_environment() {
         let (d, exe) = script(
             "streams",
-            "readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2 > \"$0.out\"\n\
-             echo \"$1|$HEARTHWIRE_FRONTEND|$KEEP\" >> \"$0.out\"\n",
+            // Read before anything is written: dash redirects in the shell itself, so `$$`'s
+            // own stdout would be the file meanwhile.
+            "fds=$(readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2)\n\
+             printf '%s\\n' \"$fds\" \"$1|$HEARTHWIRE_FRONTEND|$KEEP\" > \"$0.out\"\n",
         );
         assert_eq!(step(&exe, &env()).code(), Some(0));
         let out = std::fs::read_to_string(d.join("tool.out")).unwrap();

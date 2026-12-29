@@ -360,24 +360,37 @@ fn an_open_or_mapped_file_makes_it_busy() {
     let root_for_us = format!("{uid}\t0\t0\t0");
     let other = format!("{0}\t{0}\t{0}\t{0}", uid + 1);
     let three = format!("{uid}\t{uid}\t{uid}");
-    let busy: [(&[&str], &[&str]); 6] = [
-        (&["/dev/null", "socket:[1]", &inside], &[]),
-        (&[&folder], &[]),
-        (&[&format!("{inside} (deleted)")], &[]),
-        (&[&format!("{folder} (deleted)")], &[]),
-        (&[], &[&inside]),
-        (&[], &[&format!("{inside} (deleted)")]),
+    let busy: [(&str, &[&str], &[&str]); 6] = [
+        ("open file", &["/dev/null", "socket:[1]", &inside], &[]),
+        ("open folder", &[&folder], &[]),
+        ("open deleted file", &[&format!("{inside} (deleted)")], &[]),
+        (
+            "open deleted folder",
+            &[&format!("{folder} (deleted)")],
+            &[],
+        ),
+        ("mapped file", &[], &[&inside]),
+        (
+            "mapped deleted file",
+            &[],
+            &[&format!("{inside} (deleted)")],
+        ),
     ];
-    for (fds, maps) in busy {
+    for (name, fds, maps) in busy {
         let p = process(&r, "4242", &ours, fds, maps);
-        assert_eq!(r.clear("claude"), error("busy"), "{fds:?} {maps:?}");
+        assert_eq!(r.clear("claude"), error("busy"), "{name}");
         assert!(r.at("applet-1-g0/site-claude/Cookies").exists());
         std::fs::remove_dir_all(&p).unwrap();
         // Another user's, root's for us, and an odd process do not count.
-        for uids in [&other, &root_for_us, &three, "x"] {
+        for (whose, uids) in [
+            ("another user's process", &*other),
+            ("root's process for us", &root_for_us),
+            ("three numbers only", &three),
+            ("no number", "x"),
+        ] {
             let p = process(&r, "4242", uids, fds, maps);
             let used = in_use(folder.as_ref(), &r.places.proc, r.env.owner);
-            assert_eq!(used, Ok(false), "{uids}");
+            assert_eq!(used, Ok(false), "{name}: {whose}");
             std::fs::remove_dir_all(&p).unwrap();
         }
         let p = process(&r, "self", &ours, fds, maps);
