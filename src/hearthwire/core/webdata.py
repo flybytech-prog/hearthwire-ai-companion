@@ -421,18 +421,32 @@ def _process_owner(process: str) -> Optional[int]:
     return None
 
 
-def _fd_paths(process: str) -> Iterator[str]:
-    """The fd link targets; nothing for an fd folder or link that can't be read."""
+def _device(path: str) -> Optional[int]:
+    try:
+        return os.stat(path).st_dev
+    except OSError:
+        return None
+
+
+def _fd_paths(process: str, device: Optional[int]) -> Iterator[Optional[str]]:
+    """The fd link targets; nothing for an fd folder or link that can't be read.
+
+    Except a target too long for the kernel to give (a page, so 4095 bytes): site
+    folders can be that deep. That is None, "may be anywhere", unless the open
+    file is on another device than ``device``. ``maps`` has no such limit.
+    """
     fd_dir = os.path.join(process, "fd")
     try:
         entries = os.listdir(fd_dir)
     except OSError:
         return
     for entry in entries:
+        link = os.path.join(fd_dir, entry)
         try:
-            yield os.readlink(os.path.join(fd_dir, entry))
-        except OSError:
-            continue
+            yield os.readlink(link)
+        except OSError as error:
+            if error.errno == errno.ENAMETOOLONG and (device is None or _device(link) in (None, device)):
+                yield None
 
 
 def _mapped_paths(process: str) -> Iterator[str]:
@@ -460,8 +474,9 @@ def site_folder_in_use(folder: str, *, proc_root: Optional[str] = None, uid: Opt
     Plasma desktop several always are, so counting them as busy would make
     every remove-site busy (review-4 H1). Such a hidden process is covered by
     the LevelDB lock probe (site_locks_held), which sees locks from any
-    process. When ``proc_root`` itself can't be listed nothing can be known,
-    so that fails as os-error.
+    process. An open file whose path is too long to read counts when it is on
+    the folder's device, or when that can't be told. When ``proc_root`` itself
+    can't be listed nothing can be known, so that fails as os-error.
     """
     root = PROC_ROOT if proc_root is None else proc_root
     owner = os.getuid() if uid is None else uid
@@ -469,12 +484,13 @@ def site_folder_in_use(folder: str, *, proc_root: Optional[str] = None, uid: Opt
         pids = [name for name in os.listdir(root) if name.isdigit()]
     except OSError:
         raise HelperError("os-error") from None
+    device = _device(folder)
     for pid in pids:
         process = os.path.join(root, pid)
         if _process_owner(process) != owner:
             continue
-        for path in _fd_paths(process):
-            if _names_folder(path, folder):
+        for path in _fd_paths(process, device):
+            if path is None or _names_folder(path, folder):
                 return True
         for path in _mapped_paths(process):
             if _names_folder(path, folder):
@@ -653,10 +669,11 @@ def _remove_site_encrypted(
             # ~20 s, review L2-r). Deleting then would leave the old store
             # writing into "(deleted)" files, or into the re-created folder.
             # So: refuse with "busy" and delete nothing; the widget retries.
-            # Remaining race: the scan runs right before the delete, but a
-            # process may still open a file in between (the vault lock does
-            # not bind Chromium). The widget asks only after the site's views
-            # and profile are destroyed, so nothing should open new files.
+            # Remaining race: up to MAX_LOCK_SECONDS (the lock walk) lie between
+            # the scan and the delete, and a process may still open a file in
+            # between (the vault lock does not bind Chromium). The widget asks
+            # only after the site's views and profile are destroyed, so nothing
+            # should open new files.
             folder = os.path.join(_container_path(applet, generation, container, environ), name)
             if site_folder_in_use(folder):
                 raise HelperError("busy")
