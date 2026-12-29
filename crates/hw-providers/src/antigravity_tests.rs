@@ -219,20 +219,26 @@ fn rows(r: &Reading) -> Vec<(MetricId, String, Number)> {
         .collect()
 }
 
-/// A socket inode at `path` (mknod: nothing listens, nothing can connect). hw-providers
-/// has no `rustix` and a test sandbox may refuse `socket()`, so Python's `os.mknod` makes
-/// it (hw-core's own tests use `mknodat`).
+/// A socket inode at `path`, 0600: bound and closed at once, so nothing listens and nothing
+/// can connect. Where `bind` fails (a sandbox that refuses `socket()`, a path that is too
+/// long for an address) Python's `os.mknod` makes it: hw-providers has no `rustix`
+/// (hw-core's own tests use `mknodat`).
 fn socket_at(path: &Path) {
-    let st = std::process::Command::new("python3")
-        .args([
-            "-I",
-            "-c",
-            "import os, stat, sys; os.mknod(sys.argv[1], stat.S_IFSOCK | 0o600)",
-        ])
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(st.success(), "no socket inode");
+    if let Err(bind) = std::os::unix::net::UnixListener::bind(path) {
+        let python = std::process::Command::new("python3")
+            .args([
+                "-I",
+                "-c",
+                "import os, stat, sys; os.mknod(sys.argv[1], stat.S_IFSOCK | 0o600)",
+            ])
+            .arg(path)
+            .status();
+        assert!(
+            python.as_ref().is_ok_and(|s| s.success()),
+            "no socket inode: bind: {bind}; python3: {python:?}"
+        );
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let ft = std::fs::symlink_metadata(path).unwrap().file_type();
     assert!(std::os::unix::fs::FileTypeExt::is_socket(&ft));
 }
