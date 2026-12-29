@@ -149,13 +149,22 @@ pub fn mount_root(app: &PrivateDir, places: &Places) -> Root {
     }
 }
 
-/// Whether the mount table's source of `m` names `cipher`. gocryptfs 2.6.1 writes its cipher
+/// Whether the mount table's source of `m` names `cipher`. gocryptfs writes its cipher
 /// folder there with a `_` for every `,` (mount.go: a comma would start another mount
-/// option), so `a,b` and `a_b` look the same.
+/// option; seen with 2.6.1, the same code in 2.7.0), so `a,b` and `a_b` look the same.
 pub fn is_from(m: &Mount, cipher: &Path) -> bool {
     let path = cipher.as_os_str().as_bytes();
     let written = path.iter().map(|b| if *b == b',' { b'_' } else { *b });
     m.source == path || m.source.iter().copied().eq(written)
+}
+
+/// Whether something is mounted from the encrypted folder of `data`, at any place in our mount
+/// table, or at one of `points`: then nothing of that folder may be deleted.
+pub fn is_in_use(places: &Places, data: &Path, points: &[PathBuf]) -> Res<bool> {
+    let ciphers = [data.to_owned(), real_path(data)].map(|d| d.join(APP_DIR).join(VAULT_DIR));
+    let used =
+        |m: &Mount| ciphers.iter().any(|c| is_from(m, c)) || points.iter().any(|p| is_at(m, p));
+    Ok(mountinfo::read(&places.mountinfo)?.iter().any(used))
 }
 
 /// Whether `m` is a gocryptfs mount of `cipher`, whoever may use it.

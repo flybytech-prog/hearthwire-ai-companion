@@ -62,6 +62,12 @@ pub trait Store {
     /// finish, so the entry and the slot stay a pair.
     fn commit(&self) -> Res<()>;
 
+    /// After `commit`: false when the store is known to have a second entry that an unlock could
+    /// read instead.
+    fn is_settled(&self) -> bool {
+        true
+    }
+
     /// Deletes `entry`; ok only when the store says it is gone.
     fn delete(&self, entry: &str, after: AfterStop) -> Res<()>;
 

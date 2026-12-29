@@ -295,8 +295,11 @@ impl Vault<'_> {
         }
     }
 
-    /// Unmounts a mount whose daemon is gone.
-    fn clean_dead(&self, app: &PrivateDir) -> Res<()> {
+    /// Unmounts `top`, whose daemon is gone, when it is a mount of our folder.
+    fn clean_dead(&self, app: &PrivateDir, top: &Mount) -> Res<()> {
+        if !is_of(top, &self.at.cipher) {
+            return refuse("not-verified");
+        }
         let dead = Fail::Code("stale-mount");
         self.tools.fusermount.as_ref().ok_or(dead)?;
         if self.unmount_once()?.is_some() {
@@ -306,11 +309,11 @@ impl Vault<'_> {
         Ok(())
     }
 
-    /// The state now; a dead mount is cleaned up first, one that is not ours is refused.
+    /// The state now; a dead mount of ours is cleaned up first, any that is not ours is refused.
     fn settle(&self, app: &PrivateDir) -> Res<State> {
         if let Some(top) = self.mounted()? {
             match mount_root(app, self.places) {
-                Root::Dead => self.clean_dead(app)?,
+                Root::Dead => self.clean_dead(app, &top)?,
                 Root::Ours(_) if is_ours(&top, &self.at.cipher, self.env.owner) => {
                     return Ok(State::Unlocked);
                 }
@@ -570,7 +573,7 @@ impl Vault<'_> {
             return done();
         };
         if matches!(mount_root(&app, self.places), Root::Dead) {
-            self.clean_dead(&app)?;
+            self.clean_dead(&app, &top)?;
             return done();
         }
         if !is_ours(&top, &self.at.cipher, self.env.owner) {
@@ -703,7 +706,9 @@ impl Vault<'_> {
     /// finishes also when the front is gone.
     fn destroy(&self) -> Res<J> {
         let (app, _held) = self.lock_folder(LOCK)?;
-        if self.settle(&app)? == State::Unlocked {
+        self.settle(&app)?;
+        // Here, or by another session at a mountpoint of its own.
+        if vaultmount::is_in_use(self.places, &self.env.data()?, &[])? {
             return refuse("not-locked");
         }
         let (mut had_slot, mut keys_left) = (false, Ok(()));

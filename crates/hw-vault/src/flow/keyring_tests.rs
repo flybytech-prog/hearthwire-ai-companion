@@ -12,7 +12,7 @@ use crate::programs::FINISH;
 use crate::testkeyring::{ELSEWHERE, ENCRYPTED, PLAIN};
 use crate::testkit::{Rig, Watch, at_every_look, chmod, mode, names, run_with, write};
 use crate::testwallet::Prompt;
-use crate::walletcontract::ENTRY;
+use crate::walletcontract::{ENTRY, ENTRY_NEW};
 use Operation::{
     AddKey, AutoUnlock, Create, Destroy, Lock, Purge, RemoveKey, Status, Unlock, UnlockWallet,
 };
@@ -194,6 +194,197 @@ fn a_set_up_with_the_keyring_and_an_unlock_with_it() {
             assert_eq!(r.say(op), "ok");
         }
         assert!(r.tools_run().is_empty());
+    }
+}
+
+// --- a second item with our attributes ---------------------------------------------------------
+
+/// Puts one into a second, unlocked keyring; `first`: a lookup finds that one.
+fn plant(r: &Rig, entry: &str, key: &str, first: bool) {
+    let item = (entry.to_owned(), key.to_owned());
+    r.ring().second.borrow_mut().extend([item]);
+    r.ring().second_first.set(first);
+}
+
+/// Nobody may choose the key of the slot: a second staged item is never read, and gocryptfs
+/// does not run.
+#[test]
+fn a_second_staged_item_gives_the_slot_no_key() {
+    for (first, locked) in [(true, false), (false, false), (true, true)] {
+        for had in [true, false] {
+            let r = if had {
+                slot_rig("planted")
+            } else {
+                ring_rig("planted")
+            };
+            let before = item(&r, ENTRY);
+            plant(&r, ENTRY_NEW, &"cd".repeat(32), first);
+            r.ring().other_locked.set(locked);
+            assert_eq!(r.say(AddKey), "wallet-write-failed");
+            let ran = steps(&r);
+            assert!(
+                !ran.iter()
+                    .any(|s| s.starts_with("lookup") || s == "-passwd")
+            );
+            assert_eq!((item(&r, ENTRY), r.key_works()), (before, had));
+            assert_eq!(names(&r.keys()).len(), usize::from(had));
+            assert_eq!(item(&r, ENTRY_NEW), None);
+            // An unlocked one went with ours.
+            let again = r.say(AddKey);
+            assert_eq!(again == "ok", !locked, "{again}");
+        }
+    }
+}
+
+/// Our item is in another keyring, or in both, from before the user changed the default one:
+/// a new key would be a second one. That is seen before the passphrase is asked for, and
+/// before anything that works is overwritten.
+#[test]
+fn an_old_item_in_another_keyring_stops_a_set_up() {
+    let key = "ab".repeat(32);
+    for (both, locked) in [(false, false), (true, false), (true, true)] {
+        let r = slot_rig("old-elsewhere");
+        plant(&r, ENTRY, if both { "stale" } else { &key }, false);
+        r.ring().other_locked.set(locked);
+        if !both {
+            r.ring().entries.borrow_mut().clear();
+        }
+        let before = r.ring().entries.borrow().clone();
+        assert_eq!(r.say(AddKey), "wallet-write-failed");
+        assert!(!steps(&r).contains(&"-passwd".to_owned()));
+        assert_eq!(*r.ring().entries.borrow(), before);
+        assert_eq!(r.say(UnlockWallet), "ok", "the old slot");
+        assert_eq!(r.say(Lock), "ok");
+        assert_eq!(r.ring().prompts.get(), 0);
+
+        // The way out; of a locked keyring only once that is open.
+        if locked {
+            assert_eq!(r.say(RemoveKey), "wallet-failed");
+            r.ring().other_locked.set(false);
+        }
+        assert_eq!(r.say(RemoveKey), "ok");
+        assert!(r.ring().second.borrow().is_empty());
+        assert_eq!(r.say(AddKey), "ok");
+        assert_eq!(r.say(AutoUnlock), "ok");
+    }
+}
+
+/// The same, stopped at any step: the old slot works, and no prompt comes up.
+#[test]
+fn a_stop_beside_an_old_item_changes_nothing() {
+    for locked in [false, true] {
+        let make = || {
+            let r = slot_rig("stop-elsewhere");
+            plant(&r, ENTRY, "stale", false);
+            r.ring().other_locked.set(locked);
+            r
+        };
+        at_every_look(make, AddKey, |r, reply, at| {
+            let known = ["stopped", "wallet-write-failed"].contains(&reply);
+            assert!(known, "look {at}: {reply}");
+            quiet(r, at);
+            assert!(r.key_works() && r.ring().prompts.get() == 0, "look {at}");
+            assert_eq!(r.ring().names(), [ENTRY], "look {at}");
+            assert_eq!(names(&r.keys()), ["secret-service.conf"], "look {at}");
+        });
+    }
+}
+
+/// The second item comes while the passphrase window is open: the old slot is back, with
+/// its key.
+#[test]
+fn a_second_item_during_a_set_up_leaves_the_old_key() {
+    for entry in [ENTRY, ENTRY_NEW] {
+        let r = slot_rig("during");
+        let before = item(&r, ENTRY);
+        let kit = Watch(&r.fake, &|| {
+            let calls = r.fake.0.calls.borrow();
+            if calls.last().is_some_and(|c| c[1] == "-passwd") {
+                plant(&r, entry, &"cd".repeat(32), true);
+            }
+        });
+        let reply = run(AddKey, &r.env, &r.places, &kit);
+        assert_eq!(reply, Err(Fail::Code("wallet-write-failed")));
+        assert!(item(&r, ENTRY) == before && r.key_works());
+        assert_eq!(names(&r.keys()), ["secret-service.conf"]);
+        assert_eq!(item(&r, ENTRY_NEW), None);
+    }
+}
+
+/// It comes while the new key is being written: the old key is overwritten by then, so the
+/// new slot stays, and the set-up is not called done.
+#[test]
+fn a_second_item_beside_the_new_key_is_told() {
+    for had in [true, false] {
+        let r = if had {
+            slot_rig("beside")
+        } else {
+            ring_rig("beside")
+        };
+        let kit = Watch(&r.fake, &|| {
+            let calls = r.fake.0.calls.borrow();
+            let writes = |c: &Vec<String>| c[1] == "store" && c.last().unwrap() == ENTRY;
+            if calls.last().is_some_and(writes) {
+                plant(&r, ENTRY, &"cd".repeat(32), true);
+            }
+        });
+        let reply = run(AddKey, &r.env, &r.places, &kit);
+        assert_eq!(reply, Err(Fail::Code("wallet-write-failed")));
+        assert!(r.key_works());
+        assert_eq!(names(&r.keys()), ["secret-service.conf"]);
+        assert_eq!(item(&r, ENTRY_NEW), None);
+        assert_eq!(r.say(RemoveKey), "ok");
+        assert_eq!(r.say(AddKey), "ok");
+        assert_eq!(r.say(UnlockWallet), "ok");
+    }
+}
+
+/// The keyring stops saying what it has: before the key is read, nobody knows whose it is; after
+/// the last write the new slot works, and the set-up is done.
+#[test]
+fn a_set_up_beside_a_keyring_that_does_not_tell() {
+    let r = slot_rig("untold");
+    let before = item(&r, ENTRY);
+    r.ring().tells_keys.set(false);
+    assert_eq!(r.say(AddKey), "wallet-write-failed");
+    assert_eq!(steps(&r), ["openssl", "store encrypted-chat-folder.new"]);
+    assert!(item(&r, ENTRY) == before && r.key_works());
+
+    r.ring().tells_keys.set(true);
+    let kit = Watch(&r.fake, &|| {
+        let calls = r.fake.0.calls.borrow();
+        let writes = |c: &Vec<String>| c[1] == "store" && c.last().unwrap() == ENTRY;
+        if calls.last().is_some_and(writes) {
+            r.ring().tells_keys.set(false);
+        }
+    });
+    assert!(run(AddKey, &r.env, &r.places, &kit).is_ok());
+    assert!(item(&r, ENTRY) != before && r.key_works());
+    // The staged item may be left then; the next set-up replaces and deletes it.
+    r.ring().tells_keys.set(true);
+    assert_eq!(r.say(AddKey), "ok");
+    assert_eq!(r.ring().names(), [ENTRY]);
+}
+
+/// `status` looks at the slot only. An unlock uses what the lookup gives: the right key opens
+/// the folder, another one is told and opens nothing.
+#[test]
+fn a_status_and_an_unlock_with_two_items() {
+    for (first, locked) in [(false, false), (true, false), (true, true)] {
+        for op in [UnlockWallet, AutoUnlock] {
+            let r = slot_rig("two-items");
+            plant(&r, ENTRY, &"cd".repeat(32), first);
+            r.ring().other_locked.set(locked);
+            assert_eq!(r.say(Status), said("locked", "set-up", "unknown"));
+            let want = match (op, first, locked) {
+                (AutoUnlock, _, true) => "wallet-closed",
+                (_, true, false) => "wallet-mismatch",
+                _ => "ok",
+            };
+            assert_eq!(r.say(op), want, "{op:?} {first} {locked}");
+            assert_eq!(r.mounted(), want == "ok");
+            assert_eq!(r.ring().prompts.get(), 0);
+        }
     }
 }
 

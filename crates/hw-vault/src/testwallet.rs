@@ -23,6 +23,10 @@ pub enum Prompt {
 
 pub struct Store {
     pub entries: RefCell<BTreeMap<String, String>>,
+    /// Items with our attributes in a second keyring, not the default one. A lookup gives the
+    /// default one's when it has one, or, with `second_first`, the second one's.
+    pub second: RefCell<BTreeMap<String, String>>,
+    pub second_first: Cell<bool>,
     /// The wallet, or the default keyring.
     pub locked: Cell<bool>,
     /// The keyring that holds our items when `home` is not the default one.
@@ -92,6 +96,8 @@ impl Store {
     pub fn new() -> Self {
         Self {
             entries: RefCell::default(),
+            second: RefCell::default(),
+            second_first: Cell::new(false),
             locked: Cell::new(false),
             other_locked: Cell::new(false),
             plain: Cell::new(false),
@@ -134,6 +140,18 @@ impl Store {
 
     pub fn names(&self) -> Vec<String> {
         self.entries.borrow().keys().cloned().collect()
+    }
+
+    /// What a lookup of `entry` gives, of unlocked keyrings.
+    pub fn found(&self, entry: &str) -> Option<String> {
+        let first = self.entries.borrow().get(entry).cloned();
+        let second = self.second.borrow().get(entry).cloned();
+        let second = second.filter(|_| !self.other_locked.get());
+        if self.second_first.get() {
+            second.or(first)
+        } else {
+            first.or(second)
+        }
     }
 
     fn is_home_default(&self) -> bool {
@@ -394,8 +412,8 @@ pub fn slot_mount_code(w: &World, config: &str) -> Option<i32> {
     if !s.opened(s.item_lock())? || code_for(s.read_code.get(), ENTRY) != 0 {
         return Some(9);
     }
-    match s.entries.borrow().get(ENTRY) {
-        Some(key) if slot == keyed(key) => Some(0),
+    match s.found(ENTRY) {
+        Some(key) if slot == keyed(&key) => Some(0),
         Some(_) => Some(12),
         None => Some(9),
     }

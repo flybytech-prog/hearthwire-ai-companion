@@ -101,6 +101,22 @@ fn the_tools_get_the_users_environment() {
     assert!(names.iter().any(|n| n == "XDG_RUNTIME_DIR"));
 }
 
+/// With it libsecret would keep the key in a file of its own, where busctl does not look.
+/// gocryptfs hands its environment on to the secret-tool it starts.
+#[test]
+fn no_tool_gets_another_place_for_the_key() {
+    for front in ["app", "plasma"] {
+        let more = [(frontend::VARIABLE, front), ("SECRET_BACKEND", "file")];
+        let r = Rig::with("backend", &more).locked().with_slot().with_key();
+        for op in [Status, AddKey, UnlockWallet, Lock, RemoveKey, Destroy] {
+            assert!(!r.say(op).contains("failed"), "{op:?}");
+        }
+        let names = r.fake.0.env_names.borrow();
+        assert!(names.iter().any(|n| n == "XDG_RUNTIME_DIR"));
+        assert!(!names.iter().any(|n| n == "SECRET_BACKEND"), "{front}");
+    }
+}
+
 // --- create, unlock, lock ------------------------------------------------------------------
 
 #[test]
@@ -375,6 +391,40 @@ fn a_dead_mount_is_cleaned_up() {
     assert!(r.cipher().join("abcdef").exists());
 }
 
+/// Another program's dead mount, or a gocryptfs of another folder: never unmounted.
+#[test]
+fn a_strangers_dead_mount_is_left_alone() {
+    for (from, to) in [
+        ("fuse.gocryptfs", "fuse.sshfs"),
+        (
+            "/data/hearthwire/vault rw,user_id",
+            "/data/other rw,user_id",
+        ),
+    ] {
+        let r = Rig::new("dead-stranger").locked();
+        r.mount_line(from, to);
+        write(&r.point().with_file_name("dead"), "");
+        for op in [Status, Create, Unlock, Lock, ChangePassphrase, Destroy] {
+            assert_eq!(r.say(op), "not-verified", "{op:?}");
+        }
+        assert!(r.mounted() && r.tools_run().is_empty());
+        assert!(r.cipher().join("abcdef").exists());
+    }
+}
+
+/// gocryptfs writes a `_` for every comma into the table (N-e).
+#[test]
+fn an_own_dead_mount_of_a_folder_with_a_comma_is_cleaned_up() {
+    for op in [Status, Lock] {
+        let r = Rig::new("de,ad").locked();
+        r.mount_line("de_ad", "de_ad");
+        write(&r.point().with_file_name("dead"), "");
+        assert_eq!(r.say(op), if op == Lock { "ok" } else { LOCKED });
+        assert_eq!(r.tools_run(), ["fusermount3"]);
+        assert!(!r.mounted());
+    }
+}
+
 #[test]
 fn lock_retries_then_says_busy_and_never_forces() {
     let r = Rig::new("busy").locked();
@@ -543,6 +593,28 @@ fn destroy_deletes_the_folder_and_nothing_else() {
     assert!(r.root.join("outside/keep").exists());
     assert_eq!(r.say(Destroy), "ok");
     assert_eq!(r.say(Status), ABSENT);
+}
+
+/// Another session of the user has it open, at a mountpoint of its own: nothing goes, the key
+/// neither.
+#[test]
+fn destroy_leaves_a_folder_that_is_open_elsewhere() {
+    for r in [Rig::new("open,elsewhere"), Rig::app("open,elsewhere")] {
+        let r = r.locked().with_slot().with_key();
+        let table = r.root.join("mountinfo");
+        let line = World::line(r.cipher().to_str().unwrap(), "/run/other/vault");
+        write(&table, &line);
+        assert_eq!(r.say(Destroy), "not-locked");
+        assert!(r.cipher().join("abcdef").exists() && r.slot_works() && r.key_works());
+        assert!(r.tools_run().is_empty() && r.asked().is_empty());
+        // Another folder's does not count.
+        write(
+            &table,
+            &line.replace("hearthwire/vault", "hearthwire/vault2"),
+        );
+        assert_eq!(r.say(Destroy), "ok");
+        assert!(!r.cipher().exists());
+    }
 }
 
 /// The passphrase works beside a slot, with gocryptfs's own config.
