@@ -212,7 +212,7 @@ notes = "034 baseline (033 vendored tree)"
 [[exemptions.rustix]]
 version = "1.1.7"
 criteria = "safe-to-deploy"
-notes = "034 baseline (033 vendored tree)"
+notes = "1.1.6 -> 1.1.7 diff reviewed in task 039; 1.1.6 was 034 baseline"
 
 [[exemptions.rustls-pki-types]]
 version = "1.16.0"
