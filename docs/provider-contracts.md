@@ -749,6 +749,28 @@ dialogs, folders and modes. What differs:
     line feed, is never stored and never used for a slot. The kernel moves the
     key from pipe to pipe; the helper never reads it.
   - `create` leaves the item in the keyring: another data folder may use it.
+  - `secret-tool store` writes to the default keyring, but a lookup takes the
+    first unlocked item it finds in any keyring. So `add-key` replies
+    `wallet-write-failed` when the staged item is not the only one of its name,
+    when another keyring already holds the real one (for example from before you
+    changed the default keyring), or when the keyring does not say. It looks before the passphrase window opens
+    and again before it writes the real item; the old slot and its key still
+    work. 1.x does not look: its new slot can end up with a key that the unlock
+    doesn't find. `remove-key`, then `add-key` puts it right. Unlock the other
+    keyring first: by libsecret's source `secret-tool` deletes only in unlocked
+    ones, and `remove-key` replies `wallet-failed` while an item is left.
+  - A second item that another program writes at the very moment of the last step
+    is seen after it: `add-key` replies `wallet-write-failed` too, but the new
+    slot stays, because the old key is overwritten by then. One written still
+    later, or between the look and the lookup, is not seen.
+  - With two items, `status` still says `set-up`: it looks only at the slot.
+    `unlock --method wallet` and `auto-unlock` use the item the lookup gives: the
+    right one opens the folder, any other gives `wallet-mismatch` and opens
+    nothing. `auto-unlock` replies `wallet-closed` when one of them is in a locked
+    keyring other than the plain default one.
+  - No tool gets the variable `SECRET_BACKEND`. With `file` libsecret would keep
+    the key in a file of its own, while `busctl` asks the Secret Service whether it
+    is gone.
   - After a stop, no new password prompt opens when the item is known to be in a
     locked keyring that does not open by itself. Then `add-key` leaves its spare
     item `encrypted-chat-folder.new` and `remove-key` the item itself, the reply
@@ -761,7 +783,9 @@ dialogs, folders and modes. What differs:
   - `auto-unlock` replies `wallet-closed` and starts nothing when the item is in
     a locked keyring other than the plain default one, also while the default
     keyring is unlocked (1.x looks only at the default one's lock and may
-    prompt). `unlock --method wallet` may ask for that keyring's password.
+    prompt). `unlock --method wallet` may ask for that keyring's password. To get
+    the silent unlock back, unlock that keyring, then run `remove-key` and
+    `add-key`; `add-key` alone is not enough.
   - `auto-unlock` asks first whether a prompt could come up. A keyring that is
     locked in the moment between that answer and gocryptfs's own read can still
     show its prompt; the unlock is given up after 10 seconds (`wallet-closed`).
@@ -776,7 +800,17 @@ dialogs, folders and modes. What differs:
   say whether the entry is there, `destroy` tries to delete it and replies
   `wallet-failed` unless the wallet then says it is gone (1.x replies
   `"ok":true`). A wallet that is off, can't be reached or has no tools is no
-  error, as in 1.x.
+  error, as in 1.x. When both `vault-keys/` and the store fail, the reply is the
+  store's, `wallet-failed`, although a part of `vault-keys/` is left too; another
+  `destroy` clears both.
+- `destroy` also replies `not-locked`, and deletes nothing, when the encrypted
+  folder is mounted anywhere else in the mount table, for example by a second
+  session with a runtime folder of its own, as `purge` does (1.x deletes the
+  files under it). A mount in another mount namespace or on another machine can't
+  be seen.
+- `status`, `lock` and every other command clean up a dead mount (its program is
+  gone) at the mountpoint only when it is a gocryptfs mount of the encrypted
+  folder. Any other is `not-verified` and stays; 1.x unmounts it.
 - **`--web-data purge`**, for a folder that still has a wallet slot file, says
   `"ok":true` only when the wallet entry is gone or was never there, where 1.x
   also says so for a wallet that is off or without its tools. Otherwise the
@@ -1970,7 +2004,8 @@ like a cancel). Any other code becomes `failed`; a non-zero exit or output
 that is not one of the replies above becomes `bad-reply`. Every failure keeps
 the Chat tab on its card or in the private session; nothing is saved.
 
-gocryptfs exit codes are mapped as measured with gocryptfs 2.6.1: 12
+gocryptfs exit codes are mapped as measured with gocryptfs 2.6.1 (2.7.0 was
+compared with it by its source only, not run): 12
 `wrong-passphrase`; 9 `cancelled`; 10 `mount-failed`; 6 `absent` (`exists`
 for `create`); 11 `absent`; 19 `busy` when a mount is present afterwards,
 else `mount-failed`; anything else `init-failed` (`create`), `mount-failed`
@@ -2999,7 +3034,7 @@ exactly as in 1.1.0.
     not answer in 10 s), `not-set-up` (no slot, or SearchItems finds no
     item), `wallet-failed` (a query or lookup failed or timed out),
     `wallet-write-failed` (a store failed, or a slot file could not be
-    swapped), `wallet-mismatch` and `wallet-passwd-*` as in Plasma mode.
+    swapped; 2.0 also: a second item was found), `wallet-mismatch` and `wallet-passwd-*` as in Plasma mode.
     `missing-tool` when `secret-tool`, or `openssl` for a set-up, is missing.
   - Auto-unlock never prompts. While `Locked` is not `false` nothing more
     runs and the reply is `wallet-closed`, except for a `plain` keyring whose

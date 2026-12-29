@@ -63,6 +63,14 @@ impl Programs<'_> {
         hw_core::program::find(name, self.env.path())
     }
 
+    /// The user's environment, for every tool: gocryptfs hands it on to the program it reads a
+    /// key from. Without libsecret's `SECRET_BACKEND`: that can put the key in a file of its own,
+    /// while busctl asks the Secret Service whether it is gone.
+    fn vars(&self) -> Vec<(OsString, OsString)> {
+        let vars = self.env.vars.iter().cloned();
+        vars.filter(|(k, _)| k != "SECRET_BACKEND").collect()
+    }
+
     /// Starts a program that may wait for the user: never after a stop.
     pub fn start(&self, argv: &[OsString], known: Known, ends: Ends) -> Res<Box<dyn Proc>> {
         check_stop(self.kit)?;
@@ -72,7 +80,7 @@ impl Programs<'_> {
     /// Starts a program, also after a stop.
     pub fn begin(&self, argv: &[OsString], known: Known, ends: Ends) -> Res<Box<dyn Proc>> {
         contract::check(argv, self.mode, known)?;
-        self.kit.start(argv, &self.env.vars, ends).ok_or(MISSING)
+        self.kit.start(argv, &self.vars(), ends).ok_or(MISSING)
     }
 
     /// The one place that takes a tool's output: the version line, and the answers of qdbus6
@@ -86,7 +94,7 @@ impl Programs<'_> {
         let done = self.kit.run(Call {
             exe: Path::new(program),
             args: &args?,
-            env: &self.env.vars,
+            env: &self.vars(),
             timeout: Some(timeout),
             max_out: MAX_ANSWER,
             out: None,

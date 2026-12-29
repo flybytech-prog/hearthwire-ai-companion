@@ -130,6 +130,19 @@ impl<'a> Keyring<'a> {
         plain.is_some_and(|p| items.iter().all(|i| i.starts_with(&p)))
     }
 
+    /// Whether the staged item is the only one of its name, and no other keyring has a real one.
+    /// `secret-tool store` writes to the default keyring, but a lookup takes the first item it
+    /// finds in any: with a second one the slot could get a key that is not ours, or a later
+    /// unlock the wrong one. The staged item says which keyring the default one is. No answer
+    /// is no.
+    fn is_unambiguous(&self) -> bool {
+        let found = |entry| self.items(entry).map(Items::all);
+        let (Some(staged), Some(real)) = (found(ENTRY_NEW), found(ENTRY)) else {
+            return false;
+        };
+        tools::is_unambiguous(&staged, &real)
+    }
+
     /// Once the Secret Service answers and has a default collection.
     pub fn open(&self) -> Res<impl Store> {
         self.need()?;
@@ -211,7 +224,13 @@ impl Store for Opened<'_, '_> {
         self.0.store(key, entry, false)
     }
 
+    /// Only ever the staged one, for the slot's copy and for `commit`: so an old item in another
+    /// keyring is seen before the passphrase is asked for, and again before the real item is
+    /// overwritten.
     fn entry_pipe(&self, entry: &str) -> Res<OwnedFd> {
+        if !self.0.is_unambiguous() {
+            return Err(WRITE_FAILED);
+        }
         let lookup = tools::lookup(self.0.tool()?, entry);
         self.0.key_from(&lookup, PROMPT_TIMEOUT, FAILED)
     }
@@ -219,6 +238,11 @@ impl Store for Opened<'_, '_> {
     fn commit(&self) -> Res<()> {
         let key = self.entry_pipe(ENTRY_NEW)?;
         self.0.store(key, ENTRY, true)
+    }
+
+    fn is_settled(&self) -> bool {
+        let found = self.0.items(ENTRY).map(Items::all);
+        found.is_none_or(|i| i.len() < 2)
     }
 
     fn delete(&self, entry: &str, after: AfterStop) -> Res<()> {

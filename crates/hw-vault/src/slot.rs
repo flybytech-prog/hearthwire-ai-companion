@@ -15,7 +15,7 @@ const SLOT_MODE: u32 = 0o400;
 /// Far above any `gocryptfs.conf`.
 const MAX_CONF: u64 = 64 * 1024;
 
-const WRITE_FAILED: Fail = Fail::Code("wallet-write-failed");
+pub const WRITE_FAILED: Fail = Fail::Code("wallet-write-failed");
 
 /// One slot's names (`Keeper::slot`) in the opened key folder.
 pub struct Slot {

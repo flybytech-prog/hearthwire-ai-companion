@@ -1,5 +1,6 @@
-//! The gocryptfs contract, measured against gocryptfs 2.6.1 (1.x core/vault.py): flags, argv
-//! shapes, prompts and exit codes are in this file and nowhere else.
+//! The gocryptfs contract: flags, argv shapes, prompts and exit codes are in this file and
+//! nowhere else. Measured against gocryptfs 2.6.1 (1.x core/vault.py); 2.7.0 was compared with
+//! it by its source only.
 //!
 //! `check` runs before every start and takes only the shapes built here. It does not trust
 //! the caller: it compares the arguments themselves. The tools of a slot's key have their own

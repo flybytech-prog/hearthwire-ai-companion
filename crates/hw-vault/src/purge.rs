@@ -8,12 +8,11 @@
 use std::path::{Path, PathBuf};
 
 use hw_core::storage::{APP_DIR, Access, XdgDirs};
-use hw_desktop::base::{self, Env, Res, check_stop, real_path, refuse};
+use hw_desktop::base::{self, Env, Res, check_stop, refuse};
 use hw_desktop::frontend::{self, Mode};
 use hw_desktop::json::J;
-use hw_desktop::mountinfo::{self, Mount};
 use hw_desktop::vaultmount::{
-    self, KEYS_DIR, LOCK, Places, VAULT_DIR, WALLET_SLOT, is_from, runtime, vault_lock,
+    self, KEYS_DIR, LOCK, Places, VAULT_DIR, WALLET_SLOT, runtime, vault_lock,
 };
 
 use crate::programs::{Kit, Programs};
@@ -48,12 +47,8 @@ pub fn purge(env: &Env, places: &Places, kit: &dyn Kit) -> Res<J> {
         None => None,
     };
     let data = env.data()?;
-    let ciphers = [below(&data), below(&real_path(&data))];
     let points: Vec<PathBuf> = runtimes.iter().map(|r| below(r)).collect();
-    let mounted = |m: &Mount| {
-        ciphers.iter().any(|c| is_from(m, c)) || points.iter().any(|p| vaultmount::is_at(m, p))
-    };
-    if mountinfo::read(&places.mountinfo)?.iter().any(mounted) {
+    if vaultmount::is_in_use(places, &data, &points)? {
         return refuse("not-locked");
     }
 

@@ -209,3 +209,23 @@ fn the_name_of_a_keyring_in_a_path() {
         assert_eq!(collection(name), want);
     }
 }
+
+#[test]
+fn only_one_item_in_one_keyring_is_ours() {
+    let item = |i: &&str| format!("/org/freedesktop/secrets/collection/{i}");
+    for (staged, real, want) in [
+        (&["a/2"][..], &[][..], true),
+        (&["a/2"], &["a/1"], true),
+        (&["a/2"], &["ab/1"], false),
+        (&["a/2"], &["a/1", "a/3"], false),
+        (&["a/2"], &["a/1", "b/1"], false),
+        (&["a/2", "b/2"], &[], false),
+        (&["a/2", "a/3"], &["a/1"], false),
+        (&[], &[], false),
+        (&[], &["a/1"], false),
+    ] {
+        let paths = |all: &[&str]| all.iter().map(item).collect::<Vec<_>>();
+        let said = is_unambiguous(&paths(staged), &paths(real));
+        assert_eq!(said, want, "{staged:?} {real:?}");
+    }
+}

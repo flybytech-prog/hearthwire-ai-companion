@@ -9,7 +9,7 @@ use hw_desktop::vaultmount::LOCK;
 use super::{Key, PATIENT, State, Vault, done};
 use crate::contract::{self, Known, Phase};
 use crate::programs::Ends;
-use crate::slot::{self, Slot};
+use crate::slot::{self, Slot, WRITE_FAILED};
 use crate::store::{AfterStop, FAILED, Reading, Store};
 use crate::walletcontract::ENTRY_NEW;
 
@@ -80,7 +80,13 @@ impl Vault<'_> {
         if r != Err(FAILED) {
             store.drop_staged();
         }
-        r.and(cleared).and_then(|()| done())
+        r.and(cleared)?;
+        // The old key is overwritten by now, so the new slot stays: it works as soon as the
+        // second entry is gone.
+        if !store.is_settled() {
+            return Err(WRITE_FAILED);
+        }
+        done()
     }
 
     /// Stages a new key in the store and has gocryptfs wrap the copy's master key with it.

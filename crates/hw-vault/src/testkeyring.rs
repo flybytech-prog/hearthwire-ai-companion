@@ -60,12 +60,17 @@ impl Store {
                 let there = self.entries.borrow().contains_key(*entry);
                 let raw = self.raw_search.get().map(str::to_owned);
                 raw.or_else(|| {
-                    let path = format!("1 \"{}/{}\"", self.home.get(), entry.len());
-                    let said = match (there, self.item_lock().get()) {
-                        (false, _) => "aoao 0 0\n".to_owned(),
-                        (true, false) => format!("aoao {path} 0\n"),
-                        (true, true) => format!("aoao 0 {path}\n"),
+                    let path = |keyring: &str| format!(" \"{keyring}/{}\"", entry.len());
+                    let first = (there, self.item_lock().get(), path(self.home.get()));
+                    let there = self.second.borrow().contains_key(*entry);
+                    let second = (there, self.other_locked.get(), path(ELSEWHERE));
+                    let group = |locked: bool| {
+                        let here = |i: &&(bool, bool, String)| i.0 && i.1 == locked;
+                        let all: Vec<_> = [&first, &second].into_iter().filter(here).collect();
+                        let paths: String = all.iter().map(|i| &*i.2).collect();
+                        format!("{}{paths}", all.len())
                     };
+                    let said = format!("aoao {} {}\n", group(false), group(true));
                     let tells = self.tells_keys.get();
                     self.tells_keys.set(tells && !self.one_search.get());
                     tells.then_some(said)
@@ -104,7 +109,7 @@ fn lookup(entry: String, stdout: OwnedFd) -> Program {
         }
         let s = &w.keyring;
         let opened = s.opened(s.item_lock())?;
-        let mut value = s.entries.borrow().get(&entry).cloned();
+        let mut value = s.found(&entry);
         if let Some((which, text)) = s.reads_as.get()
             && which == entry
         {
@@ -135,6 +140,10 @@ fn clear(entry: String) -> Program {
         let s = &w.keyring;
         if s.opened(s.item_lock())? && s.removes.get() && s.keeps.get() != entry {
             s.entries.borrow_mut().remove(&entry);
+            // Only unlocked ones, and it asks for no password.
+            if !s.other_locked.get() {
+                s.second.borrow_mut().remove(&entry);
+            }
         }
         (ms >= 60).then_some(1)
     })

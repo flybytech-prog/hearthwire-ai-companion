@@ -104,6 +104,23 @@ pub struct Items {
     pub locked: Vec<String>,
 }
 
+impl Items {
+    pub fn all(self) -> Vec<String> {
+        [self.unlocked, self.locked].concat()
+    }
+}
+
+/// Whether the staged item is the only one, and at most one real one is there, in the same
+/// keyring.
+pub fn is_unambiguous(staged: &[String], real: &[String]) -> bool {
+    let keyring = |item: &str| item.rsplit_once('/').map(|(k, _)| k.to_owned());
+    match (staged, real) {
+        ([_], []) => true,
+        ([staged], [real]) => keyring(staged) == keyring(real),
+        _ => false,
+    }
+}
+
 /// `aoao <n> <paths> <m> <paths>`: the unlocked items, then the locked ones.
 pub fn items(answer: &str) -> Option<Items> {
     let mut words = answer.split_ascii_whitespace();
