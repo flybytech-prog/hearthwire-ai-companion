@@ -32,8 +32,10 @@ from hearthwire import cli
 from hearthwire.core import omarchysetup, webdata
 from test_frontend import mutant
 
-HYPRCTL = r'''#!{python}
-import json, os, re, sys, time
+# The files of every fake tool here and in test_omarchy_bar_setup. The helper may kill a tool at any moment, so a
+# file is replaced as a whole and a log line is one write. "stall" holds one moment, "TOOL ARGS: MOMENT": the tool
+# makes "stalled" there and hangs until it is killed.
+FAKE_FILES = r'''
 fake = os.environ["FAKE_HYPR"]
 
 
@@ -43,6 +45,33 @@ def read(name, default=""):
             return handle.read()
     except FileNotFoundError:
         return default
+
+
+def stall(moment):
+    if read("stall") == " ".join([os.path.basename(sys.argv[0]), *sys.argv[1:]]) + ": " + moment:
+        open(os.path.join(fake, "stalled"), "w").close()
+        time.sleep(30)
+
+
+def put(name, data):
+    path, part = os.path.join(fake, name), os.path.join(fake, "part." + str(os.getpid()))
+    with open(part, "wb") as handle:
+        handle.write(data)
+    if os.path.exists(path):
+        os.chmod(part, os.stat(path).st_mode & 0o777)
+    stall("put " + name)
+    os.replace(part, path)
+
+
+def log(name, line):
+    descriptor = os.open(os.path.join(fake, name), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    os.write(descriptor, (line + "\n").encode())
+    os.close(descriptor)
+'''
+
+HYPRCTL = r'''#!{python}
+import json, os, re, sys, time
+{files}
 
 
 def on_disk():
@@ -62,18 +91,14 @@ MASKS = dict(SHIFT=1, CTRL=4, ALT=8, SUPER=64)
 args = sys.argv[1:]
 command = args[0] if args else ""
 count = int(read("count." + command, "0")) + 1
-with open(os.path.join(fake, "count." + command), "w") as handle:
-    handle.write(str(count))
-with open(os.path.join(fake, "calls.log"), "a") as handle:
-    handle.write(json.dumps(args) + "\n")
-with open(os.path.join(fake, command + "-times.log"), "a") as handle:
-    handle.write(repr(time.monotonic()) + "\n")
+put("count." + command, str(count).encode())
+log("calls.log", json.dumps(args))
+log(command + "-times.log", repr(time.monotonic()))
 # What Hyprland has loaded: "disk" (it reloads on every write), "reload" (only at a reload), "never" (frozen),
 # "fixed" (binds.json alone, no bind of ours added).
 loads = read("loads", "disk")
 if args == ["reload"] and loads == "reload":
-    with open(os.path.join(fake, "loaded.lua"), "w") as handle:
-        handle.write(on_disk())
+    put("loaded.lua", on_disk().encode())
 loaded = on_disk() if loads == "disk" else read("loaded.lua")
 time.sleep(float(read("sleep." + command, "0") or 0))
 if args == ["binds", "-j"]:
@@ -171,7 +196,7 @@ class Setup:
         self.bin = tmp_path / "bin"
         self.bin.mkdir()
         self.hyprctl = self.bin / "hyprctl"
-        self.hyprctl.write_text(HYPRCTL.format(python=sys.executable))
+        self.hyprctl.write_text(HYPRCTL.format(python=sys.executable, files=FAKE_FILES))
         self.hyprctl.chmod(0o755)
         monkeypatch.setenv("PATH", str(self.bin))
         self.fake = tmp_path / "fake"
@@ -1412,12 +1437,11 @@ def test_proof_the_fifo_check_catches(setup):
 
 MENU = r"""#!{python}
 import json, os, sys, time
-fake = os.environ["FAKE_HYPR"]
+{files}
 if os.path.exists(os.path.join(fake, "menu.sleep")):
     time.sleep(float(open(os.path.join(fake, "menu.sleep")).read()))
-with open(os.path.join(fake, "menu.log"), "a") as handle:
-    handle.write(json.dumps({{"argv": sys.argv[1:], "omarchy": os.environ.get("OMARCHY_PATH"),
-                             "hearthwire": sorted(k for k in os.environ if k.startswith("HEARTHWIRE_"))}}) + "\n")
+log("menu.log", json.dumps({{"argv": sys.argv[1:], "omarchy": os.environ.get("OMARCHY_PATH"),
+                            "hearthwire": sorted(k for k in os.environ if k.startswith("HEARTHWIRE_"))}}))
 with open(os.path.join(fake, "menu.txt")) as handle:
     sys.stdout.write(handle.read())
 sys.exit(int(open(os.path.join(fake, "menu.rc")).read()) if os.path.exists(os.path.join(fake, "menu.rc")) else 0)
@@ -1434,7 +1458,7 @@ MENU_TEXT = ("SUPER + K                            Keybindings\n"
 
 def add_menu(setup, text=MENU_TEXT):
     tool = setup.bin / "omarchy-menu-keybindings"
-    tool.write_text(MENU.format(python=sys.executable))
+    tool.write_text(MENU.format(python=sys.executable, files=FAKE_FILES))
     tool.chmod(0o755)
     setup.fake_file("menu.txt", text)
 

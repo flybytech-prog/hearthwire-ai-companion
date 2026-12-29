@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -26,7 +27,7 @@ import pytest
 from hearthwire import cli
 from hearthwire.core import omarchysetup
 from test_frontend import mutant
-from test_omarchy_setup import FRESH, Setup, mode
+from test_omarchy_setup import FAKE_FILES, FRESH, Setup, mode
 
 SOURCE = Path(__file__).resolve().parent.parent / "app" / "omarchy-bar" / "hearthwire-usage"
 FILES = ("manifest.json", "BarWidget.qml", "BarLogic.js")
@@ -35,32 +36,20 @@ STOCK_SHELL = (b'{\n  "bar": {\n    "layout": {\n      "right": [\n        {\n  
 
 TOOL = r'''#!{python}
 import json, os, signal, sys, time
-fake = os.environ["FAKE_HYPR"]
+{files}
 manifest = os.path.join(os.environ["FAKE_PLUGINS"], "hearthwire-usage", "manifest.json")
 shell = os.environ["FAKE_SHELL"]
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
-
-
-def read(item, default=""):
-    try:
-        with open(os.path.join(fake, item)) as handle:
-            return handle.read()
-    except FileNotFoundError:
-        return default
-
-
+stall("start")
 count = int(read("count." + name, "0")) + 1
-with open(os.path.join(fake, "count." + name), "w") as handle:
-    handle.write(str(count))
-with open(os.path.join(fake, "tools.log"), "a") as handle:
-    handle.write(json.dumps({{"tool": name, "argv": args, "omarchy": os.environ.get("OMARCHY_PATH"),
+put("count." + name, str(count).encode())
+log("tools.log", json.dumps({{"tool": name, "argv": args, "omarchy": os.environ.get("OMARCHY_PATH"),
                              "hearthwire": sorted(k for k in os.environ if k.startswith("HEARTHWIRE_")),
-                             "folder": os.path.exists(manifest)}}) + "\n")
+                             "folder": os.path.exists(manifest)}}))
 if read("spawn." + name) and count == 1:
     import subprocess
     grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-    with open(os.path.join(fake, "pids." + name), "w") as handle:
-        handle.write(f"{{os.getpid()}} {{grandchild.pid}}")
+    put("pids." + name, f"{{os.getpid()}} {{grandchild.pid}}".encode())
 if read("stop." + name) and count == 1:
     os.kill(os.getppid(), signal.SIGTERM)
 time.sleep(float(read("sleep." + name, "0") or 0))
@@ -70,8 +59,7 @@ if name == "omarchy-plugin-catalog":
     print(json.dumps([{{"id": "omarchy.tray"}}] + ([{{"id": "hearthwire.usage", "kinds": ["bar-widget"]}}] if listed else [])))
 elif name == "omarchy-shell":
     if args == ["shell", "rescanPlugins"]:
-        with open(os.path.join(fake, "rescanned"), "w") as handle:
-            handle.write("1")
+        put("rescanned", b"1")
 elif name == "omarchy":
     pre = os.path.join(fake, "pre-enable")
     if args[:2] == ["plugin", "enable"]:
@@ -83,11 +71,9 @@ elif name == "omarchy":
         data = json.loads(before)
         right = data["bar"]["layout"]["right"]
         if {{"id": args[2]}} not in right:
-            with open(pre, "wb") as handle:
-                handle.write(before)
+            put(pre, before)
             right.append({{"id": args[2]}})
-            with open(shell, "w") as handle:
-                handle.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
+            put(shell, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode())
         print("Enabled " + args[2])
     elif args[:2] == ["plugin", "disable"]:
         if read("disable-fails"):
@@ -95,8 +81,7 @@ elif name == "omarchy":
         if os.path.exists(manifest) and os.path.exists(pre):
             with open(pre, "rb") as handle:
                 restored = handle.read()
-            with open(shell, "wb") as handle:
-                handle.write(restored)
+            put(shell, restored)
             os.unlink(pre)
         print("Disabled " + args[2])
     else:
@@ -136,9 +121,33 @@ class Bar(Setup):
         monkeypatch.setenv("FAKE_SHELL", str(self.shell))
         for tool in ("omarchy", "omarchy-plugin-catalog", "omarchy-shell"):
             path = self.bin / tool
-            path.write_text(TOOL.format(python=sys.executable))
+            path.write_text(TOOL.format(python=sys.executable, files=FAKE_FILES))
             path.chmod(0o755)
         self.bar_file = self.state_dir / "bar" / "usage.json"
+        self.asked = []  # What the helper asked its tool runner for, also when the deadline refused the start.
+        self.children = children = []  # What it started, also when the tool was killed before its log line.
+
+        class Recorded(subprocess.Popen):
+            def __init__(self, argv, *args, **kwargs):
+                super().__init__(argv, *args, **kwargs)
+                children.append(([os.path.basename(argv[0]), *argv[1:]], self))
+
+        monkeypatch.setattr(subprocess, "Popen", Recorded)
+
+    def run(self, *argv, module=None):
+        module = module or omarchysetup
+        real = module._omarchy_run
+
+        def recorded(tool, args, *rest, **kwargs):
+            self.asked.append([os.path.basename(tool), *args])
+            return real(tool, args, *rest, **kwargs)
+
+        with self.monkeypatch.context() as patch:
+            patch.setattr(module, "_omarchy_run", recorded)
+            return super().run(*argv, module=module)
+
+    def started(self):
+        return [command for command, _ in self.children]
 
     def tools(self):
         log = self.fake / "tools.log"
@@ -148,6 +157,8 @@ class Bar(Setup):
         return [[entry["tool"], *entry["argv"]] for entry in self.tools()]
 
     def clear_tools(self):
+        self.asked.clear()
+        self.children.clear()
         (self.fake / "tools.log").unlink(missing_ok=True)
         for counter in self.fake.glob("count.omarchy*"):
             counter.unlink()
