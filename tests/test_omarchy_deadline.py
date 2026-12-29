@@ -335,10 +335,15 @@ def bar_never_listed(h, module):
 
 def bar_undo_problems(h):
     """Undone as the undo promises: our folder gone, and a disable last exactly when an enable was tried.
-    How far a run got before its deadline depends on the machine's speed (task 027), never this check."""
-    commands = h.commands()
-    disabled_last = commands[-1:] == [DISABLE]
-    return ["not undone"] if h.ours.exists() or disabled_last != (ENABLE in commands) else []
+    How far a run got before its deadline depends on the machine's speed (task 027), never this check. So
+    "tried" is what the helper did, not what the fake logged (task 058): the deadline may kill an enable
+    before its log line, or pass between the catalog's answer and the enable, which is then refused unstarted
+    (the helper disables there too)."""
+    tried = ENABLE in h.asked
+    last = (h.started()[-1:] == [DISABLE], h.commands()[-1:] == [DISABLE])  # Started, and it ran.
+    if h.ours.exists() or last != (tried, tried):
+        return [f"not undone: folder {h.ours.exists()}, asked {h.asked}, started {h.started()}, ran {h.commands()}"]
+    return []
 
 
 def bar_enable_fails(h, module):
@@ -358,7 +363,7 @@ def bar_catalog_slow(h, module):
     scale(h, module, BAR_WAIT=4.0, ADD_BAR_DEADLINE=1.0)
     reply, elapsed = timed(h, module, "add", "--bar")
     problems = expect(reply, {"ok": False, "error": "os-error"}, elapsed, 1.0 + STOP)
-    return problems + bar_undo_problems(h) + ([] if ENABLE not in h.commands() else ["enabled"])
+    return problems + bar_undo_problems(h) + ([] if ENABLE not in h.asked else ["enabled"])
 
 
 def busy_lock(h, module):
@@ -414,6 +419,84 @@ DEADLINE_MUTANTS = {
 def test_proof_the_deadline_checks_catch(bar, name):
     case, old, new = DEADLINE_MUTANTS[name]
     assert SLOWEST[case](bar, configure(bar, mutant(omarchysetup, old, new)))
+
+
+# --- the deadline at an exact moment of a bar add ----------------------------------------------------------------
+
+
+class ClockUntil(Clock):
+    """Jumps past every deadline as soon as ``reached()``."""
+
+    def __init__(self, reached):
+        super().__init__()
+        self.reached = reached
+
+    def monotonic(self):
+        if not self.jump and self.reached():
+            self.jump = 1000.0
+        return super().monotonic()
+
+
+# The moment: where the fake tool stalls until the deadline kills it (None: right after the catalog listed us),
+# whether an enable was tried, and whether it was started.
+MOMENTS = {
+    "in a catalog call": ("omarchy-plugin-catalog: start", False, False),
+    "between the catalog and the enable": (None, True, False),
+    "in an enable before its log line": ("omarchy plugin enable hearthwire.usage: start", True, True),
+    "in an enable's counter write": ("omarchy plugin enable hearthwire.usage: put count.omarchy", True, True),
+}
+
+
+def moment_problems(bar, module, moment):
+    """The deadline passes at ``moment``, before an enable logs anything; the add is undone."""
+    stall, tried, started = MOMENTS[moment]
+    if stall is None:
+        clock = ClockUntil(lambda: any(child.returncode == 0 for _, child in bar.children))
+    else:
+        bar.fake_file("stall", stall)
+        clock = ClockUntil((bar.fake / "stalled").exists)
+    bar.monkeypatch.setattr(module, "time", clock)
+    reply = bar.run("add", "--bar", module=module)
+    assert clock.jump and ENABLE not in bar.commands()
+    assert (ENABLE in bar.asked, ENABLE in bar.started()) == (tried, started)
+    problems = [] if reply == {"ok": False, "error": "os-error"} else [f"reply {reply}"]
+    return problems + bar_undo_problems(bar)
+
+
+@pytest.mark.parametrize("moment", sorted(MOMENTS))
+def test_a_bar_add_cut_at_any_moment_is_undone(bar, moment):
+    assert moment_problems(bar, omarchysetup, moment) == []
+
+
+NO_UNDO = ("            undo()\n            raise\n", "            raise\n")
+NO_DISABLE = ("            if enabling:\n", "            if False:\n")
+MOMENT_MUTANTS = {
+    "no undo, nothing enabled": ("in a catalog call", *NO_UNDO),
+    "no undo after an enable": ("in an enable before its log line", *NO_UNDO),
+    "no disable after an enable never logged": ("in an enable before its log line", *NO_DISABLE),
+    "no disable after an enable cut in its write": ("in an enable's counter write", *NO_DISABLE),
+    "a disable with nothing enabled": ("in a catalog call", "        enabling = False\n", "        enabling = True\n"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(MOMENT_MUTANTS))
+def test_proof_the_undo_check_catches(bar, name):
+    moment, old, new = MOMENT_MUTANTS[name]
+    (problem,) = moment_problems(bar, configure(bar, mutant(omarchysetup, old, new)), moment)
+    assert problem.startswith("not undone")
+
+
+def test_proof_the_fakes_must_replace_their_files_whole(bar):
+    """A fake that empties its counter and then writes it: killed in between, the undo's disable crashes on the
+    empty file and the helper keeps the folder (the second cause of the task 058 flake)."""
+    tool = bar.bin / "omarchy"
+    source = tool.read_text()
+    whole = '    stall("put " + name)\n    os.replace(part, path)\n'
+    assert source.count(whole) == 1
+    tool.write_text(source.replace(whole, '    with open(path, "wb") as handle:\n        stall("put " + name)\n'
+                                          '        handle.write(data)\n'))
+    (problem,) = moment_problems(bar, omarchysetup, "in an enable's counter write")
+    assert problem.startswith("not undone: folder True") and bar.state()["bar"]["pending"] == "cleanup"
 
 
 # --- the numbers -----------------------------------------------------------------------------------------------
