@@ -1,5 +1,5 @@
 """tools/verify-vendor.py on small synthetic trees (task 034, fix round 1: audit M1, L2, review L4;
-fix round 5: the test-folder rule of tools/filter-vendor.py).
+fix round 5: the test-folder rule of tools/filter-vendor.py; task 060: its crate-root Cargo.lock rule).
 
 Each case starts from a clean pair (vendor/ as the filter leaves it, and a fresh `cargo vendor`
 copy), breaks one rule, and must make the script exit 1 with the named problem."""
@@ -31,8 +31,11 @@ BETA = {
     "benches/speed.rs": "// bench\n",
     "src/net/testdata/key.txt": "nested fixture\n",          # nested: the brief's case 1
     "src/net/testdata/deep/tests/more.txt": "deeper\n",
+    "Cargo.lock": "version = 4\n",                           # task 060: only this one goes
+    "Cargo.lock.orig": "version = 3\n",
+    "src/net/Cargo.lock": "nested lock\n",
 }
-BETA_DROPPED = ["tests/api.rs", "tests/data/vector.pem", "examples/demo.rs", "benches/speed.rs",
+BETA_DROPPED = ["Cargo.lock", "tests/api.rs", "tests/data/vector.pem", "examples/demo.rs", "benches/speed.rs",
                 "src/net/testdata/key.txt", "src/net/testdata/deep/tests/more.txt"]
 GAMMA_MANIFEST = 'build = "test/build.rs"\n'
 GAMMA = {"src/lib.rs": "// gamma\n", "test/build.rs": "fn main() {}\n", "test/data.txt": "build input\n",
@@ -76,7 +79,8 @@ def _edit_checksum(d, fn):
 def trees(tmp_path):
     fresh, vendor = tmp_path / "fresh", tmp_path / "vendor"
     sums = {}
-    sums["alpha"] = _crate(fresh, "alpha", "alpha", "1.0.0", {"src/lib.rs": "// alpha\n", "README.md": "a\n"})
+    sums["alpha"] = _crate(fresh, "alpha", "alpha", "1.0.0", {"src/lib.rs": "// alpha\n", "README.md": "a\n",
+                                                               "Cargo.lock": "version = 4\n"})
     # libsqlite3-sys: the filter's DROP_PATHS drop its bundled C source.
     sums["libsqlite3-sys"] = _crate(fresh, "libsqlite3-sys", "libsqlite3-sys", "0.41.0", {
         "src/lib.rs": "// sys\n", "sqlite3/sqlite3.c": "c\n", "sqlite3/sqlite3.h": "h\n",
@@ -87,7 +91,7 @@ def trees(tmp_path):
     # gamma: its build script lives in test/, so test/ stays whole (the exception); tests/ goes.
     sums["gamma"] = _crate(fresh, "gamma", "gamma", "0.3.0", GAMMA, GAMMA_MANIFEST)
     shutil.copytree(fresh, vendor)
-    for crate, rels in (("beta", BETA_DROPPED), ("gamma", GAMMA_DROPPED)):
+    for crate, rels in (("alpha", ["Cargo.lock"]), ("beta", BETA_DROPPED), ("gamma", GAMMA_DROPPED)):
         for rel in rels:
             (vendor / crate / rel).unlink()
         _edit_checksum(vendor / crate, lambda ck, rels=rels: [ck["files"].pop(r) for r in rels])
@@ -118,7 +122,7 @@ def _run(vendor, fresh, lock):
 def test_a_clean_filtered_tree_passes(trees):
     rc, out = _run(*trees)
     assert rc == 0, out
-    assert out.strip().endswith("5 crates, 15 listed files checked, 0 problem(s)")
+    assert out.strip().endswith("5 crates, 17 listed files checked, 0 problem(s)")
 
 
 def _shadow_odd(v):
@@ -204,7 +208,43 @@ def _bytes_in_exception(v):
     (v / "gamma" / "test" / "build.rs").write_text("fn main() { evil() }\n")
 
 
+def _drop_lock_near_miss(v):
+    (v / "beta" / "Cargo.lock.orig").unlink()
+    _edit_checksum(v / "beta", lambda ck: ck["files"].pop("Cargo.lock.orig"))
+
+
+def _drop_nested_lock(v):
+    (v / "beta" / "src" / "net" / "Cargo.lock").unlink()
+    _edit_checksum(v / "beta", lambda ck: ck["files"].pop("src/net/Cargo.lock"))
+
+
+def _drop_manifest_entry(v):
+    _edit_checksum(v / "alpha", lambda ck: ck["files"].pop("Cargo.toml"))
+
+
+def _keep_lock(v):
+    (v / "alpha" / "Cargo.lock").write_text("version = 4\n")
+    _edit_checksum(v / "alpha", lambda ck: ck["files"].__setitem__("Cargo.lock", _sha(b"version = 4\n")))
+
+
+def _keep_lock_unlisted(v):
+    (v / "alpha" / "Cargo.lock").write_text("version = 4\n")
+
+
+def _forged_lock(v):
+    (v / "alpha" / "Cargo.lock").write_text("version = 5\n")
+    _edit_checksum(v / "alpha", lambda ck: ck["files"].__setitem__("Cargo.lock", _sha(b"version = 5\n")))
+
+
 @pytest.mark.parametrize("tamper, problem", [
+    # task 060: the crate-root Cargo.lock goes, and only that file
+    (_drop_lock_near_miss, "beta 2.0.0: Cargo.lock.orig: dropped, but neither DROP_PATHS nor the test-folder rule drops it"),
+    (_drop_nested_lock, "beta 2.0.0: src/net/Cargo.lock: dropped, but neither DROP_PATHS nor the test-folder rule drops it"),
+    (_drop_manifest_entry, "alpha 1.0.0: Cargo.toml: dropped, but neither DROP_PATHS nor the test-folder rule drops it"),
+    # verify-vendor.py words every kept file of the filter's rule as "in a test folder"
+    (_keep_lock, "alpha 1.0.0: Cargo.lock: in a test folder the filter drops, but kept"),
+    (_keep_lock_unlisted, "alpha 1.0.0: Cargo.lock: unlisted file in a kept crate"),
+    (_forged_lock, "alpha 1.0.0: Cargo.lock: checksum differs from crates.io"),
     # fix round 5: a file missing for another reason than the rule or DROP_PATHS
     (_drop_src_beside_tests, "beta 2.0.0: src/testing/util.rs: dropped, but neither DROP_PATHS nor the test-folder rule drops it"),
     (_drop_near_miss_file, "beta 2.0.0: src/test.rs: dropped, but neither DROP_PATHS nor the test-folder rule drops it"),
@@ -248,8 +288,8 @@ def test_the_rule_drops_test_folders_at_any_depth(tmp_path):
     package = ck["package"]
     flt.strip_test_dirs(d, "beta", man, ck, False)
     left = sorted(f.relative_to(d).as_posix() for f in d.rglob("*") if f.is_file())
-    assert left == [".cargo-checksum.json", "Cargo.toml", "src/latest/a.rs", "src/lib.rs", "src/test.rs",
-                    "src/testing/util.rs"]
+    assert left == [".cargo-checksum.json", "Cargo.lock.orig", "Cargo.toml", "src/latest/a.rs", "src/lib.rs",
+                    "src/net/Cargo.lock", "src/test.rs", "src/testing/util.rs"]
     assert sorted(ck["files"]) == left[1:]
     assert ck["package"] == package
     for top in ("tests", "examples", "benches", "src/net/testdata"):
@@ -281,3 +321,46 @@ def test_the_rule_names_are_exact():
     assert flt.TEST_DIR_NAMES == {"tests", "test", "testdata", "test-data", "benches", "examples"}
     rels = ["a/test-data/x", "a/Tests/x", "a/test_data/x", "a/example/x", "a/bench/x", "testx/y", "a/b/c/test/d"]
     assert flt.test_dir_drops("e", {"package": {}}, rels) == {"a/test-data/x", "a/b/c/test/d"}
+
+
+# task 060: the crate-root Cargo.lock.
+def test_the_rule_drops_only_the_crate_root_lock():
+    flt = _filter()
+    rels = ["Cargo.lock", "Cargo.lock.orig", "cargo.lock", "Cargo.toml", "src/Cargo.lock", "fuzz/Cargo.lock", "xCargo.lock"]
+    assert flt.test_dir_drops("e", {"package": {}}, rels) == {"Cargo.lock"}
+
+
+def test_the_filter_drops_the_lock_of_a_crate_without_test_folders(tmp_path):
+    flt = _filter()
+    files = {"src/lib.rs": "// alpha\n", "Cargo.lock": "version = 4\n"}
+    d, ck, man = _fresh_crate(tmp_path, "alpha", files, "")
+    before = json.loads(json.dumps(ck))
+    assert flt.strip_test_dirs(d, "alpha", man, ck, True) == len("version = 4\n")  # a dry run only counts
+    assert (d / "Cargo.lock").is_file()
+    ck = json.loads(json.dumps(before))
+    flt.strip_test_dirs(d, "alpha", man, ck, False)
+    assert not (d / "Cargo.lock").exists() and (d / "src" / "lib.rs").is_file()
+    del before["files"]["Cargo.lock"]
+    assert ck == before  # the package checksum and every other entry stay
+    flt.verify(d, ck, ck["package"])
+
+
+def test_the_filter_refuses_a_linked_lock(tmp_path):
+    flt = _filter()
+    d, ck, man = _fresh_crate(tmp_path, "alpha", {"src/lib.rs": "// alpha\n"}, "")
+    (d / "Cargo.lock").symlink_to("src/lib.rs")
+    with pytest.raises(SystemExit, match="Cargo.lock rule: not a real file: alpha/Cargo.lock"):
+        flt.strip_test_dirs(d, "alpha", man, ck, False)
+    assert (d / "src" / "lib.rs").is_file()
+
+
+def test_the_committed_vendor_holds_nothing_the_rule_drops():
+    flt = _filter()
+    for d in sorted((ROOT / "vendor").iterdir()):
+        listed = json.loads((d / ".cargo-checksum.json").read_text())["files"]
+        if list(listed) == ["Cargo.toml"]:
+            continue  # a stub: its target files may sit in tests/, and it has no lock (checked below)
+        man = tomllib.loads((d / "Cargo.toml").read_text())
+        on_disk = {f.relative_to(d).as_posix() for f in d.rglob("*") if f.is_file()}
+        assert flt.test_dir_drops(man["package"]["name"], man, on_disk | set(listed)) == set(), d.name
+    assert not list((ROOT / "vendor").glob("*/Cargo.lock"))

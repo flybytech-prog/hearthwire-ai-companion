@@ -23,6 +23,10 @@ Re-vendoring (user go only; plan §3, the tree is protected):
   build needs (Cargo.toml `package.build`, `lib.path`, `bin.path`) stays by itself; a folder
   a build script or a non-test `include_*!` needs goes into KEEP_TEST_DIRS with its reason
   (build.md, fix round 5). test_dir_drops() is the one rule; verify-vendor.py reuses it.
+- ROOT_LOCK (task 060, user go 2026-12-29): in every kept crate the Cargo.lock next to its
+  Cargo.toml is dropped, with its entry in `files`. Cargo never reads a dependency's lock
+  file, but scanners (OpenSSF Scorecard) do, and report advisories for old versions we do not
+  build. Only that one file: a nested or renamed lock stays. Part of test_dir_drops() too.
 - Provenance: the `package` checksum (= Cargo.lock = crates.io) is never touched; for every
   kept file the crates.io sha256 from .cargo-checksum.json is kept and re-verified here.
   Removed files are simply dropped from `files`; stub files are new and unlisted.
@@ -42,6 +46,8 @@ TEST_DIR_NAMES = frozenset({"tests", "test", "testdata", "test-data", "benches",
 # crate name -> crate-relative folders that keep their test-like name but are needed by a build
 # script or a non-test include_*! (each one listed with its reason in build.md). None today.
 KEEP_TEST_DIRS = {}
+# Task 060: the crate's own lock file, dropped from the root of every kept crate (see the docstring).
+ROOT_LOCK = "Cargo.lock"
 
 
 def sha256(p: Path) -> str:
@@ -89,13 +95,17 @@ def build_paths(manifest: dict) -> list:
 
 
 def test_dir_drops(name: str, manifest: dict, rels) -> set:
-    """The test-folder rule: the crate-relative files (of `rels`) that it drops.
+    """The rule for every kept crate: the crate-relative files (of `rels`) that it drops.
 
     A file goes when one of its folders is named in TEST_DIR_NAMES; the outermost such folder
-    decides, and it stays whole if a build path lies inside it or KEEP_TEST_DIRS names it."""
+    decides, and it stays whole if a build path lies inside it or KEEP_TEST_DIRS names it.
+    ROOT_LOCK goes too, only at the crate root and only under that exact name."""
     keep = build_paths(manifest) + [d.rstrip("/") + "/" for d in KEEP_TEST_DIRS.get(name, [])]
     out = set()
     for rel in rels:
+        if rel == ROOT_LOCK:
+            out.add(rel)
+            continue
         parts = rel.split("/")
         for i, part in enumerate(parts[:-1]):
             if part in TEST_DIR_NAMES:
@@ -107,7 +117,7 @@ def test_dir_drops(name: str, manifest: dict, rels) -> set:
 
 
 def strip_test_dirs(crate: Path, name: str, manifest: dict, ck: dict, dry: bool) -> int:
-    """Apply test_dir_drops to a kept crate: drop the files from `files`, remove the folders."""
+    """Apply test_dir_drops to a kept crate: drop the files from `files`, remove the folders and the lock."""
     on_disk = [f.relative_to(crate).as_posix() for f in crate.rglob("*") if f.is_file() or f.is_symlink()]
     victims = test_dir_drops(name, manifest, set(on_disk) | set(ck["files"]))
     freed = 0
@@ -117,6 +127,8 @@ def strip_test_dirs(crate: Path, name: str, manifest: dict, ck: dict, dry: bool)
         if f.is_file() and not f.is_symlink():
             freed += f.stat().st_size
         ck["files"].pop(rel, None)
+        if rel == ROOT_LOCK:
+            continue
         parts = rel.split("/")
         tops.add("/".join(parts[: next(i for i, p in enumerate(parts) if p in TEST_DIR_NAMES) + 1]))
     if not dry:
@@ -125,6 +137,11 @@ def strip_test_dirs(crate: Path, name: str, manifest: dict, ck: dict, dry: bool)
             if p.is_symlink() or not p.is_dir():
                 sys.exit(f"test-folder rule: not a real folder: {crate.name}/{top}")
             shutil.rmtree(p)
+        if ROOT_LOCK in victims:
+            p = crate / ROOT_LOCK
+            if p.is_symlink() or not p.is_file():
+                sys.exit(f"Cargo.lock rule: not a real file: {crate.name}/{ROOT_LOCK}")
+            p.unlink()
     return freed
 
 
@@ -197,7 +214,7 @@ def main():
             ckp.write_text(json.dumps(ck, sort_keys=True, separators=(",", ":")))
             verify(crate, ck, lock_sums.get(key))  # after: every kept file still matches crates.io
     print(f"kept {len(keep)} linux crates; stubbed {len(stubbed)}; dropped paths in {dropped}; "
-          f"test folders dropped in {len(tested)} crates; freed {freed / 2**20:.1f} MiB")
+          f"test folders or Cargo.lock dropped in {len(tested)} crates; freed {freed / 2**20:.1f} MiB")
     for s in stubbed:
         print("  stub", s)
 
