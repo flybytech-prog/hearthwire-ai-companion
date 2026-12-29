@@ -811,6 +811,8 @@ dialogs, folders and modes. What differs:
 - `status`, `lock` and every other command clean up a dead mount (its program is
   gone) at the mountpoint only when it is a gocryptfs mount of the encrypted
   folder. Any other is `not-verified` and stays; 1.x unmounts it.
+  No command here clears a dead mount at another mountpoint, or one from before
+  the data folder was moved. `fusermount3 -u <mountpoint>` or a restart does.
 - **`--web-data purge`**, for a folder that still has a wallet slot file, says
   `"ok":true` only when the wallet entry is gone or was never there, where 1.x
   also says so for a wallet that is off or without its tools. Otherwise the
