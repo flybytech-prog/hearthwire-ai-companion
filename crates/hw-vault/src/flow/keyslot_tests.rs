@@ -6,11 +6,14 @@ use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use hw_desktop::vaultmount::WALLET_SLOT;
+
 use super::*;
 use crate::flow::{Operation, run};
 use crate::programs::FINISH;
 use crate::testkit::{NEW, Rig, Watch, at_every_look, chmod, mode, names, run_with, write};
 use crate::testwallet::Prompt;
+use crate::walletcontract::ENTRY;
 use Operation::{
     AddKey, AutoUnlock, ChangePassphrase, Create, Destroy, Lock, RemoveKey, Status, Unlock,
     UnlockWallet,

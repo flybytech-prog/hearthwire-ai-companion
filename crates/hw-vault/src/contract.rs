@@ -2,8 +2,8 @@
 //! shapes, prompts and exit codes are in this file and nowhere else.
 //!
 //! `check` runs before every start and takes only the shapes built here. It does not trust
-//! the caller: it compares the arguments themselves. The KDE Wallet tools have their own
-//! contract, walletcontract.rs, asked from here.
+//! the caller: it compares the arguments themselves. The tools of a slot's key have their own
+//! contracts, walletcontract.rs and keyringcontract.rs, asked from here.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -13,7 +13,7 @@ use hw_desktop::base::{OS_ERROR, Res};
 use hw_desktop::frontend::{ASKPASS_PATH, Mode};
 
 use crate::relay::RELAY_ARGUMENT;
-use crate::walletcontract;
+use crate::{keyringcontract, walletcontract};
 
 pub const GOCRYPTFS: &str = "gocryptfs";
 pub const FUSERMOUNT: &str = "fusermount3";
@@ -50,7 +50,7 @@ pub enum Phase {
     Init,
     Mount,
     Passwd,
-    /// A mount with a key slot: `-config`, and the key from KDE Wallet.
+    /// A mount with a key slot: `-config`, and the key from its store.
     SlotMount,
     /// `-passwd` on the staged copy of the config; the new key comes from stdin.
     Rekey,
@@ -88,7 +88,7 @@ pub const EXIT_CANCELLED: i32 = 9;
 pub const EXIT_NOT_EMPTY: i32 = 6;
 
 /// The reply code for an exit code other than 0 (`-1`: a signal ended it). 9 is a cancelled
-/// dialog, and an empty passphrase; with a slot the wallet's answer failed or was empty, and
+/// dialog, and an empty passphrase; with a slot the store's answer failed or was empty, and
 /// 12 is a key that does not fit the slot.
 pub fn exit_error(phase: Phase, code: i32) -> &'static str {
     match (phase, code) {
@@ -162,7 +162,7 @@ pub fn passwd(
     gocryptfs(program, Phase::Passwd, None, &ask, &[cipher])
 }
 
-/// Mounts with the slot `config`; gocryptfs itself runs `read`, the wallet's read of the key.
+/// Mounts with the slot `config`; gocryptfs itself runs `read`, the store's read of the key.
 pub fn slot_mount(
     program: &Path,
     config: &Path,
@@ -240,7 +240,10 @@ pub struct Known<'a> {
 /// Whether `ask` is what `phase` gets its passphrase or key from, word for word.
 fn is_extpass(phase: Phase, ask: &[OsString], mode: Mode, own: Option<&Path>) -> bool {
     if phase == Phase::SlotMount {
-        return mode == Mode::Plasma && walletcontract::is_unlock_read(ask);
+        return match mode {
+            Mode::Plasma => walletcontract::is_unlock_read(ask),
+            Mode::App => keyringcontract::is_unlock_lookup(ask),
+        };
     }
     let ask = if phase == Phase::Passwd {
         // The relay: this very program, its fixed argument and the marker.
@@ -320,7 +323,7 @@ fn is_gocryptfs(args: &[OsString], mode: Mode, known: Known) -> bool {
 
 /// Refuses every argv that is not one of this contract's shapes for this front end: other
 /// programs, other flags (key material, mount options, another `-config`), another dialog,
-/// prompt or wallet entry. `allow_` is refused in every word but an `-extpass` one's.
+/// prompt or entry of the key's store. `allow_` is refused in every word but an `-extpass` one's.
 pub fn check(argv: &[OsString], mode: Mode, known: Known) -> Res<()> {
     let Some((program, args)) = argv.split_first() else {
         return Err(OS_ERROR);
@@ -343,19 +346,23 @@ pub fn check(argv: &[OsString], mode: Mode, known: Known) -> Res<()> {
             Some(KDIALOG | ASKPASS) => {
                 is_dialog(program, mode) && argv == new_dialog(Path::new(program))
             }
-            // The app never uses KDE Wallet.
-            _ => mode == Mode::Plasma && walletcontract::fits(argv),
+            // Neither front end uses the other's store.
+            _ => match mode {
+                Mode::Plasma => walletcontract::fits(argv),
+                Mode::App => keyringcontract::fits(argv),
+            },
         };
     if fits { Ok(()) } else { Err(OS_ERROR) }
 }
 
-/// The same for a start whose output is taken: only the version line and qdbus6's answers.
-/// What kwallet-query and openssl print may be the key.
+/// The same for a start whose output is taken: only the version line, and qdbus6's and busctl's
+/// answers. What kwallet-query, secret-tool and openssl print may be the key.
 pub fn check_question(argv: &[OsString], mode: Mode) -> Res<()> {
     check(argv, mode, Known::default())?;
     let is_version = matches!(argv, [_, word] if word == VERSION);
     match argv.first() {
-        Some(program) if is_version || walletcontract::is_qdbus(program) => Ok(()),
+        Some(_) if is_version => Ok(()),
+        Some(p) if walletcontract::is_qdbus(p) || keyringcontract::is_busctl(p) => Ok(()),
         _ => Err(OS_ERROR),
     }
 }

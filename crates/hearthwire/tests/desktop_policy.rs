@@ -14,7 +14,7 @@ fn sources() -> Vec<(String, String)> {
     let mut out: Vec<_> = non_test_files()
         .into_iter()
         .filter(|p| {
-            let kits = ["testkit.rs", "testwallet.rs"];
+            let kits = ["testkit.rs", "testwallet.rs", "testkeyring.rs"];
             p.file_name().is_none_or(|n| !kits.iter().any(|k| n == *k))
         })
         .map(|p| {
@@ -81,9 +81,11 @@ fn no_network_and_one_way_to_start_a_program() {
 }
 
 /// Task 039: no passphrase and no key in this process. hw-vault has no way to read a pipe: its
-/// ends go from `std::io::pipe` into `Ends`, which only `Step::start` takes. The two files it
-/// reads are the relay's marker and the config a new slot is a copy of (its master key is
-/// wrapped with the passphrase), both through `open_read` and with a limit.
+/// ends go from `std::io::pipe` into `Ends`, which only `Step::start` takes, and one `splice`
+/// has the kernel move a counted key from one pipe to the next. The files it reads, all
+/// through `open_read` and with a limit: the relay's marker, the config a new slot is a copy
+/// of (its master key is wrapped with the passphrase), the name of the default keyring, and
+/// the first 32 bytes of that keyring.
 #[test]
 fn the_vault_code_reads_no_pipe() {
     let all = sources();
@@ -92,7 +94,7 @@ fn the_vault_code_reads_no_pipe() {
         .filter(|(n, _)| n.starts_with("hw-vault/"))
         .cloned()
         .collect();
-    assert_eq!(ours.len(), 11);
+    assert_eq!(ours.len(), 15);
     for word in [
         "Command",
         ".read(",
@@ -103,7 +105,7 @@ fn the_vault_code_reads_no_pipe() {
         "io::Read",
         "io::read",
         "io::copy",
-        "splice",
+        "tee(",
         "File::from",
         "as_fd",
         "AsFd",
@@ -123,28 +125,56 @@ fn the_vault_code_reads_no_pipe() {
         assert_eq!(uses(&ours, word), [""; 0], "{word}");
     }
     let count = |word: &str| -> usize { ours.iter().map(|(_, c)| c.matches(word).count()).sum() };
-    // Three pipes (the new passphrase, a new key, a stored one), one place that takes their
-    // ends, one start with the contract's check before it.
-    assert_eq!(count("io::pipe()"), 3);
+    // Five pipes (the new passphrase; KDE Wallet: a new key, a stored one; the keyring: what a
+    // tool prints, the counted key), one place that takes their ends, one start with the
+    // contract's check before it.
+    assert_eq!(count("io::pipe()"), 5);
     assert_eq!(count("Step::start("), 1);
     // Each is made, and goes into `Ends` or, at once, to who asked for it.
-    assert_eq!(count("reader"), 6);
+    assert_eq!(count("reader"), 8);
     assert_eq!(count("Some(reader.into())"), 2);
     assert_eq!(count("Ok(reader.into())"), 1);
-    assert_eq!(count("writer"), 7);
-    assert_eq!(count("Some(writer.into())"), 3);
+    assert_eq!(count("writer"), 11);
+    assert_eq!(count("Some(writer.into())"), 4);
     assert_eq!(count("drop(writer)"), 1);
     // That one: the stored key, only ever another program's stdin.
-    assert_eq!(count("entry_pipe("), 3);
-    assert_eq!(count("fn entry_pipe("), 1);
+    assert_eq!(count("entry_pipe("), 6);
+    assert_eq!(count("fn entry_pipe("), 3);
     let handed = count("stdin: Some(self.entry_pipe(");
-    assert_eq!(handed + count("stdin: Some(self.wallet.entry_pipe("), 2);
+    assert_eq!(handed + count("stdin: Some(store.entry_pipe("), 2);
     let of = |name: &str| &ours.iter().find(|(n, _)| n.ends_with(name)).unwrap().1;
-    let reads = |name: &str| of(name).matches("read_capped").count();
-    assert_eq!((count("read_capped"), reads("/flow.rs")), (2, 1));
-    assert_eq!(reads("/slot.rs"), 1);
+    // The third, and the keyring's other keys: counted and moved by `exact_key`, the one place
+    // that uses rustix here, then the stdin of `store`.
+    let keyring = of("/keyring.rs");
+    let here = |word: &str| (count(word), keyring.matches(word).count());
+    assert_eq!(here("rustix"), (2, 2));
+    assert_eq!(here("ioctl_fionread"), (2, 2));
+    assert_eq!(here("ioctl_fionread(source)"), (1, 1));
+    assert_eq!(here("splice"), (2, 2));
+    assert_eq!(here("splice(source, None, &writer, None, left,"), (1, 1));
+    assert_eq!(here("exact_key("), (2, 2));
+    assert_eq!(here("exact_key(&reader)"), (1, 1));
+    assert_eq!(here("Ok(key.into())"), (1, 1));
+    assert_eq!(here("stdin: Some(key)"), (1, 1));
+    // The files, by name.
+    let reads = |name: &str, word: &str| of(name).matches(word).count();
+    assert_eq!(count("read_capped"), 3);
+    for name in ["/flow.rs", "/slot.rs", "/keyringfile.rs"] {
+        assert_eq!(reads(name, "read_capped"), 1, "{name}");
+    }
+    assert_eq!(count("read_head"), 1);
+    assert_eq!(reads("/keyringfile.rs", "read_head::<HEAD>("), 1);
+    assert_eq!(reads("/keyringfile.rs", "const HEAD: usize = 32;"), 1);
+    assert_eq!(
+        reads("/keyringfile.rs", "const MAX_NAME_FILE: u64 = 256;"),
+        1
+    );
+    assert_eq!(
+        uses(&all, "read_head"),
+        ["hw-core/src/dirops.rs", "hw-vault/src/keyringfile.rs"]
+    );
     assert_eq!(count(".kit.start("), 1);
-    // `ask`: the version line and qdbus6's answers.
+    // `ask`: the version line, and qdbus6's and busctl's answers.
     assert_eq!(count("kit.run("), 1);
     for (name, check, start) in [
         ("fn begin(", "contract::check(", ".kit.start("),
@@ -159,6 +189,47 @@ fn the_vault_code_reads_no_pipe() {
     let relay = of("/relay.rs");
     assert_eq!(count("stdout()"), 1);
     assert!(relay.contains("dirops::meta(std::io::stdout())"));
+}
+
+/// A front end gets the store of its own mode, made in one place (and KDE Wallet for the purge,
+/// which returns before that in the app).
+#[test]
+fn each_front_end_has_one_store() {
+    let all = sources();
+    assert_eq!(uses(&all, "Keyring::new("), ["hw-vault/src/store.rs"]);
+    assert_eq!(
+        uses(&all, "Wallet::new("),
+        ["hw-vault/src/purge.rs", "hw-vault/src/store.rs"]
+    );
+    let code = |name: &str| &all.iter().find(|(n, _)| n == name).unwrap().1;
+    let store = code("hw-vault/src/store.rs");
+    assert!(store.contains("Mode::Plasma => Self::Wallet(Wallet::new(run)),"));
+    assert!(store.contains("Mode::App => Self::Keyring(Keyring::new(run)),"));
+}
+
+/// Every command does its job: nothing replies, or is said to reply, that it is still to come.
+#[test]
+fn nothing_is_left_for_later() {
+    let word = ["not", "yet"].join("-");
+    let mut files = Vec::new();
+    for top in ["crates", "docs"] {
+        let mut folders = vec![root().join(top)];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs" || e == "md") {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    assert!(files.len() > 100);
+    for path in files {
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(&word), "{}", path.display());
+    }
 }
 
 /// An open folder's daemon is an orphan by design: only a usage run adopts those (and ends

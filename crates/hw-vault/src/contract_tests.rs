@@ -11,6 +11,7 @@ const C: &str = "/data/hearthwire/vault";
 const M: &str = "/run/hearthwire/vault";
 const SLOT: &str = "/data/hearthwire/vault-keys/wallet.conf";
 const Q: &str = "/usr/bin/kwallet-query";
+const S: &str = "/usr/bin/secret-tool";
 const MARKER: &str = "/run/hearthwire/passwd.status";
 
 fn p(s: &str) -> &Path {
@@ -257,6 +258,66 @@ fn the_exact_command_lines_with_a_slot() {
     }
 }
 
+/// 1.x test_app_unlock_argv: the app's, whose dialog is no words of kdialog's.
+#[test]
+fn the_app_reads_its_own_item_only() {
+    let mount = |ask: &[OsString]| slot_mount(p(G), p(SLOT), ask, p(C), p(M));
+    let read = keyringcontract::lookup(p(S), walletcontract::ENTRY);
+    let got = mount(&read);
+    let ask = [S, "lookup", "application", "hearthwire", "item"];
+    let ask = ask.iter().chain(&["encrypted-chat-folder"]);
+    let ask: Vec<&str> = ask.flat_map(|w| ["-extpass", *w]).collect();
+    let want = [&[G, "-q", "-nosyslog", "-config", SLOT][..], &ask, &[C, M]].concat();
+    assert_eq!(got, words(&want));
+    assert!(ok(&got, Mode::App) && !ok(&got, Mode::Plasma));
+    let b = p("/usr/bin/busctl");
+    for ask in [
+        keyringcontract::lookup(p(S), walletcontract::ENTRY_NEW),
+        keyringcontract::lookup(p("secret-tool"), walletcontract::ENTRY),
+        keyringcontract::store(p(S), walletcontract::ENTRY),
+        keyringcontract::clear(p(S), walletcontract::ENTRY),
+        keyringcontract::search(b, walletcontract::ENTRY),
+        walletcontract::keygen(p("/usr/bin/openssl")),
+        walletcontract::read(p(Q), "kdewallet", walletcontract::ENTRY),
+        Vec::new(),
+    ] {
+        assert!(!ok(&mount(&ask), Mode::App), "{ask:?}");
+    }
+    let own = rekey(p(G), p(SLOT), p(ASKPASS_PATH), p(C));
+    assert!(ok(&own, Mode::App) && !ok(&own, Mode::Plasma));
+}
+
+/// 1.x test_check_argv_by_mode: neither front end starts a tool of the other's store.
+#[test]
+fn each_front_end_uses_its_own_store_only() {
+    let entry = walletcontract::ENTRY;
+    let b = p("/usr/bin/busctl");
+    for (argv, mode) in [
+        (keyringcontract::store(p(S), entry), Mode::App),
+        (keyringcontract::lookup(p(S), entry), Mode::App),
+        (keyringcontract::clear(p(S), entry), Mode::App),
+        (keyringcontract::default_locked(b), Mode::App),
+        (keyringcontract::search(b, entry), Mode::App),
+        (walletcontract::read(p(Q), "kdewallet", entry), Mode::Plasma),
+        (
+            walletcontract::write(p(Q), "kdewallet", entry),
+            Mode::Plasma,
+        ),
+        (
+            walletcontract::is_enabled(p("/usr/bin/qdbus6")),
+            Mode::Plasma,
+        ),
+    ] {
+        for m in [Mode::App, Mode::Plasma] {
+            assert_eq!(ok(&argv, m), m == mode, "{argv:?}");
+        }
+        // Not by a name on PATH either.
+        let mut relative = argv;
+        relative[0] = Path::new(&relative[0]).file_name().unwrap().to_owned();
+        assert!(!ok(&relative, mode), "{relative:?}");
+    }
+}
+
 /// `-config` only in the two shapes that need it, once, and only with the path this run
 /// computed.
 #[test]
@@ -346,6 +407,22 @@ fn only_a_question_may_be_answered() {
     assert!(asks(&words(&[G, "-version"]), Mode::App));
     assert!(asks(&walletcontract::open(d, "kdewallet"), Mode::Plasma));
     assert!(!asks(&walletcontract::open(d, "kdewallet"), Mode::App));
+    let b = p("/usr/bin/busctl");
+    for argv in [
+        keyringcontract::default_locked(b),
+        keyringcontract::search(b, walletcontract::ENTRY),
+    ] {
+        assert!(asks(&argv, Mode::App) && !asks(&argv, Mode::Plasma));
+    }
+    for argv in [
+        keyringcontract::lookup(p(S), walletcontract::ENTRY),
+        keyringcontract::store(p(S), walletcontract::ENTRY),
+        keyringcontract::clear(p(S), walletcontract::ENTRY),
+        walletcontract::keygen(p("/usr/bin/openssl")),
+        shapes(ASKPASS_PATH)[3].clone(),
+    ] {
+        assert!(!asks(&argv, Mode::App), "{argv:?}");
+    }
     for argv in [
         walletcontract::read(p(Q), "kdewallet", walletcontract::ENTRY),
         walletcontract::write(p(Q), "kdewallet", walletcontract::ENTRY),

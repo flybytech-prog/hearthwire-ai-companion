@@ -3,9 +3,9 @@
 //!
 //! This one program is everything: started as `front` it is the helper (then its worker and
 //! its relay, through the crate's own functions), and through links in a scratch `bin` it is
-//! gocryptfs, kdialog and fusermount3, and KDE Wallet's kwallet-query, qdbus6 and openssl.
-//! "Mounted" is a line in a scratch mount table; nothing is ever mounted, and the wallet is a
-//! scratch folder. `HOLD=<point>` makes a stand-in say it is there and wait; `<point>#2` is
+//! gocryptfs, the dialogs, fusermount3 and openssl, KDE Wallet's kwallet-query and qdbus6,
+//! and the app's secret-tool and busctl. "Mounted" is a line in a scratch mount table; nothing
+//! is ever mounted, and the wallet and the keyring are scratch folders. `HOLD=<point>` makes a stand-in say it is there and wait; `<point>#2` is
 //! the second time it comes there.
 //!
 //! As a test it has its own `main`: the helper roles need a process whose first thread is
@@ -21,22 +21,25 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use hw_desktop::base::{Env, Fail, error_reply};
+use hw_core::dirops::Meta;
+use hw_core::tool::{Call, Done};
+use hw_desktop::base::{Env, Fail, Sys, error_reply};
+use hw_desktop::frontend::ASKPASS_PATH;
 use hw_desktop::vaultmount::Places;
-use hw_vault::Operation;
+use hw_vault::{Ends, Kit, Operation, Proc, Worker};
 use rustix::process::{Pid, Signal, kill_process, set_parent_process_death_signal, setsid};
 
 const LONG: Duration = Duration::from_secs(25);
 const NAP: Duration = Duration::from_millis(5);
 
-const TOOLS: [&str; 6] = [
-    "gocryptfs",
-    "kdialog",
-    "fusermount3",
-    "kwallet-query",
-    "qdbus6",
-    "openssl",
-];
+/// What only one front end may run.
+const PLASMAS: [&str; 3] = ["kdialog", "kwallet-query", "qdbus6"];
+const APPS: [&str; 3] = ["hearthwire-askpass", "secret-tool", "busctl"];
+const SHARED: [&str; 3] = ["gocryptfs", "fusermount3", "openssl"];
+
+fn tools() -> impl Iterator<Item = &'static str> {
+    SHARED.into_iter().chain(PLASMAS).chain(APPS)
+}
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
@@ -45,7 +48,7 @@ fn main() -> ExitCode {
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    if TOOLS.contains(&name) {
+    if tools().any(|t| t == name) {
         return ExitCode::from(stand_in::run(name, &words));
     }
     match words.first().map(String::as_str) {
@@ -119,7 +122,7 @@ fn worker(front: &OsString, op: &str) -> ExitCode {
     places.mountinfo = stand_in::root().join("table");
     places.other_device = |_, _| true;
     places.default_runtime = stand_in::root().join("none");
-    let (reply, code) = match hw_vault::run(op, &env, &places, &worker) {
+    let (reply, code) = match hw_vault::run(op, &env, &places, &AppDialog(worker)) {
         Ok(reply) => (reply, 0),
         Err(Fail::Code(c)) => (error_reply(c), 0),
         Err(Fail::Stopped) => (error_reply("interrupted"), 143),
@@ -128,12 +131,64 @@ fn worker(front: &OsString, op: &str) -> ExitCode {
     ExitCode::from(code)
 }
 
+/// The worker, on a system where the app's dialog is installed as it must be. The one that
+/// may really be there is never started.
+struct AppDialog(Worker);
+
+impl Sys for AppDialog {
+    fn unix(&self) -> i64 {
+        self.0.unix()
+    }
+    fn mono(&self) -> Duration {
+        self.0.mono()
+    }
+    fn sleep(&self, d: Duration) {
+        self.0.sleep(d);
+    }
+    fn run(&self, call: Call<'_>) -> Done {
+        self.0.run(call)
+    }
+    fn stopped(&self) -> bool {
+        self.0.stopped()
+    }
+}
+
+impl Kit for AppDialog {
+    fn start(
+        &self,
+        argv: &[OsString],
+        env: &[(OsString, OsString)],
+        ends: Ends,
+    ) -> Option<Box<dyn Proc>> {
+        assert!(argv[0] != ASKPASS_PATH);
+        self.0.start(argv, env, ends)
+    }
+    fn own_path(&self) -> Option<PathBuf> {
+        self.0.own_path()
+    }
+    fn lstat(&self, path: &Path) -> Option<Meta> {
+        let mut m = self.0.lstat(Path::new("/"))?;
+        m.uid = 0;
+        m.mode = if path == Path::new(ASKPASS_PATH) {
+            0o100_755
+        } else {
+            0o040_755
+        };
+        Some(m)
+    }
+}
+
 /// The tools.
 mod stand_in {
     use super::*;
 
     pub fn root() -> PathBuf {
         std::env::var_os("HW_ROOT").unwrap().into()
+    }
+
+    /// Whether this is an app's home: no tool sees the variable that says so.
+    fn app() -> bool {
+        root().join("ring").exists()
     }
 
     /// Adds one line to a file of the scratch folder.
@@ -168,7 +223,12 @@ mod stand_in {
             .zip(args.iter().skip(1))
             .filter_map(|(a, b)| (a == "-extpass").then_some(b))
             .collect();
-        let out = Command::new(words[0])
+        let program = if words[0] == ASKPASS_PATH {
+            root().join("bin/hearthwire-askpass")
+        } else {
+            words[0].into()
+        };
+        let out = Command::new(program)
             .args(&words[1..])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -183,7 +243,7 @@ mod stand_in {
     }
 
     /// What gets a passphrase or a key on its stdin.
-    const TAKES: [&str; 2] = ["-passwd", "--write-password"];
+    const TAKES: [&str; 3] = ["-passwd", "--write-password", "store"];
 
     /// What every tool must find: no variable of ours, no other open file, no terminal.
     fn check(name: &str, args: &[String]) {
@@ -194,6 +254,10 @@ mod stand_in {
             if k == "DBUS_SESSION_BUS_ADDRESS" && !v.is_empty() {
                 note("bad", "a bus");
             }
+        }
+        let others = if app() { PLASMAS } else { APPS };
+        if others.contains(&name) {
+            note("bad", &format!("the other front end's {name}"));
         }
         let fds: Vec<(String, PathBuf)> = fs::read_dir("/proc/self/fd")
             .unwrap()
@@ -226,7 +290,7 @@ mod stand_in {
         check(name, args);
         let has = |w: &str| args.iter().any(|a| a == w);
         match name {
-            "kdialog" => dialog(args),
+            "kdialog" | "hearthwire-askpass" => dialog(args),
             "fusermount3" => {
                 hold("unmount");
                 let table = root().join("table");
@@ -249,6 +313,11 @@ mod stand_in {
                 0
             }
             "kwallet-query" => query(args),
+            "secret-tool" => secret_tool(args),
+            "busctl" => {
+                println!("{}", busctl(args));
+                0
+            }
             "qdbus6" => {
                 println!("{}", qdbus(args));
                 0
@@ -270,17 +339,73 @@ mod stand_in {
     }
 
     fn entry(name: &str) -> PathBuf {
-        root().join("wallet").join(name)
+        root()
+            .join(if app() { "ring" } else { "wallet" })
+            .join(name)
+    }
+
+    /// `new` or `real`.
+    fn which(name: &str) -> &'static str {
+        if name.ends_with(".new") {
+            "new"
+        } else {
+            "real"
+        }
+    }
+
+    fn put(name: &str, value: &str) {
+        fs::write(root().join("next-entry"), value).unwrap();
+        fs::rename(root().join("next-entry"), entry(name)).unwrap();
+    }
+
+    /// `store <label> | lookup | clear`, then the attributes, the item's name last.
+    fn secret_tool(args: &[String]) -> u8 {
+        let name = args.last().unwrap();
+        let (kind, which) = (&*args[0], which(name));
+        match kind {
+            "store" => {
+                let mut value = String::new();
+                std::io::stdin().read_to_string(&mut value).unwrap();
+                hold(&format!("store-{which}"));
+                if value.len() != 64 {
+                    note("bad", "not a whole key, or more");
+                }
+                put(name, &value);
+                0
+            }
+            "lookup" => {
+                hold(&format!("read-{which}"));
+                let Ok(value) = fs::read_to_string(entry(name)) else {
+                    return 1;
+                };
+                print(value.as_bytes());
+                0
+            }
+            _ => {
+                hold(&format!("clear-{which}"));
+                u8::from(fs::remove_file(entry(name)).is_err())
+            }
+        }
+    }
+
+    fn busctl(args: &[String]) -> String {
+        let name = args.last().unwrap();
+        if name == "Locked" {
+            hold("Locked");
+            return "b false".into();
+        }
+        hold("SearchItems");
+        if entry(name).exists() {
+            r#"aoao 1 "/org/freedesktop/secrets/collection/login/1" 0"#.into()
+        } else {
+            "aoao 0 0".into()
+        }
     }
 
     /// `--folder Hearthwire --write-password|--read-password <entry> <wallet>`.
     fn query(args: &[String]) -> u8 {
         let (kind, name) = (&*args[2], &*args[3]);
-        let which = if name.ends_with(".new") {
-            "new"
-        } else {
-            "real"
-        };
+        let which = which(name);
         if kind == "--read-password" {
             hold(&format!("read-{which}"));
             let Ok(value) = fs::read_to_string(entry(name)) else {
@@ -293,9 +418,7 @@ mod stand_in {
         let mut value = String::new();
         std::io::stdin().read_to_string(&mut value).unwrap();
         hold(&format!("store-{which}"));
-        let value = value.strip_suffix('\n').unwrap_or(&value);
-        fs::write(root().join("next-entry"), value).unwrap();
-        fs::rename(root().join("next-entry"), entry(name)).unwrap();
+        put(name, value.strip_suffix('\n').unwrap_or(&value));
         0
     }
 
@@ -332,7 +455,8 @@ mod stand_in {
         if key.trim().len() != 64 {
             return 9;
         }
-        let temp = config.with_file_name("wallet.conf.new.tmp");
+        let mut temp = config.as_os_str().to_owned();
+        temp.push(".tmp");
         fs::write(&temp, format!("key {}", key.trim())).unwrap();
         hold("slot-written");
         fs::set_permissions(&temp, fs::Permissions::from_mode(0o400)).unwrap();
@@ -443,6 +567,7 @@ struct Home {
     root: PathBuf,
     /// The helper's file.
     own: PathBuf,
+    app: bool,
 }
 
 impl Drop for Home {
@@ -487,11 +612,30 @@ impl Home {
         let root = fs::canonicalize(root).unwrap();
         let own = std::env::current_exe().unwrap();
         fs::write(root.join("data/kwalletd/kdewallet.kwl"), "").unwrap();
-        for tool in TOOLS {
+        for tool in tools() {
             symlink(&own, root.join("bin").join(tool)).unwrap();
         }
         fs::write(root.join("table"), "").unwrap();
-        Self { root, own }
+        Self {
+            root,
+            own,
+            app: false,
+        }
+    }
+
+    /// The app's, with its keyring.
+    fn app(mut self) -> Self {
+        fs::create_dir(self.root.join("ring")).unwrap();
+        self.app = true;
+        self
+    }
+
+    fn app_locked() -> Self {
+        Self::locked().app()
+    }
+
+    fn app_with_slot() -> Self {
+        Self::app_locked().and_a_slot()
     }
 
     fn locked() -> Self {
@@ -504,11 +648,14 @@ impl Home {
 
     /// With a working slot.
     fn with_slot() -> Self {
-        let h = Self::locked();
-        assert_eq!(h.say("add-key"), OK);
-        h.over();
-        assert!(h.slot_works());
-        h
+        Self::locked().and_a_slot()
+    }
+
+    fn and_a_slot(self) -> Self {
+        assert_eq!(self.say("add-key"), OK);
+        self.over();
+        assert!(self.slot_works());
+        self
     }
 
     fn cipher(&self) -> PathBuf {
@@ -518,10 +665,26 @@ impl Home {
         self.root.join("data/hearthwire/vault-keys")
     }
     fn entry(&self) -> Option<String> {
-        fs::read_to_string(self.root.join("wallet/encrypted-chat-folder")).ok()
+        fs::read_to_string(self.store().join("encrypted-chat-folder")).ok()
+    }
+    fn store(&self) -> PathBuf {
+        self.root.join(if self.app { "ring" } else { "wallet" })
+    }
+    fn slot_name(&self) -> &'static str {
+        if self.app {
+            "secret-service.conf"
+        } else {
+            "wallet.conf"
+        }
+    }
+    /// What `status` says of a locked folder without a slot.
+    fn locked_status(&self) -> String {
+        let more = r#","keyring":"secret-service","keyringStorage":"unknown""#;
+        let more = if self.app { more } else { "" };
+        format!(r#"{{"ok":true,"state":"locked","wallet":"off"{more}}}"#)
     }
     fn slot_works(&self) -> bool {
-        let slot = fs::read_to_string(self.keys().join("wallet.conf"));
+        let slot = fs::read_to_string(self.keys().join(self.slot_name()));
         slot.is_ok_and(|s| self.entry().is_some_and(|e| s == format!("key {e}")))
     }
     fn point(&self) -> PathBuf {
@@ -558,7 +721,10 @@ impl Home {
             .env("XDG_DATA_HOME", self.root.join("data"))
             .env("XDG_RUNTIME_DIR", self.root.join("run"))
             .env("DBUS_SESSION_BUS_ADDRESS", "")
-            .env("HEARTHWIRE_FRONTEND", "plasma")
+            .env(
+                "HEARTHWIRE_FRONTEND",
+                if self.app { "app" } else { "plasma" },
+            )
             .env("HW_ROOT", &self.root)
             .env("HOLD", hold)
             .stdin(Stdio::null())
@@ -945,7 +1111,7 @@ fn names(folder: &Path) -> Vec<String> {
 /// Runs `op` once, and then again for each point its tools came to, held there: the front
 /// gets SIGKILL, or SIGTERM. `check` gets the home, the reply (none from a killed front) and
 /// the point. A tool that is not ended by then may go on.
-fn at_every_step(op: &str, make: fn() -> Home, check: fn(&Home, Option<&str>, &str)) {
+fn at_every_step(op: &str, make: Make, check: fn(&Home, Option<&str>, &str)) {
     let h = make();
     let _ = fs::remove_file(h.root.join("steps"));
     assert_eq!(h.say(op).get(..10), OK.get(..10));
@@ -997,57 +1163,73 @@ fn at_every_step(op: &str, make: fn() -> Home, check: fn(&Home, Option<&str>, &s
     });
 }
 
+type Make = fn() -> Home;
+
+/// What deletes a key's entry with the folder. A purge by the app runs no tool at all, and
+/// leaves its item (the crate's own tests).
+const DELETES: [(&str, Make); 3] = [
+    ("destroy", Home::with_slot),
+    ("purge", Home::with_slot),
+    ("destroy", Home::app_with_slot),
+];
+
+/// Of either front end.
+const WITH_SLOT: [Make; 2] = [Home::with_slot, Home::app_with_slot];
+
 /// The front is gone or stopped at any step of a new set-up: the old slot or the new one
 /// opens the folder, and nothing is left beside it.
 fn a_set_up_ended_at_any_step_leaves_a_working_slot() {
-    at_every_step("add-key", Home::with_slot, |h, reply, step| {
-        assert!(
-            [None, Some(OK), Some(INTERRUPTED)].contains(&reply),
-            "{step}"
-        );
-        assert!(h.slot_works(), "{step}");
-        assert_eq!(names(&h.keys()), ["wallet.conf"], "{step}");
-        assert_eq!(
-            names(&h.root.join("wallet")),
-            ["encrypted-chat-folder"],
-            "{step}"
-        );
-        assert_eq!(h.say("unlock-wallet"), OK, "{step}");
-    });
+    for make in WITH_SLOT {
+        at_every_step("add-key", make, |h, reply, step| {
+            assert!(
+                [None, Some(OK), Some(INTERRUPTED)].contains(&reply),
+                "{step}"
+            );
+            assert!(h.slot_works(), "{step}");
+            assert_eq!(names(&h.keys()), [h.slot_name()], "{step}");
+            assert_eq!(names(&h.store()), ["encrypted-chat-folder"], "{step}");
+            assert_eq!(h.say("unlock-wallet"), OK, "{step}");
+        });
+    }
 }
 
 /// The first one: it works, or nothing of it is left.
 fn a_first_set_up_ended_at_any_step_leaves_all_or_nothing() {
-    at_every_step("add-key", Home::locked, |h, reply, step| {
-        let works = h.slot_works();
-        assert!(reply.is_none() || works == (reply == Some(OK)), "{step}");
-        let left = |all: &'static str| if works { vec![all] } else { vec![] };
-        assert_eq!(names(&h.keys()), left("wallet.conf"), "{step}");
-        assert_eq!(names(&h.root.join("wallet")), left("encrypted-chat-folder"));
-        // The write of the entry, once begun, is let finish.
-        assert!(works || !step.starts_with("store-real"), "{step}");
-        assert_eq!(h.say("unlock"), OK, "{step}");
-    });
+    for make in [Home::locked, Home::app_locked] {
+        at_every_step("add-key", make, |h, reply, step| {
+            let works = h.slot_works();
+            assert!(reply.is_none() || works == (reply == Some(OK)), "{step}");
+            let left = |all: &'static str| if works { vec![all] } else { vec![] };
+            assert_eq!(names(&h.keys()), left(h.slot_name()), "{step}");
+            assert_eq!(names(&h.store()), left("encrypted-chat-folder"));
+            // The write of the entry, once begun, is let finish.
+            assert!(works || !step.starts_with("store-real"), "{step}");
+            assert_eq!(h.say("unlock"), OK, "{step}");
+        });
+    }
 }
 
 /// 1.x test_a_killed_front_during_add_key_keeps_the_open_folder.
 fn a_set_up_ended_at_any_step_keeps_the_open_folder() {
-    let make = || {
-        let h = Home::locked();
+    fn opened(h: Home) -> Home {
         assert_eq!(h.say("unlock"), OK);
         h.over();
         h
-    };
-    at_every_step("add-key", make, |h, _, step| {
-        assert!(h.mounted() && h.daemon().is_some(), "{step}");
-        assert_eq!(h.slot_works(), !names(&h.keys()).is_empty(), "{step}");
-        assert_eq!(h.say("lock"), OK, "{step}");
-    });
+    }
+    let make: [Make; 2] = [|| opened(Home::locked()), || opened(Home::app_locked())];
+    for make in make {
+        at_every_step("add-key", make, |h, _, step| {
+            assert!(h.mounted() && h.daemon().is_some(), "{step}");
+            assert_eq!(h.slot_works(), !names(&h.keys()).is_empty(), "{step}");
+            assert_eq!(h.say("lock"), OK, "{step}");
+        });
+    }
 }
 
-fn an_unlock_with_the_wallet_ended_at_any_step() {
-    for op in ["unlock-wallet", "auto-unlock"] {
-        at_every_step(op, Home::with_slot, |h, reply, step| {
+fn an_unlock_with_the_key_ended_at_any_step() {
+    let ops = ["unlock-wallet", "auto-unlock"];
+    for (op, make) in ops.iter().flat_map(|op| WITH_SLOT.map(|m| (*op, m))) {
+        at_every_step(op, make, |h, reply, step| {
             assert!(
                 reply.is_none() || h.mounted() == (reply == Some(OK)),
                 "{step}"
@@ -1061,18 +1243,20 @@ fn an_unlock_with_the_wallet_ended_at_any_step() {
 
 /// Finished, or a second run finishes it.
 fn a_removal_ended_at_any_step_is_finished_by_the_next() {
-    at_every_step("remove-key", Home::with_slot, |h, _, step| {
-        assert!(h.slot_works() || names(&h.keys()).is_empty(), "{step}");
-        assert_eq!(h.say("remove-key"), OK, "{step}");
-        assert!(names(&h.keys()).is_empty() && names(&h.root.join("wallet")).is_empty());
-        assert_eq!(h.say("status"), LOCKED, "{step}");
-    });
+    for make in WITH_SLOT {
+        at_every_step("remove-key", make, |h, _, step| {
+            assert!(h.slot_works() || names(&h.keys()).is_empty(), "{step}");
+            assert_eq!(h.say("remove-key"), OK, "{step}");
+            assert!(names(&h.keys()).is_empty() && names(&h.store()).is_empty());
+            assert_eq!(h.say("status"), h.locked_status(), "{step}");
+        });
+    }
 }
 
 /// Nothing went, or everything did: the worker finishes without its front.
 fn a_destroy_or_purge_ended_at_any_step_is_whole() {
-    for op in ["destroy", "purge"] {
-        at_every_step(op, Home::with_slot, |h, reply, step| {
+    for (op, make) in DELETES {
+        at_every_step(op, make, |h, reply, step| {
             let gone = !h.cipher().exists();
             assert_eq!(gone, !h.keys().exists(), "{step}");
             assert_eq!(gone, h.entry().is_none(), "{step}");
@@ -1081,7 +1265,7 @@ fn a_destroy_or_purge_ended_at_any_step_is_whole() {
                 reply.is_none() || gone == (reply != Some(INTERRUPTED)),
                 "{step}"
             );
-            // A tool of the wallet runs only after the files went.
+            // A tool of the key's store runs only after the files went.
             assert!(gone || step.starts_with("version"), "{step}");
         });
     }
@@ -1089,21 +1273,23 @@ fn a_destroy_or_purge_ended_at_any_step_is_whole() {
 
 /// `create` over the slot of an older folder: the slot's files go, the entry never does.
 fn a_create_beside_an_old_slot_ended_at_any_step() {
-    let make = || {
-        let h = Home::with_slot();
+    fn older(h: Home) -> Home {
         fs::remove_dir_all(h.cipher()).unwrap();
         h
-    };
-    at_every_step("create", make, |h, reply, step| {
-        assert!(h.entry().is_some(), "{step}");
-        assert!(
-            h.mounted() == (reply == Some(OK)) || reply.is_none(),
-            "{step}"
-        );
-        let whole = names(&h.cipher()) == ["gocryptfs.conf", "gocryptfs.diriv"];
-        assert!(whole || !h.cipher().exists(), "{step}");
-        assert!(!h.keys().exists() || step.starts_with("version"), "{step}");
-    });
+    }
+    let make: [Make; 2] = [|| older(Home::with_slot()), || older(Home::app_with_slot())];
+    for make in make {
+        at_every_step("create", make, |h, reply, step| {
+            assert!(h.entry().is_some(), "{step}");
+            assert!(
+                h.mounted() == (reply == Some(OK)) || reply.is_none(),
+                "{step}"
+            );
+            let whole = names(&h.cipher()) == ["gocryptfs.conf", "gocryptfs.diriv"];
+            assert!(whole || !h.cipher().exists(), "{step}");
+            assert!(!h.keys().exists() || step.starts_with("version"), "{step}");
+        });
+    }
 }
 
 /// SIGKILL for the worker itself: nothing undoes the step. What the docs say is left, and
@@ -1122,22 +1308,25 @@ fn a_killed_worker_in_the_middle_of_a_slot() {
         let _ = fs::remove_file(h.root.join("at"));
     };
     // Between the swap and the entry: the new slot, the old key.
-    let h = Home::with_slot();
-    end(&h, "add-key", "store-real");
-    assert!(!h.slot_works());
-    assert_eq!(names(&h.keys()), ["wallet.conf", "wallet.conf.old"]);
-    let error = |code: &str| format!(r#"{{"ok":false,"error":"{code}"}}"#);
-    assert_eq!(h.say("unlock-wallet"), error("wallet-mismatch"));
-    assert_eq!(h.say("unlock"), OK);
-    assert_eq!(h.say("lock"), OK);
-    assert_eq!(h.say("add-key"), OK);
-    assert!(h.slot_works());
-    assert_eq!(names(&h.keys()), ["wallet.conf"]);
-    assert_eq!(names(&h.root.join("wallet")), ["encrypted-chat-folder"]);
-    h.over();
+    for make in WITH_SLOT {
+        let h = make();
+        end(&h, "add-key", "store-real");
+        assert!(!h.slot_works());
+        let slot = h.slot_name();
+        assert_eq!(names(&h.keys()), [slot, &format!("{slot}.old")]);
+        let error = |code: &str| format!(r#"{{"ok":false,"error":"{code}"}}"#);
+        assert_eq!(h.say("unlock-wallet"), error("wallet-mismatch"));
+        assert_eq!(h.say("unlock"), OK);
+        assert_eq!(h.say("lock"), OK);
+        assert_eq!(h.say("add-key"), OK);
+        assert!(h.slot_works());
+        assert_eq!(names(&h.keys()), [slot]);
+        assert_eq!(names(&h.store()), ["encrypted-chat-folder"]);
+        h.over();
+    }
     // After the files, before the entry: only this leaves one behind.
-    for op in ["destroy", "purge"] {
-        let h = Home::with_slot();
+    for (op, make) in DELETES {
+        let h = make();
         end(&h, op, "keygen");
         assert!(!h.cipher().exists() && h.entry().is_some(), "{op}");
         assert_eq!(h.keys().exists(), op == "purge");
@@ -1171,7 +1360,7 @@ const CASES: &[Case] = list![
     a_set_up_ended_at_any_step_leaves_a_working_slot,
     a_first_set_up_ended_at_any_step_leaves_all_or_nothing,
     a_set_up_ended_at_any_step_keeps_the_open_folder,
-    an_unlock_with_the_wallet_ended_at_any_step,
+    an_unlock_with_the_key_ended_at_any_step,
     a_removal_ended_at_any_step_is_finished_by_the_next,
     a_destroy_or_purge_ended_at_any_step_is_whole,
     a_create_beside_an_old_slot_ended_at_any_step,

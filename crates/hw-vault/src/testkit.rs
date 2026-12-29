@@ -114,6 +114,9 @@ pub struct World {
     pub cut: RefCell<Vec<String>>,
     pub act: Act,
     pub wallet: Store,
+    pub keyring: Store,
+    /// This is the app's run.
+    pub app: bool,
 }
 
 /// The fake system: `Kit` on a shared world.
@@ -274,7 +277,8 @@ impl World {
                     (ms >= 500).then_some(0)
                 })
             }
-            "openssl" => self.wallet.keygen(ends, self.is_stopped()),
+            "openssl" => self.store().keygen(ends, self.is_stopped()),
+            "secret-tool" => self.keyring.secret_tool(argv, ends, self.is_stopped()),
             "kwallet-query" => self.wallet.query(argv, ends, self.is_stopped()),
             "gocryptfs" if has("-passwd") && has("-config") => {
                 testwallet::rekey(self.config_of(argv).unwrap(), ends.stdin.unwrap())
@@ -283,8 +287,8 @@ impl World {
             "gocryptfs" => {
                 let cipher = argv[argv.len() - 2].clone();
                 let config = self.config_of(argv);
-                if config.is_some() && self.wallet.locked.get() {
-                    self.wallet.note_prompt(self.is_stopped());
+                if config.is_some() {
+                    self.store().touch(self.is_stopped());
                 }
                 // What fusermount3 and gocryptfs insist on.
                 assert_eq!(mode(Path::new(&last)), 0o700);
@@ -436,6 +440,16 @@ impl Sys for Fake {
                 },
             };
         }
+        if call.exe.ends_with("busctl") {
+            // busctl's own limit is the shorter one.
+            assert_eq!(limit, Duration::from_secs(3));
+            let (said, took) = self.0.keyring.busctl(call.args);
+            self.0.clock.set(self.0.clock.get() + took);
+            return Done::Exited {
+                code: Some(i32::from(said.is_none())),
+                out: said.unwrap_or_default().into_bytes(),
+            };
+        }
         assert_eq!(call.args, ["-version"]);
         Done::Exited {
             code: Some(0),
@@ -466,9 +480,14 @@ impl Kit for Fake {
         // Every stream but the ends of a pipe for a passphrase or a key is /dev/null.
         let has = |words: &[&str]| argv.iter().any(|a| words.contains(&&**a));
         let mounts = argv[0].ends_with("/gocryptfs") && !has(&["-passwd"]);
-        let takes = has(&["-passwd", "--write-password"]) && !mounts;
+        let takes = has(&["-passwd", "--write-password", "store"]) && !mounts;
         assert_eq!(ends.stdin.is_some(), takes);
-        let gives = [crate::contract::PROMPT_NEW, "rand", "--read-password"];
+        let gives = [
+            crate::contract::PROMPT_NEW,
+            "rand",
+            "--read-password",
+            "lookup",
+        ];
         assert_eq!(ends.stdout.is_some(), has(&gives) && !mounts);
         self.0.calls.borrow_mut().push(argv.clone());
         // What may ask the user starts right after a look at the stop flag; an unmount never
@@ -593,6 +612,8 @@ impl Rig {
                 own: RefCell::new(Some("/usr/bin/hearthwire".into())),
             },
             wallet: Store::new(),
+            keyring: Store::new(),
+            app: more.contains(&(frontend::VARIABLE, "app")),
         };
         Self {
             root,

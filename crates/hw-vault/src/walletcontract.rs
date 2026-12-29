@@ -23,7 +23,7 @@ pub const QDBUS_NAMES: [&str; 2] = [QDBUS, "qdbus-qt6"];
 /// Only setting a key up needs it.
 pub const OPENSSL: &str = "openssl";
 
-/// The key's entry, in KDE Wallet's folder `FOLDER`.
+/// The key's entry, in KDE Wallet's folder `FOLDER`; the keyring's item has the same name.
 pub const ENTRY: &str = "encrypted-chat-folder";
 /// Where a set-up keeps its new key until the new slot is keyed.
 pub const ENTRY_NEW: &str = "encrypted-chat-folder.new";

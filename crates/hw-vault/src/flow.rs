@@ -32,16 +32,14 @@ use hw_desktop::frontend::{self, ASKPASS_PATH, Mode};
 use hw_desktop::json::J;
 use hw_desktop::mountinfo::Mount;
 use hw_desktop::vaultmount::{
-    self, KEYRING_SLOT, KEYS_DIR, LOCK, Paths, Places, Root, VAULT_DIR, WALLET_SLOT, is_of,
-    is_ours, mount_root, top_mount,
+    self, KEYS_DIR, LOCK, Paths, Places, Root, VAULT_DIR, is_of, is_ours, mount_root, top_mount,
 };
 
 use crate::contract::{self, CONF_FILE, CONF_TEMP, Known, MARKER_TEMP, PASSWD_MARKER, Phase};
 use crate::programs::{Ends, Kit, MISSING, Proc, Programs};
 use crate::purge::{self, holds};
 use crate::slot::{self, Slot};
-use crate::wallet::{FAILED, Wallet};
-use crate::walletcontract::{self, ENTRY, PROMPT_TIMEOUT};
+use crate::store::{Keeper, Reading};
 
 /// How long a short tool may take.
 const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -61,10 +59,6 @@ const PATIENT: LockRule = LockRule {
     ..LOCK
 };
 
-/// The app's keyring slot is the next slice (039b, part B): its commands, and `destroy` while
-/// that slot is there. Nothing was changed.
-const NOT_YET: &str = "not-yet";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
     Status,
@@ -78,7 +72,7 @@ pub enum Operation {
     RemoveKey,
     /// `unlock --method wallet`.
     UnlockWallet,
-    /// The same at the start of Plasma: only when nothing would ask for a password.
+    /// The same at the start of Plasma or of the app: only when nothing would ask for a password.
     AutoUnlock,
     /// `--web-data purge` (purge.rs).
     Purge,
@@ -119,8 +113,8 @@ struct Tools {
 enum Key<'a> {
     /// The passphrase dialog.
     Passphrase,
-    /// The slot, and the entry in KDE Wallet's wallet of this name.
-    Wallet(&'a str),
+    /// The slot; gocryptfs reads its key so.
+    Slot(&'a Reading),
 }
 
 struct Vault<'a> {
@@ -130,7 +124,7 @@ struct Vault<'a> {
     kit: &'a dyn Kit,
     mode: Mode,
     tools: Tools,
-    wallet: Wallet<'a>,
+    keeper: Keeper<'a>,
     at: Paths,
 }
 
@@ -151,7 +145,6 @@ pub fn run<'a>(op: Operation, env: &'a Env, places: &'a Places, kit: &'a dyn Kit
         Op::Destroy => Vault::destroy,
         // It needs no gocryptfs, and also works without a runtime folder.
         Op::Purge => return purge::purge(env, places, kit),
-        _ if mode == Mode::App => return refuse(NOT_YET),
         Op::AddKey => Vault::add_key,
         Op::RemoveKey => Vault::remove_key,
         Op::UnlockWallet => Vault::unlock_wallet,
@@ -165,7 +158,7 @@ pub fn run<'a>(op: Operation, env: &'a Env, places: &'a Places, kit: &'a dyn Kit
         kit,
         mode,
         tools: find_tools(run),
-        wallet: Wallet::new(run),
+        keeper: Keeper::new(run),
         at: vaultmount::paths(env)?,
     })
 }
@@ -345,26 +338,29 @@ impl Vault<'_> {
     fn mount_attempt(&self, app: &PrivateDir, key: Key, refused: &mut bool) -> Res<()> {
         prepare_mountpoint(app)?;
         let (gocryptfs, at) = (self.gocryptfs()?, &self.at);
-        let config = slot::path(&at.data, WALLET_SLOT[0]);
-        let (phase, argv, known, limit) = match key {
+        let [slot, ..] = self.keeper.slot();
+        let config = slot::path(&at.data, slot);
+        let (phase, argv, known, reading) = match key {
             Key::Passphrase => {
                 let argv = contract::mount(gocryptfs, self.dialog()?, &at.cipher, &at.mountpoint);
                 (Phase::Mount, argv, Known::default(), None)
             }
-            Key::Wallet(name) => {
-                let read = walletcontract::read(self.wallet.query()?, name, ENTRY);
+            Key::Slot(reading) => {
+                let ask = &reading.argv;
                 let argv =
-                    contract::slot_mount(gocryptfs, &config, &read, &at.cipher, &at.mountpoint);
+                    contract::slot_mount(gocryptfs, &config, ask, &at.cipher, &at.mountpoint);
                 let known = Known {
                     config: Some(&config),
                     ..Known::default()
                 };
-                // KDE Wallet may ask for its own password.
-                (Phase::SlotMount, argv, known, Some(PROMPT_TIMEOUT))
+                // The store may ask for its own password.
+                (Phase::SlotMount, argv, known, Some(reading))
             }
         };
         let mut p = self.run.start(&argv, known, Ends::default())?;
-        let code = self.run.wait(&mut *p, limit, true)?.ok_or(FAILED)?;
+        let code = self.run.wait(&mut *p, reading.map(|r| r.limit), true)?;
+        // Without a limit there is always a code.
+        let code = code.ok_or(reading.map_or(OS_ERROR, |r| r.late))?;
         let top = self.mounted()?;
         if code != 0 {
             *refused = code == contract::EXIT_ALREADY_MOUNTED && top.is_some();
@@ -466,35 +462,25 @@ impl Vault<'_> {
         };
         let mut reply = vec![ok, ("state", J::str(state.word()))];
         if matches!(state, State::Locked | State::Unlocked) {
-            match self.mode {
-                // The question is outside the lock: it may take its whole time limit.
-                Mode::Plasma => {
-                    reply.push(("wallet", J::str(self.wallet_word(ready))));
-                    let missing = self.wallet.missing();
-                    if !missing.is_empty() {
-                        reply.push(("missing", J::strs(missing)));
-                    }
-                }
-                Mode::App => {
-                    reply.push(("wallet", J::str("unavailable")));
-                    reply.push(("keyring", J::str("secret-service")));
-                    reply.push(("keyringStorage", J::str("unknown")));
-                }
+            // The question is outside the lock: it may take its whole time limit.
+            reply.push(("wallet", J::str(self.store_word(ready))));
+            reply.extend(self.keeper.about());
+            let missing = self.keeper.missing();
+            if !missing.is_empty() {
+                reply.push(("missing", J::strs(missing)));
             }
         }
         Ok(J::obj(reply))
     }
 
-    fn wallet_word(&self, ready: bool) -> &'static str {
-        match self
-            .wallet
-            .need()
-            .ok()
-            .and_then(|()| self.wallet.is_enabled())
-        {
-            Some(true) if ready => "set-up",
-            Some(true) => "off",
-            _ => "unavailable",
+    /// Whether the key's store can be used, and whether the slot is there.
+    fn store_word(&self, ready: bool) -> &'static str {
+        if self.keeper.need().is_err() || !self.keeper.answers() {
+            "unavailable"
+        } else if ready {
+            "set-up"
+        } else {
+            "off"
         }
     }
 
@@ -711,8 +697,8 @@ impl Vault<'_> {
         }
     }
 
-    /// Deletes the cipher folder, the key folder and the bare mountpoint, then the wallet
-    /// entry when this folder had that slot. Both front ends' slot files go, but only this
+    /// Deletes the cipher folder, the key folder and the bare mountpoint, then the key's
+    /// entry when this folder had this front end's slot. Both front ends' slot files go, but only this
     /// one's key: the other's store is not asked. Nothing here waits for a stop: the worker
     /// finishes also when the front is gone.
     fn destroy(&self) -> Res<J> {
@@ -724,13 +710,7 @@ impl Vault<'_> {
         if let Some(dir) = self.data_app()? {
             // Anything odd holds no slot; what of it goes, `remove_tree` says.
             if let Ok(Some(keys)) = dir.child(KEYS_DIR, Access::Read) {
-                let there = |name: &str| os(keys.stat_at(name)).map(|m| m.is_some());
-                for name in KEYRING_SLOT {
-                    if self.mode == Mode::App && there(name)? {
-                        return refuse(NOT_YET);
-                    }
-                }
-                had_slot = holds(&keys, WALLET_SLOT);
+                had_slot = holds(&keys, self.keeper.slot());
             }
             for name in [VAULT_DIR, KEYS_DIR] {
                 dir.remove_tree(name.as_ref())?;
@@ -742,8 +722,8 @@ impl Vault<'_> {
         }
         let bare = app.remove_tree(VAULT_DIR.as_ref());
         // Before that error: without the slot's file no later run would come back to it.
-        if had_slot && self.mode == Mode::Plasma {
-            self.wallet.forget()?;
+        if had_slot {
+            self.keeper.forget()?;
         }
         bare.map_err(Fail::from).and_then(|()| done())
     }

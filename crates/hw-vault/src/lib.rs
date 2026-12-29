@@ -16,32 +16,38 @@
 //!   the one check of the workspace).
 //!
 //! A key slot is a second way in: a copy of the config whose master key is wrapped with a
-//! random key that KDE Wallet keeps (slot.rs, wallet.rs). Rule one holds for that key too. The
-//! app's keyring slot is the next slice: there every slot command replies `not-yet`, and so
-//! does `destroy` while that slot's file is there.
+//! random key that KDE Wallet keeps for the widget, and the Secret Service's keyring for the app
+//! (slot.rs, store.rs). Rule one holds for that key too.
 #![forbid(unsafe_code)]
 
 mod contract;
 mod flow;
+mod keyring;
+mod keyringcontract;
+mod keyringfile;
 mod programs;
 mod purge;
 mod relay;
 mod slot;
+mod store;
 mod wallet;
 mod walletcontract;
 mod worker;
 
 pub use flow::{Operation, run};
+/// For tests/processes.rs: its worker says who owns the app's dialog.
+#[doc(hidden)]
+pub use programs::{Ends, Kit, Proc};
 pub use relay::{RELAY_ARGUMENT, relay};
 pub use worker::{WORKER_ARGUMENT, Worker, front, worker_of};
 
-// Declared now so Cargo.lock and vendor/ hold the approved graph (task 034); used from the
-// key slots on.
+// Not used here; declared so Cargo.lock and vendor/ keep the approved graph (task 034).
 use base64 as _;
 use hw_sys as _;
-use rustix as _;
 use zeroize as _;
 
+#[cfg(test)]
+mod testkeyring;
 #[cfg(test)]
 mod testkit;
 #[cfg(test)]
