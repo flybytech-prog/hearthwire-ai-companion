@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import stat
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -217,26 +218,46 @@ def _require_safe_rmtree() -> None:
         raise HelperError("os-error")
 
 
+# How often remove_entry starts over when something vanished under it.
+MAX_REMOVE_TRIES = 5
+
+
+def _entry_info(parent: int, name: str) -> Optional[os.stat_result]:
+    try:
+        return os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise HelperError("os-error") from None
+
+
 def remove_entry(parent: int, name: str) -> None:
-    """Delete ``name`` below ``parent``; a symlink is unlinked, never followed."""
+    """Delete ``name`` below ``parent``; a symlink is unlinked, never followed.
+
+    Returns only when the entry is gone. Before Python 3.13 ``rmtree`` stops with
+    FileNotFoundError at the first file somebody else deleted, and leaves the
+    rest: so look again and start over, at most MAX_REMOVE_TRIES times in all,
+    then os-error. Every try checks anew what the entry is and whose.
+    """
     _require_safe_rmtree()
-    try:
-        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    except FileNotFoundError:
-        return
-    except OSError:
-        raise HelperError("os-error") from None
-    try:
-        if stat.S_ISDIR(info.st_mode):
-            if info.st_uid != os.getuid():
-                raise HelperError("not-owned")
-            shutil.rmtree(name, dir_fd=parent)
-        else:
-            os.unlink(name, dir_fd=parent)
-    except FileNotFoundError:
-        return
-    except OSError:
-        raise HelperError("os-error") from None
+    for _ in range(MAX_REMOVE_TRIES):
+        info = _entry_info(parent, name)
+        if info is None:
+            return
+        try:
+            if stat.S_ISDIR(info.st_mode):
+                if info.st_uid != os.getuid():
+                    raise HelperError("not-owned")
+                shutil.rmtree(name, dir_fd=parent)
+            else:
+                os.unlink(name, dir_fd=parent)
+            return
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise HelperError("os-error") from None
+    if _entry_info(parent, name) is not None:
+        raise HelperError("os-error")
 
 
 def _remove_profiles(web: int, applet: int, keep: Optional[int]) -> None:
@@ -420,18 +441,32 @@ def _process_owner(process: str) -> Optional[int]:
     return None
 
 
-def _fd_paths(process: str) -> Iterator[str]:
-    """The fd link targets; nothing for an fd folder or link that can't be read."""
+def _device(path: str) -> Optional[int]:
+    try:
+        return os.stat(path).st_dev
+    except OSError:
+        return None
+
+
+def _fd_paths(process: str, device: Optional[int]) -> Iterator[Optional[str]]:
+    """The fd link targets; nothing for an fd folder or link that can't be read.
+
+    Except a target too long for the kernel to give (a page, so 4095 bytes): site
+    folders can be that deep. That is None, "may be anywhere", unless the open
+    file is on another device than ``device``. ``maps`` has no such limit.
+    """
     fd_dir = os.path.join(process, "fd")
     try:
         entries = os.listdir(fd_dir)
     except OSError:
         return
     for entry in entries:
+        link = os.path.join(fd_dir, entry)
         try:
-            yield os.readlink(os.path.join(fd_dir, entry))
-        except OSError:
-            continue
+            yield os.readlink(link)
+        except OSError as error:
+            if error.errno == errno.ENAMETOOLONG and (device is None or _device(link) in (None, device)):
+                yield None
 
 
 def _mapped_paths(process: str) -> Iterator[str]:
@@ -459,8 +494,9 @@ def site_folder_in_use(folder: str, *, proc_root: Optional[str] = None, uid: Opt
     Plasma desktop several always are, so counting them as busy would make
     every remove-site busy (review-4 H1). Such a hidden process is covered by
     the LevelDB lock probe (site_locks_held), which sees locks from any
-    process. When ``proc_root`` itself can't be listed nothing can be known,
-    so that fails as os-error.
+    process. An open file whose path is too long to read counts when it is on
+    the folder's device, or when that can't be told. When ``proc_root`` itself
+    can't be listed nothing can be known, so that fails as os-error.
     """
     root = PROC_ROOT if proc_root is None else proc_root
     owner = os.getuid() if uid is None else uid
@@ -468,12 +504,13 @@ def site_folder_in_use(folder: str, *, proc_root: Optional[str] = None, uid: Opt
         pids = [name for name in os.listdir(root) if name.isdigit()]
     except OSError:
         raise HelperError("os-error") from None
+    device = _device(folder)
     for pid in pids:
         process = os.path.join(root, pid)
         if _process_owner(process) != owner:
             continue
-        for path in _fd_paths(process):
-            if _names_folder(path, folder):
+        for path in _fd_paths(process, device):
+            if path is None or _names_folder(path, folder):
                 return True
         for path in _mapped_paths(process):
             if _names_folder(path, folder):
@@ -489,10 +526,15 @@ def site_folder_in_use(folder: str, *, proc_root: Optional[str] = None, uid: Opt
 # us read. An open file description lock (F_OFD_SETLK) conflicts with it
 # too; a flock() lock is separate, so it is probed as well.
 LOCK_NAME = "LOCK"
-# Bounds of the walk: deeper folders or more entries than any profile has
-# mean something odd lives there, so nothing is deleted (os-error).
-MAX_LOCK_DEPTH = 16
-MAX_LOCK_ENTRIES = 200_000
+# Bounds of the walk; beyond them nothing is deleted (os-error). The site's page
+# decides how much there is, so they are far above any real profile; the time
+# is what ends the walk of a slow or endless folder. The front ends must wait
+# longer than MAX_LOCK_SECONDS plus the delete (the app: 180 s; Plasma: no limit).
+MAX_LOCK_DEPTH = 511
+MAX_LOCK_ENTRIES = 2_000_000
+MAX_LOCK_SECONDS = 30
+# Injectable for tests.
+_monotonic = time.monotonic
 _LOCK_FLAGS = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0)
 
 
@@ -534,6 +576,20 @@ def _lock_is_held(directory: int, name: str) -> bool:
         _close(descriptor)
 
 
+def _identity(directory: int) -> tuple[int, int]:
+    info = os.fstat(directory)
+    return info.st_dev, info.st_ino
+
+
+def _go_to(directory: int, name: str) -> None:
+    """Make the descriptor ``directory`` the folder ``name`` below it (or ``..``); no link is followed."""
+    target = os.open(name, _DIR_FLAGS, dir_fd=directory)
+    try:
+        os.dup2(target, directory, inheritable=False)
+    finally:
+        _close(target)
+
+
 def site_locks_held(site: int) -> bool:
     """True when a ``LOCK`` entry below the open ``site`` folder is locked or odd.
 
@@ -545,44 +601,54 @@ def site_locks_held(site: int) -> bool:
     the safe answer; only one of our own processes can plant one in the
     0700 folder, and Clear chat data (``remove``, no probe) still deletes it.
     Walks with directory fds only (``O_NOFOLLOW``), at most MAX_LOCK_DEPTH
-    levels and MAX_LOCK_ENTRIES entries (beyond that: os-error). A folder
-    that can't be read counts as held; one that vanished is skipped.
+    levels, MAX_LOCK_ENTRIES entries and MAX_LOCK_SECONDS (beyond that:
+    os-error). A folder that can't be read counts as held; one that vanished
+    before it was opened is skipped.
+
+    Entries are read one by one, with one open listing per level. Python
+    can't open a name relative to a listing, so one more descriptor is the
+    current folder. It goes back up through ``..``, which must be the folder
+    it came from: else a folder was moved meanwhile, and that counts as held.
     """
+    until = _monotonic() + MAX_LOCK_SECONDS
     seen = 0
-    pending: list[tuple[int, int]] = [(os.dup(site), 0)]
+    # One number for whatever folder is current: a DirEntry of unknown type
+    # looks its name up in the descriptor number its listing was made from.
+    directory = os.dup(site)
+    # The listing and identity of the current folder and of those above it.
+    levels: list[tuple[Iterator[os.DirEntry[str]], tuple[int, int]]] = []
     try:
-        while pending:
-            directory, depth = pending.pop()
-            try:
-                try:
-                    with os.scandir(directory) as entries:
-                        listed = [(entry.name, entry.is_dir(follow_symlinks=False),
-                                   entry.is_file(follow_symlinks=False)) for entry in entries]
-                except OSError:
+        levels.append((os.scandir(directory), _identity(directory)))
+        while True:
+            entry = next(levels[-1][0], None)
+            if entry is None:
+                levels.pop()[0].close()
+                if not levels:
+                    return False
+                _go_to(directory, "..")
+                if _identity(directory) != levels[-1][1]:
                     return True
-                seen += len(listed)
-                if seen > MAX_LOCK_ENTRIES:
+                continue
+            seen += 1
+            if seen > MAX_LOCK_ENTRIES or _monotonic() > until:
+                raise HelperError("os-error")
+            if entry.name == LOCK_NAME:
+                if not entry.is_file(follow_symlinks=False) or _lock_is_held(directory, entry.name):
+                    return True
+            elif entry.is_dir(follow_symlinks=False):
+                if len(levels) > MAX_LOCK_DEPTH:
                     raise HelperError("os-error")
-                for name, is_dir, is_file in listed:
-                    if name == LOCK_NAME:
-                        if not is_file or _lock_is_held(directory, name):
-                            return True
-                    elif is_dir:
-                        if depth + 1 > MAX_LOCK_DEPTH:
-                            raise HelperError("os-error")
-                        try:
-                            child = os.open(name, _DIR_FLAGS, dir_fd=directory)
-                        except FileNotFoundError:
-                            continue
-                        except OSError:
-                            return True
-                        pending.append((child, depth + 1))
-            finally:
-                _close(directory)
+                try:
+                    _go_to(directory, entry.name)
+                except FileNotFoundError:
+                    continue
+                levels.append((os.scandir(directory), _identity(directory)))
+    except OSError:
+        return True
     finally:
-        for directory, _depth in pending:
-            _close(directory)
-    return False
+        for listing, _folder in levels:
+            listing.close()
+        _close(directory)
 
 
 def _container_path(
@@ -623,10 +689,11 @@ def _remove_site_encrypted(
             # ~20 s, review L2-r). Deleting then would leave the old store
             # writing into "(deleted)" files, or into the re-created folder.
             # So: refuse with "busy" and delete nothing; the widget retries.
-            # Remaining race: the scan runs right before the delete, but a
-            # process may still open a file in between (the vault lock does
-            # not bind Chromium). The widget asks only after the site's views
-            # and profile are destroyed, so nothing should open new files.
+            # Remaining race: up to MAX_LOCK_SECONDS (the lock walk) lie between
+            # the scan and the delete, and a process may still open a file in
+            # between (the vault lock does not bind Chromium). The widget asks
+            # only after the site's views and profile are destroyed, so nothing
+            # should open new files.
             folder = os.path.join(_container_path(applet, generation, container, environ), name)
             if site_folder_in_use(folder):
                 raise HelperError("busy")
