@@ -133,26 +133,26 @@ mod tests {
         };
         let (file, dir) = (m(0o100_755, 0), m(0o040_755, 0));
         assert!(ask(file, dir, None));
-        for bad in [
-            m(0o100_755, 1000),
-            m(0o100_775, 0),
-            m(0o100_757, 0),
-            m(0o104_755, 0),
-            m(0o102_755, 0),
-            m(0o100_644, 0),
-            m(0o120_777, 0),
-            m(0o040_755, 0),
+        for (name, bad) in [
+            ("another user's file", m(0o100_755, 1000)),
+            ("group-writable file", m(0o100_775, 0)),
+            ("world-writable file", m(0o100_757, 0)),
+            ("setuid file", m(0o104_755, 0)),
+            ("setgid file", m(0o102_755, 0)),
+            ("file nobody may run", m(0o100_644, 0)),
+            ("link", m(0o120_777, 0)),
+            ("folder in the file's place", m(0o040_755, 0)),
         ] {
-            assert!(!ask(bad, dir, None), "file {:o} {}", bad.mode, bad.uid);
+            assert!(!ask(bad, dir, None), "{name}");
         }
         for d in ["/", "/usr", "/usr/lib", "/usr/lib/hearthwire-hyprland"] {
-            for bad in [
-                m(0o040_755, 1000),
-                m(0o040_775, 0),
-                m(0o041_777, 0),
-                m(0o120_777, 0),
+            for (name, bad) in [
+                ("another user's folder", m(0o040_755, 1000)),
+                ("group-writable folder", m(0o040_775, 0)),
+                ("sticky world-writable folder", m(0o041_777, 0)),
+                ("link", m(0o120_777, 0)),
             ] {
-                assert!(!ask(file, dir, Some((d, bad))), "{d} {:o}", bad.mode);
+                assert!(!ask(file, dir, Some((d, bad))), "{d}: {name}");
             }
         }
         assert!(!trusted_program(path, &|_| None));

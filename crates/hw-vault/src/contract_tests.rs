@@ -356,11 +356,11 @@ fn only_the_computed_config_may_be_named() {
         none.drain(at..at + 2);
         assert!(!ok(&none, Mode::Plasma));
     }
-    for shape in &shapes(K)[..3] {
-        for at in [1, shape.len()] {
+    for (n, shape) in shapes(K)[..3].iter().enumerate() {
+        for (place, at) in [("first", 1), ("last", shape.len())] {
             let mut bad = shape.clone();
             bad.splice(at..at, words(&["-config", SLOT]));
-            assert!(!ok(&bad, Mode::Plasma), "{bad:?}");
+            assert!(!ok(&bad, Mode::Plasma), "shape {n}, {place}");
         }
     }
 }
@@ -414,25 +414,26 @@ fn only_a_question_may_be_answered() {
     ] {
         assert!(asks(&argv, Mode::App) && !asks(&argv, Mode::Plasma));
     }
-    for argv in [
-        keyringcontract::lookup(p(S), walletcontract::ENTRY),
-        keyringcontract::store(p(S), walletcontract::ENTRY),
-        keyringcontract::clear(p(S), walletcontract::ENTRY),
-        walletcontract::keygen(p("/usr/bin/openssl")),
-        shapes(ASKPASS_PATH)[3].clone(),
+    let entry = walletcontract::ENTRY;
+    for (name, argv) in [
+        ("lookup", keyringcontract::lookup(p(S), entry)),
+        ("store", keyringcontract::store(p(S), entry)),
+        ("clear", keyringcontract::clear(p(S), entry)),
+        ("keygen", walletcontract::keygen(p("/usr/bin/openssl"))),
+        ("the app's dialog", shapes(ASKPASS_PATH)[3].clone()),
     ] {
-        assert!(!asks(&argv, Mode::App), "{argv:?}");
+        assert!(!asks(&argv, Mode::App), "{name}");
     }
-    for argv in [
-        walletcontract::read(p(Q), "kdewallet", walletcontract::ENTRY),
-        walletcontract::write(p(Q), "kdewallet", walletcontract::ENTRY),
-        walletcontract::keygen(p("/usr/bin/openssl")),
-        shapes(K)[1].clone(),
-        shapes(K)[3].clone(),
-        slot_shapes()[0].clone(),
-        unmount(p("/usr/bin/fusermount3"), p(M)),
+    for (name, argv) in [
+        ("read", walletcontract::read(p(Q), "kdewallet", entry)),
+        ("write", walletcontract::write(p(Q), "kdewallet", entry)),
+        ("keygen", walletcontract::keygen(p("/usr/bin/openssl"))),
+        ("mount", shapes(K)[1].clone()),
+        ("kdialog", shapes(K)[3].clone()),
+        ("mount with a slot", slot_shapes()[0].clone()),
+        ("unmount", unmount(p("/usr/bin/fusermount3"), p(M))),
     ] {
-        assert!(!asks(&argv, Mode::Plasma), "{argv:?}");
+        assert!(!asks(&argv, Mode::Plasma), "{name}");
     }
 }
 

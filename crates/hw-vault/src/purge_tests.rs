@@ -61,9 +61,13 @@ fn purge_refuses_while_anything_is_mounted() {
         "901 30 0:99 / {} rw - fuse.other other rw\n",
         point.display()
     );
-    for text in [&ours, &elsewhere, &foreign] {
+    for (name, text) in [
+        ("our folder at its mountpoint", &ours),
+        ("our folder elsewhere", &elsewhere),
+        ("another mount at our mountpoint", &foreign),
+    ] {
         write(&table, text);
-        assert_eq!(r.say(Purge), "not-locked", "{text}");
+        assert_eq!(r.say(Purge), "not-locked", "{name}");
         assert!(r.cipher().join("abcdef").exists() && r.slot_works());
     }
     // Without a runtime folder in the environment: systemd's default, and the source.

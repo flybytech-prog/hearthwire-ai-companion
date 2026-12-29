@@ -78,19 +78,35 @@ fn only_our_own_mount_is_verified() {
     let line = r.line();
     let uid = r.env.owner.0;
     let other_uid = format!("user_id={},", uid + 1);
-    for (from, to) in [
-        ("fuse.gocryptfs", "fuse.other"),
-        ("data/hearthwire/vault", "data/other/vault"),
-        (&format!("user_id={uid},"), &*other_uid),
-        (&format!("user_id={uid},"), ""),
-        ("rw,user_id", "rw,allow_other,user_id"),
-        ("rw,user_id", "rw,allow_root,user_id"),
-        ("rw,nosuid", "rw,allow_other"),
-        ("run/hearthwire/vault", "run/hearthwire/vault2"),
+    for (name, from, to) in [
+        ("another file system", "fuse.gocryptfs", "fuse.other"),
+        (
+            "another source",
+            "data/hearthwire/vault",
+            "data/other/vault",
+        ),
+        (
+            "another user's mount",
+            &format!("user_id={uid},"),
+            &*other_uid,
+        ),
+        ("no user", &format!("user_id={uid},"), ""),
+        ("allow_other", "rw,user_id", "rw,allow_other,user_id"),
+        ("allow_root", "rw,user_id", "rw,allow_root,user_id"),
+        (
+            "allow_other as a mount option",
+            "rw,nosuid",
+            "rw,allow_other",
+        ),
+        (
+            "another mountpoint",
+            "run/hearthwire/vault",
+            "run/hearthwire/vault2",
+        ),
     ] {
-        assert!(line.contains(from), "{from}");
+        assert!(line.contains(from), "{name}");
         r.mounts(&line.replacen(from, to, 1));
-        assert_eq!(r.check(), NOT_VERIFIED, "{from} -> {to}");
+        assert_eq!(r.check(), NOT_VERIFIED, "{name}");
     }
     // The top-most mount counts, and it alone.
     let foreign = line.replace("fuse.gocryptfs", "tmpfs");
