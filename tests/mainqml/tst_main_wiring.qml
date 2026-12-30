@@ -2816,8 +2816,8 @@ TestCase {
         compare(label.visible, true)
         compare(label.textFormat, Text.PlainText)
         compare(label.text, ["This changes 3 chat sites or addresses:",
-                             "Claude: https://old.example.org/ → " + ChatSites.homeUrl("claude", {}),
-                             "ChatGPT: " + ChatSites.homeUrl("chatgpt", {}) + " → https://new.example.org/",
+                             "Claude: old.example.org → claude.ai",
+                             "ChatGPT: chatgpt.com → new.example.org",
                              "Ollama: http://127.0.0.1:11434 → http://[::1]:11434"].join("\n"))
         generalPart(page, "backupImportConfirm").actions[1].trigger()
         compare(label.visible, false, "Cancel")
@@ -2850,7 +2850,7 @@ TestCase {
         importing(page, {chatCustomUrls: "{}"})
         var line = generalPart(page, "backupAddressChanges").text.split("\n")[1]
         verify(line.length < 500, "capped: " + line.length)
-        verify(line.indexOf("\u2026 → ") > 0, line)
+        verify(/^Claude: \u2026a+\.example\.org \u2192 claude\.ai$/.test(line), line)
         var many = []
         for (var index = 0; index < 11; index++)
             many.push({id: "claude", from: "https://a.example.org/", to: "https://b.example.org/<a href=x>"})
@@ -5255,6 +5255,54 @@ TestCase {
         ]).split("\n")
         compare(lines.slice(1), ["Adds NAS (192.168.77.10, not encrypted)", "Adds Safe (10.0.0.5)",
                                  "Adds Old (a.example)"])
+    }
+
+    // Another host, and a new name: the question shows where the address now
+    // leads, port and plain http included, and names both names.
+    function test_backupImportShowsNewHostAndNewName() {
+        var page = backupPage()
+        var before = [{id: "user-0000a001", name: "NAS chat", url: "http://192.168.1.5/"},
+                      {id: "user-0000a002", name: "Work AI", url: "https://ai.example/"}]
+        Plasmoid.configuration.chatUserSites = userSites(before)
+        page.cfg_chatUserSites = userSites(before)
+        page.cfg_chatOllamaUrl = "http://127.0.0.1:11434"
+        // Two long hosts that are shown alike are still two hosts.
+        var end = "a".repeat(50) + ".host.example"
+        var longHost = function (first) { return "https://" + first.repeat(60) + "." + end + "/x" }
+        page.cfg_chatCustomUrls = JSON.stringify({claude: longHost("b")})
+        importing(page, {chatCustomUrls: JSON.stringify({claude: longHost("c")}),
+                         chatUserSites: userSites([
+                             {id: "user-0000a001", name: "Work AI", url: "http://192.168.1.5/"},
+                             {id: "user-0000a002", name: "NAS chat", url: "https://ai.example/"}]),
+                         chatOllamaUrl: "http://[::1]:11434"})
+        compare(generalPart(page, "backupAddressChanges").text,
+                ["This changes 4 chat sites or addresses:",
+                 "Renames \"NAS chat\" to \"Work AI\"",
+                 "Renames \"Work AI\" to \"NAS chat\"",
+                 "Claude: \u2026" + end + " \u2192 \u2026" + end,
+                 "Ollama: http://127.0.0.1:11434 \u2192 http://[::1]:11434"].join("\n"))
+    }
+
+    // Each rename has its line: after the removed and added sites, before the
+    // addresses, never cut and not counted among the rest.
+    function test_importListsEveryRename() {
+        var page = backupPage()
+        var changes = []
+        for (var index = 0; index < 10; index++)
+            changes.push({id: "claude", from: "a.example", to: "b.example"})
+        for (var renamed = 0; renamed < 12; renamed++)
+            changes.push({kind: "rename", id: "user-0000000" + renamed.toString(16),
+                          from: "Old " + renamed, to: "New " + renamed})
+        changes.push({kind: "add", id: "user-10000000", name: "Fresh", host: "s.example"})
+        changes.push({kind: "remove", id: "user-10000001", name: "Gone"})
+        var lines = page.addressChangeText(changes).split("\n")
+        compare(lines[1], "Removes Gone and deletes its site data when you apply")
+        compare(lines[2], "Adds Fresh (s.example)")
+        compare(lines[3], "Renames \"Old 0\" to \"New 0\"")
+        compare(lines[14], "Renames \"Old 11\" to \"New 11\"")
+        compare(lines.slice(15, 23).every(function (line) { return line.indexOf("Claude: ") === 0 }), true)
+        compare(lines[23], "\u2026and 2 more.")
+        compare(lines.length, 24)
     }
 
     // SEC I-4: every added and removed site is listed, first; only the

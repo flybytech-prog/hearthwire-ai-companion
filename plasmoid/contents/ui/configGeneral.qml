@@ -601,7 +601,7 @@ KCM.SimpleKCM {
                 effectiveUrl: ChatSites.homeUrl,
                 shownText: UsageLogic.shownText,
                 parseUserSites: ChatSites.parseUserSites,
-                // An added site's host, with a port that isn't its scheme's
+                // An address's host, with a port that isn't its scheme's
                 // default (SEC INFO-3).
                 hostOf: function (url) {
                     var host = ChatSites.shortHost(ChatSites.displayHost(url))
@@ -609,7 +609,8 @@ KCM.SimpleKCM {
                     var standard = parsed && parsed.scheme === "http" ? "80" : "443"
                     return host !== "" && parsed && parsed.port !== "" && parsed.port !== standard
                         ? host + ":" + parsed.port : host
-                }
+                },
+                fullHost: ChatSites.displayHost
             })
         page.backupExportedAt = reply.exportedAt
         page.backupOrigin = reply.origin
@@ -633,10 +634,11 @@ KCM.SimpleKCM {
         return hosts
     }
 
-    // The changes as plain lines: every added and removed site first, all of
-    // them (applying a removal deletes that site's data, so none is ever
-    // hidden), then the address changes, "name: old → new", the first
-    // SettingsBackup.MAX_SHOWN_CHANGES of them and a count of the rest.
+    // The changes as plain lines: every removed and added site and every new
+    // name first, all of them (applying a removal deletes that site's data,
+    // so none is ever hidden), then the address changes, "name: old → new",
+    // the first SettingsBackup.MAX_SHOWN_CHANGES of them and a count of the
+    // rest.
     function addressChangeText(changes) {
         var list = Array.isArray(changes) ? changes : []
         if (list.length === 0)
@@ -653,7 +655,11 @@ KCM.SimpleKCM {
                         change.name, change.host)
                 : i18nc("an added chat site: name, host", "Adds %1 (%2)", change.name, change.host))
         })
-        var addresses = list.filter(function (change) { return change.kind !== "add" && change.kind !== "remove" })
+        list.filter(function (change) { return change.kind === "rename" }).forEach(function (change) {
+            lines.push(i18nc("a renamed chat site: old name, new name", "Renames \"%1\" to \"%2\"",
+                             change.from, change.to))
+        })
+        var addresses = list.filter(function (change) { return change.kind === undefined })
         addresses.slice(0, SettingsBackup.MAX_SHOWN_CHANGES).forEach(function (change) {
             var site = change.id === SettingsBackup.OLLAMA_ID ? null : ChatSites.byId(change.id)
             var name = typeof change.name === "string" ? change.name : site ? site.name : i18n("Ollama")

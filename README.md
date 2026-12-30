@@ -441,9 +441,11 @@ starts with Plasma while it remains on a panel.
   added (names and addresses) with their order; the file is at most 512 KiB.
   The confirmation also lists the sites an import adds or removes: a site the
   backup doesn't have is removed when you apply, and its data is deleted
-  (the red warning says so first). An added site whose address in the backup
-  is on another host is listed as removed and added: its old data is deleted
-  and it starts signed out. It never holds
+  (the red warning says so first). A new name for a site you added has its
+  own line, and a new address on another host is shown by its host. An added
+  site whose address in the backup is on another host is listed as removed
+  and added: its old data is deleted and it starts signed out. It never
+  holds
   sign-ins or anything about the encrypted folder (Stay signed in, Lock
   automatically, Unlock with), the zoom of each site, or the Usage history
   choice. **Back up automatically when settings are applied** (off by
@@ -558,7 +560,7 @@ chat.
 
 ### Install
 
-Download `hearthwire-hyprland-1.3.1-1-x86_64.pkg.tar.zst` from the
+Download `hearthwire-hyprland-1.3.2-1-x86_64.pkg.tar.zst` from the
 [latest release](https://github.com/flybytech-prog/hearthwire-ai-companion/releases/latest)
 and install it. Update your system first: the package is built against the
 current Arch Qt and needs at least that version.
@@ -568,7 +570,7 @@ Optional, recommended first: [Check the download](#check-the-download-recommende
 ```bash
 omarchy update          # on Omarchy (it refuses a direct pacman -Syu)
 sudo pacman -Syu        # on other Arch-based systems, instead of the line above
-sudo pacman -U ./hearthwire-hyprland-1.3.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./hearthwire-hyprland-1.3.2-1-x86_64.pkg.tar.zst
 ```
 
 `pacman` installs the Qt libraries and Python it needs from the Arch
@@ -583,7 +585,7 @@ If the widget package (`hearthwire`) is already installed, pacman offers to
 remove it, because the app package takes its place:
 
 ```text
-:: hearthwire-hyprland-1.3.1-1 and hearthwire-1.3.1-1 are in conflict. Remove hearthwire? [y/N]
+:: hearthwire-hyprland-1.3.2-1 and hearthwire-1.3.2-1 are in conflict. Remove hearthwire? [y/N]
 ```
 
 Answer **y** (the default is No, which cancels). pacman then asks
@@ -598,14 +600,14 @@ release's own file, use the [GitHub CLI](https://cli.github.com) before you
 install it:
 
 ```bash
-gh attestation verify ./hearthwire-hyprland-1.3.1-1-x86_64.pkg.tar.zst \
+gh attestation verify ./hearthwire-hyprland-1.3.2-1-x86_64.pkg.tar.zst \
   --repo flybytech-prog/hearthwire-ai-companion \
   --signer-workflow flybytech-prog/hearthwire-ai-companion/.github/workflows/release.yml \
-  --source-ref refs/tags/v1.3.1 --deny-self-hosted-runners
+  --source-ref refs/tags/v1.3.2 --deny-self-hosted-runners
 ```
 
 It proves that this exact file was built by this repository's release
-workflow for the tag `v1.3.1`, on GitHub's own runners, and prints the
+workflow for the tag `v1.3.2`, on GitHub's own runners, and prints the
 workflow run and commit. It fails if a single byte changed, or if the file
 comes from another repository, workflow or tag.
 
@@ -616,7 +618,7 @@ so a changed file would be installed as root, its install scripts included.
 ### Build from source
 
 To build the app yourself instead, download `PKGBUILD-hearthwire-hyprland`
-and `hearthwire-1.3.1.tar.gz` from the release into one empty folder, then:
+and `hearthwire-1.3.2.tar.gz` from the release into one empty folder, then:
 
 ```bash
 mv PKGBUILD-hearthwire-hyprland PKGBUILD
@@ -626,20 +628,24 @@ makepkg -si
 `makepkg -si` installs the build tools and Qt libraries through `pacman`,
 builds the app and its helper, and installs the same `hearthwire-hyprland`
 package. It never runs as root. The release's PKGBUILD carries the source
-file's sha256, so `makepkg` refuses any other `hearthwire-1.3.1.tar.gz`;
+file's sha256, so `makepkg` refuses any other `hearthwire-1.3.2.tar.gz`;
 check `PKGBUILD-hearthwire-hyprland` with the command above (its name in
 place of the package's).
 
 ### Upgrading
 
-**From 1.2.x to 1.3.1, by hand.** Like every release, the move is a manual
-`pacman -U`: download `hearthwire-hyprland-1.3.1-1-x86_64.pkg.tar.zst`, update your
+**From 1.3.x to 1.3.2.** Install the new file as in [Install](#install);
+pacman asks nothing more than `:: Proceed with installation? [Y/n]`. Restart
+the app, or Plasma if you use the widget, afterwards.
+
+**From 1.2.x to 1.3.2, by hand.** Like every release, the move is a manual
+`pacman -U`: download `hearthwire-hyprland-1.3.2-1-x86_64.pkg.tar.zst`, update your
 system first (the new package may need a newer Qt) and install it:
 
 ```bash
 omarchy update          # on Omarchy (it refuses a direct pacman -Syu)
 sudo pacman -Syu        # on other Arch-based systems, instead of the line above
-sudo pacman -U ./hearthwire-hyprland-1.3.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./hearthwire-hyprland-1.3.2-1-x86_64.pkg.tar.zst
 ```
 
 - **The app alone** (1.2.2): pacman asks nothing more than
@@ -649,7 +655,7 @@ sudo pacman -U ./hearthwire-hyprland-1.3.1-1-x86_64.pkg.tar.zst
   remove the widget package:
 
   ```text
-  :: hearthwire-hyprland-1.3.1-1 and hearthwire-1.2.2-1 are in conflict. Remove hearthwire? [y/N]
+  :: hearthwire-hyprland-1.3.2-1 and hearthwire-1.2.2-1 are in conflict. Remove hearthwire? [y/N]
   ```
 
   Answer **y** (the default is No, which cancels); Enter is fine at
@@ -718,19 +724,19 @@ together with `SHA256SUMS`, check it, and install it:
 # 1. Required: the release workflow signed SHA256SUMS (needs the GitHub CLI)
 gh attestation verify ./SHA256SUMS --repo flybytech-prog/hearthwire-ai-companion \
   --signer-workflow flybytech-prog/hearthwire-ai-companion/.github/workflows/release.yml \
-  --source-ref refs/tags/v1.3.1 --deny-self-hosted-runners
+  --source-ref refs/tags/v1.3.2 --deny-self-hosted-runners
 
 # 2. Required: your download matches the checked SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 
 # Arch Linux, CachyOS, Manjaro: one package, the widget with its helper inside
-sudo pacman -U ./hearthwire-1.3.1-1-any.pkg.tar.zst
+sudo pacman -U ./hearthwire-1.3.2-1-any.pkg.tar.zst
 
 # Fedora KDE (Fedora 43 and 44)
-sudo dnf install ./hearthwire-1.3.1-1.fc44.noarch.rpm
+sudo dnf install ./hearthwire-1.3.2-1.fc44.noarch.rpm
 
 # Kubuntu / Ubuntu 26.04 LTS (the first Ubuntu LTS with Plasma 6)
-sudo apt install ./hearthwire_1.3.1-1_all.deb
+sudo apt install ./hearthwire_1.3.2-1_all.deb
 ```
 
 Then right-click the panel, choose **Add Widgets…**, search for
@@ -749,7 +755,7 @@ widget package takes the place of. Install the new file as above; pacman
 asks:
 
 ```text
-:: hearthwire-1.3.1-1 and hearthwire-helper-1.2.2-1 are in conflict. Remove hearthwire-helper? [y/N]
+:: hearthwire-1.3.2-1 and hearthwire-helper-1.2.2-1 are in conflict. Remove hearthwire-helper? [y/N]
 ```
 
 Answer **y** (the default is No, which cancels); Enter is fine at

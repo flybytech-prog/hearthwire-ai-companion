@@ -66,6 +66,7 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QStandardPaths>
+#include <QStyleHints>
 #include <QTemporaryDir>
 #include <QtQml/qqmlextensionplugin.h>
 
@@ -166,11 +167,6 @@ int main(int argc, char *argv[])
     QGuiApplication::setApplicationName(QStringLiteral("hearthwire-hyprland"));
     QGuiApplication::setApplicationVersion(QStringLiteral(HW_VERSION));
     QGuiApplication::setDesktopFileName(QStringLiteral("hearthwire-hyprland"));
-    // Material, through the app's own style module (qml/Hearthwire/Style).
-    // Material is also named the fallback, so it reads its settings (the
-    // Dense variant below) as when it is the style itself.
-    QQuickStyle::setStyle(QStringLiteral("Hearthwire.Style"));
-    QQuickStyle::setFallbackStyle(QStringLiteral("Material"));
     // Desktop sizes, not touch sizes, unless the user chose otherwise.
     if (qEnvironmentVariableIsEmpty("QT_QUICK_CONTROLS_MATERIAL_VARIANT"))
         qputenv("QT_QUICK_CONTROLS_MATERIAL_VARIANT", "Dense");
@@ -188,6 +184,18 @@ int main(int argc, char *argv[])
         if (AppTools *tools = AppTools::current())
             tools->requestQuit();
     });
+    // Material, through the app's own style module (qml/Hearthwire/Style).
+    // Material is also named the fallback, so it reads its settings (the
+    // Dense variant above) as when it is the style itself. After the
+    // application object: a platform theme plugin (Omarchy's qtengine,
+    // Plasma's) may set its own style while that is made, and the last one
+    // set before any QML loads is the one in effect.
+    QQuickStyle::setStyle(QStringLiteral("Hearthwire.Style"));
+    QQuickStyle::setFallbackStyle(QStringLiteral("Material"));
+    // Hover in Qt Quick Controls (tooltips, highlights): Qt asks the platform
+    // theme, and one that doesn't name it (Omarchy's qtengine) means "off".
+    // QT_QUICK_CONTROLS_HOVER_ENABLED, if the user set it, still wins.
+    QGuiApplication::styleHints()->setUseHoverEffects(true);
     // Some platforms (offscreen, a bare Wayland session) give no icon
     // folders; add the XDG ones so theme icons resolve.
     QStringList iconPaths = QIcon::themeSearchPaths();

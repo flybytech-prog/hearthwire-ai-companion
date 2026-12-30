@@ -9848,11 +9848,16 @@ def test_proof_backup_message_rule_catches(path, old, new):
 ADDRESS_CHANGE_PAGE_PINS = (
     "page.backupAddressChanges = SettingsBackup.addressChanges(",
     "shownText: UsageLogic.shownText",
-    # Round 2 (SEC I-4): every removed, then every added site first and never
-    # hidden; only the address changes after them are capped.
+    # 061: "same host?" compares whole host names.
+    "fullHost: ChatSites.displayHost",
+    # Round 2 (SEC I-4): every removed site, then every added site, then every
+    # new name, first and never hidden; only the address changes after them
+    # are capped.
     'list.filter(function (change) { return change.kind === "remove" }).forEach(function (change) {',
     'list.filter(function (change) { return change.kind === "add" }).forEach(function (change) {',
-    'var addresses = list.filter(function (change) { return change.kind !== "add" && change.kind !== "remove" })',
+    'list.filter(function (change) { return change.kind === "rename" }).forEach(function (change) {',
+    'lines.push(i18nc("a renamed chat site: old name, new name", "Renames \\"%1\\" to \\"%2\\"", change.from, change.to))',
+    'var addresses = list.filter(function (change) { return change.kind === undefined })',
     "addresses.slice(0, SettingsBackup.MAX_SHOWN_CHANGES).forEach(function (change) {",
     "if (addresses.length > SettingsBackup.MAX_SHOWN_CHANGES)",
     "var site = change.id === SettingsBackup.OLLAMA_ID ? null : ChatSites.byId(change.id)",
@@ -9867,18 +9872,30 @@ ADDRESS_CHANGE_PAGE_PINS = (
 )
 ADDRESS_CHANGE_LIBRARY_PINS = (
     "var MAX_SHOWN_CHANGES = 8",
-    "result.push({id: id, from: tools.shownText(from), to: tools.shownText(to)})",
-    "result.push({id: OLLAMA_ID, from: tools.shownText(now.chatOllamaUrl), to: tools.shownText(next.chatOllamaUrl)})",
+    "result.push(Object.assign({id: id}, shownMove(from, to, tools)))",
+    "result.push(Object.assign({id: OLLAMA_ID}, shownMove(now.chatOllamaUrl, next.chatOllamaUrl, tools)))",
     # Task 005: added sites, each name, host and address through shownText.
     "result = result.concat(userSiteChanges(tools.parseUserSites(now.chatUserSites).sites, "
     "tools.parseUserSites(next.chatUserSites).sites, tools))",
     'return tools.shownText(typeof tools.hostOf === "function" ? tools.hostOf(url) : "")',
     # Task 006: the http flag is derived from the scheme of the checked url, a boolean only.
-    'result.push({kind: "add", id: site.id, name: tools.shownText(site.name), host: host(site.url), '
+    "var name = tools.shownText(site.name)",
+    'result.push({kind: "add", id: site.id, name: name, host: host(site.url), '
     "http: /^http:/i.test(String(site.url))})",
-    "result.push({id: site.id, name: tools.shownText(site.name), from: tools.shownText(old.url), "
-    "to: tools.shownText(site.url)})",
+    "if (old.url !== site.url) result.push(Object.assign({id: site.id, name: name}, shownMove(old.url, site.url, tools)))",
+    'if (old.name !== site.name) result.push({kind: "rename", id: site.id, from: tools.shownText(old.name), to: name})',
     'result.push({kind: "remove", id: site.id, name: tools.shownText(site.name)})',
+)
+# 061: a move to another host shows the hosts (both schemes kept when either
+# side is plain http), else the addresses; every branch goes through shownText.
+SHOWN_MOVE_BODY = (
+    "{ var ends = [from, to].map(function (url) { return {url: url, host: tools.hostOf(url), "
+    'scheme: (/^(https?):/i.exec(String(url)) || ["", ""])[1].toLowerCase()} }) '
+    "var moved = tools.fullHost(from) !== tools.fullHost(to) "
+    'var plain = ends.some(function (end) { return end.scheme === "http" }) '
+    "var shown = ends.map(function (end) { return tools.shownText(moved && end.host !== \"\" "
+    '? (plain ? end.scheme + "://" : "") + end.host : end.url) }) '
+    "return {from: shown[0], to: shown[1]} }"
 )
 ADDRESS_CHANGE_FORMS = (
     r"property\s+var\s+backupAddressChanges\s*:\s*\[\s*\]",
@@ -9903,7 +9920,8 @@ def _address_change_problems(general, library):
     if sorted(returns) != sorted(['""', 'lines.join("\\n")',
                                   'change.kind === "remove" }).forEach(function (change) {',
                                   'change.kind === "add" }).forEach(function (change) {',
-                                  'change.kind !== "add" && change.kind !== "remove" })']):
+                                  'change.kind === "rename" }).forEach(function (change) {',
+                                  'change.kind === undefined })']):
         problems.append(f"addressChangeText may return only \"\" or the joined lines, found {returns}")
     extra = set(re.findall(r"\bchange\s*\.\s*(\w+)", text)) - {"id", "from", "to", "kind", "name", "host", "http"}
     if extra:
@@ -9913,15 +9931,18 @@ def _address_change_problems(general, library):
     # 006: the add line has two pinned branches, so name and host appear twice more.
     if len(_hits(r"\bchange\s*\.\s*(?:name|host)\b", text)) != 7:
         problems.append("addressChangeText shows change.name and change.host only in its pinned lines")
-    if len(_hits(r"\blines\s*\.\s*push\s*\(", text)) != 4:
-        problems.append("addressChangeText pushes one line per change (address, add, remove) and one count line")
+    if len(_hits(r"\blines\s*\.\s*push\s*\(", text)) != 5:
+        problems.append("addressChangeText pushes one line per change (address, add, remove, rename) and one count line")
     problems += _pin_problems(library, ADDRESS_CHANGE_LIBRARY_PINS, "SettingsBackup.js")
     if len(_hits(r"\bresult\s*\.\s*push\s*\(", changes)) != 2:
         problems.append("addressChanges adds entries only through its two capped pushes")
+    move = _function_body(library, "shownMove")
+    if move is None or _squeezed(move) != SHOWN_MOVE_BODY:
+        problems.append(f"SettingsBackup.js: shownMove must stay {SHOWN_MOVE_BODY}")
     site_changes = _function_body(library, "userSiteChanges")
-    if site_changes is None or len(_hits(r"\bresult\s*\.\s*push\s*\(", site_changes)) != 3 \
+    if site_changes is None or len(_hits(r"\bresult\s*\.\s*push\s*\(", site_changes)) != 4 \
             or len(_hits(r"\buserSiteChanges\s*\(", library)) != 2:
-        problems.append("userSiteChanges (called once, by addressChanges) adds entries only through its three pushes")
+        problems.append("userSiteChanges (called once, by addressChanges) adds entries only through its four pushes")
     return problems
 
 
@@ -9933,7 +9954,7 @@ def test_import_address_changes_are_plain_and_capped():
 @pytest.mark.parametrize(("path", "old", "new"), [
     (CONFIG_GENERAL, "shownText: UsageLogic.shownText", "shownText: function (text) { return text }"),
     (CONFIG_GENERAL, "addresses.slice(0, SettingsBackup.MAX_SHOWN_CHANGES)", "addresses"),
-    (CONFIG_GENERAL, 'return change.kind !== "add" && change.kind !== "remove"', "return true"),
+    (CONFIG_GENERAL, "return change.kind === undefined", "return true"),
     (CONFIG_GENERAL, 'list.filter(function (change) { return change.kind === "add" })',
      'list.filter(function (change) { return change.kind === "add" }).slice(0, 1)'),
     (CONFIG_GENERAL, "name, change.from, change.to))", "name, change.raw, change.to))"),
@@ -9941,8 +9962,9 @@ def test_import_address_changes_are_plain_and_capped():
      'var name = change.raw'),
     (CONFIG_GENERAL, '"Adds %1 (%2)", change.name, change.host))', '"Adds %1 (%2)", change.name, change.url))'),
     (CONFIG_GENERAL, 'return change.kind === "remove" })', 'return change.kind === "remove" || true })'),
-    (SETTINGS_BACKUP_JS, 'result.push({kind: "add", id: site.id, name: tools.shownText(site.name), host: host(site.url),',
+    (SETTINGS_BACKUP_JS, 'result.push({kind: "add", id: site.id, name: name, host: host(site.url),',
      'result.push({kind: "add", id: site.id, name: site.name, host: host(site.url),'),
+    (SETTINGS_BACKUP_JS, "var name = tools.shownText(site.name)", "var name = site.name"),
     # Task 006: the http add line shows the address, not the host; the flag is constant.
     (CONFIG_GENERAL, '"Adds %1 (%2, not encrypted)",\n                        change.name, change.host)',
      '"Adds %1 (%2, not encrypted)",\n                        change.name, change.url)'),
@@ -9951,7 +9973,22 @@ def test_import_address_changes_are_plain_and_capped():
      "                         http: false})"),
     (SETTINGS_BACKUP_JS, 'result.push({kind: "remove", id: site.id, name: tools.shownText(site.name)})',
      'result.push({kind: "remove", id: site.id, name: site.name})'),
-    (SETTINGS_BACKUP_JS, "from: tools.shownText(old.url),", "from: old.url,"),
+    # 061: every changed address is shown through shownMove.
+    (SETTINGS_BACKUP_JS, "shownMove(old.url, site.url, tools)", "{from: old.url, to: site.url}"),
+    (SETTINGS_BACKUP_JS, "shownMove(from, to, tools)", "{from: from, to: to}"),
+    (SETTINGS_BACKUP_JS, "shownMove(now.chatOllamaUrl, next.chatOllamaUrl, tools)",
+     "{from: now.chatOllamaUrl, to: next.chatOllamaUrl}"),
+    (SETTINGS_BACKUP_JS, "moved && end.host", "false && end.host"),
+    (SETTINGS_BACKUP_JS, "tools.fullHost(from) !== tools.fullHost(to)", "tools.hostOf(from) !== tools.hostOf(to)"),
+    (CONFIG_GENERAL, "fullHost: ChatSites.displayHost", "fullHost: ChatSites.promptHost"),
+    (SETTINGS_BACKUP_JS, '(plain ? end.scheme + "://" : "") + end.host', "end.host"),
+    # 061: a new name has its entry and its line, never cut by the limit.
+    (SETTINGS_BACKUP_JS, "if (old.name !== site.name)", "if (false)"),
+    (SETTINGS_BACKUP_JS, "if (old.name !== site.name)", "if (old.name !== site.name && old.url === site.url)"),
+    (SETTINGS_BACKUP_JS, "from: tools.shownText(old.name)", "from: old.name"),
+    (CONFIG_GENERAL, 'change.kind === "rename" })', 'change.kind === "renamed" })'),
+    (CONFIG_GENERAL, 'change.kind === "rename" })', 'change.kind === "rename" }).slice(0, SettingsBackup.MAX_SHOWN_CHANGES)'),
+    (CONFIG_GENERAL, """            lines.push(i18nc("a renamed chat site""", """            void (i18nc("a renamed chat site"""),
     (SETTINGS_BACKUP_JS, '    return tools.shownText(typeof tools.hostOf === "function" ? tools.hostOf(url) : "")',
      '    return tools.hostOf(url)'),
     (SETTINGS_BACKUP_JS, "    before.forEach(function (site) {\n",
@@ -9961,8 +9998,8 @@ def test_import_address_changes_are_plain_and_capped():
      "        page.backupPlan = plan\n        page.backupAddressChanges = reply.settings.chatCustomUrls\n"),
     (CONFIG_GENERAL, "            textFormat: Text.PlainText\n            text: page.addressChangeText(page.backupAddressChanges)\n",
      "            textFormat: Text.RichText\n            text: page.addressChangeText(page.backupAddressChanges)\n"),
-    (SETTINGS_BACKUP_JS, "from: tools.shownText(from), to: tools.shownText(to)", "from: from, to: tools.shownText(to)"),
-    (SETTINGS_BACKUP_JS, "to: tools.shownText(next.chatOllamaUrl)", "to: next.chatOllamaUrl"),
+    (SETTINGS_BACKUP_JS, "return tools.shownText(moved", "return String(moved"),
+    (SETTINGS_BACKUP_JS, "return {from: shown[0], to: shown[1]}", "return {from: from, to: to}"),
     (SETTINGS_BACKUP_JS, "var MAX_SHOWN_CHANGES = 8", "var MAX_SHOWN_CHANGES = 1000"),
     (SETTINGS_BACKUP_JS, "    return result\n}\n", "    result.push({id: \"x\", from: \"\", to: next.chatCustomUrls})\n    return result\n}\n"),
 ])
