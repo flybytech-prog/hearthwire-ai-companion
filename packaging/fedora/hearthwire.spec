@@ -108,6 +108,8 @@ install -Dpm 0644 assets/hearthwire.notifyrc %{buildroot}%{_datadir}/knotificati
 * Thu Dec 31 2026 flybytech-prog <104578369+flybytech-prog@users.noreply.github.com> - 1.3.2-1
 - Settings import: the question shows the end of a long new host name, and
   each renamed chat site has its own line
+- Stay signed in: the settings show the choice made, and turning it off asks
+  first also right after applying Encrypted
 - Clear site data also works for very large saved profiles
 - Hyprland/Omarchy app: keeps its own look under another Qt theme (no change
   for Fedora)

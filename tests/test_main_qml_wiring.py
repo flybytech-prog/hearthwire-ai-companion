@@ -18,7 +18,7 @@ PATH = "/usr/lib/qt6:/usr/lib/qt6/bin:/usr/bin:/bin"
 # The exact number of passed rows qmltestrunner reports for tst_main_wiring.qml
 # (test functions, data rows, QtTest's initTestCase and cleanupTestCase).
 # Raise it by one with every new test row.
-MIN_PASSED = 399
+MIN_PASSED = 406
 
 
 def _run(command, env, cwd):

@@ -171,10 +171,13 @@ KCM.SimpleKCM {
         { value: "large", text: i18n("Large") }
     ]
 
-    // Stay signed in. The mode the page opened with decides whether turning
-    // it off needs a confirmation (applying it deletes the encrypted folder).
+    // Stay signed in. savedSignInMode is the mode the page opened with.
     property string savedSignInMode: "memory"
     readonly property string signInMode: ChatStorage.normalizeMode(page.cfg_chatSignInStorage)
+    // Turning it off asks first (applying that deletes the encrypted folder)
+    // once the page has opened with, or applied, Encrypted. Never cleared:
+    // an Apply that failed must not lose the question.
+    property bool askBeforeOff: false
     property bool confirmingOff: false
     property bool confirmingDelete: false
     // Encrypted folder, as the helper reports it: "", absent, locked,
@@ -279,8 +282,7 @@ KCM.SimpleKCM {
 
     function chooseSignIn(mode) {
         page.confirmingOff = false
-        if (mode === "memory" && page.signInMode === "encrypted"
-                && page.savedSignInMode === "encrypted") {
+        if (mode === "memory" && page.signInMode === "encrypted" && page.askBeforeOff) {
             page.confirmingOff = true
             page.syncSignInChoice()
             return
@@ -725,6 +727,8 @@ KCM.SimpleKCM {
         if (page.backupMessage === "applied")
             page.backupMessage = ""
         page.replacedPending = false
+        if (page.signInMode === "encrypted")
+            page.askBeforeOff = true
     }
 
     function backupStatusText() {
@@ -909,12 +913,15 @@ KCM.SimpleKCM {
         }
     }
 
-    onCfg_chatSignInStorageChanged: page.syncSignInChoice()
+    // signInMode, not the cfg_ value: its binding is not new yet when the
+    // value's own change handler runs.
+    onSignInModeChanged: page.syncSignInChoice()
     onUnlockShownChanged: page.syncUnlockChoice()
 
     Component.onCompleted: {
         page.cfg_refreshInterval = page.normalizedRefresh(page.cfg_refreshInterval)
         page.savedSignInMode = page.signInMode
+        page.askBeforeOff = page.signInMode === "encrypted"
         page.syncSignInChoice()
         page.vaultRun = ChatStorage.firstRun(Date.now(), Math.random())
         page.historyClearRun = ChatStorage.firstRun(Date.now(), Math.random())

@@ -5614,4 +5614,140 @@ TestCase {
         compare(main.chatCard.view, "create")
         compare(main.chatCard.message, "")
     }
+
+    // --- Stay signed in: the drawn choice is the page's value ------------
+
+    // The first item below item that test accepts, or null.
+    function findItem(item, test, seen) {
+        seen = seen || []
+        if (!item || seen.indexOf(item) >= 0)
+            return null
+        seen.push(item)
+        if (test(item))
+            return item
+        var kids = (item.data || []).length ? item.data : item.children || []
+        for (var index = 0; index < kids.length; index++) {
+            var found = findItem(kids[index], test, seen)
+            if (found)
+                return found
+        }
+        return item.contentItem ? findItem(item.contentItem, test, seen) : null
+    }
+
+    function stayRadio(page, text) {
+        var found = findItem(page, function (item) { return item.text === text && item.autoExclusive !== undefined })
+        verify(found, text)
+        return found
+    }
+
+    function stayShown(page) {
+        return (stayRadio(page, "Off").checked ? "Off" : "") + (stayRadio(page, "Encrypted").checked ? "Encrypted" : "")
+    }
+
+    function pressStay(page, text) {
+        var button = stayRadio(page, text)
+        button.forceActiveFocus()
+        verify(button.activeFocus, "focus")
+        keyClick(Qt.Key_Space)
+    }
+
+    // The page as the dialog opens it: the value is there from the start.
+    function stayPage(mode) {
+        verify(Plasmoid.loadSchema(testCase.schema), "main.xml is readable")
+        Plasmoid.configuration.chatSignInStorage = mode
+        var component = Qt.createComponent(testCase.generalPageFile)
+        compare(component.status, Component.Ready, component.errorString())
+        var page = createTemporaryObject(component, testCase, {cfg_chatSignInStorage: mode})
+        verify(page, "created")
+        wait(0)
+        return page
+    }
+
+    // The "Turn off Stay signed in?" message's two actions.
+    function stayQuestion(page) {
+        var found = findItem(page, function (item) {
+            return item.actions !== undefined && item.actions.length === 2
+                && item.actions[0].text === "Turn off and delete"
+        })
+        verify(found, "question")
+        return found
+    }
+
+    function test_stayChoiceFollowsTheKeyboard() {
+        var page = stayPage("memory")
+        compare(stayShown(page), "Off")
+        pressStay(page, "Encrypted")
+        compare(page.cfg_chatSignInStorage, "encrypted")
+        compare(stayShown(page), "Encrypted")
+        pressStay(page, "Off")
+        compare(page.cfg_chatSignInStorage, "memory")
+        compare(stayShown(page), "Off")
+    }
+
+    function test_stayChoiceAfterTheTurnOffQuestion() {
+        var page = stayPage("encrypted")
+        compare(stayShown(page), "Encrypted")
+        pressStay(page, "Off")
+        compare(stayShown(page), "Encrypted", "while asking")
+        stayQuestion(page).actions[0].trigger()
+        compare(page.cfg_chatSignInStorage, "memory")
+        compare(stayShown(page), "Off")
+    }
+
+    function test_stayChoiceFollowsAValueSetFromOutside() {
+        var page = stayPage("memory")
+        page.cfg_chatSignInStorage = "encrypted"
+        compare(stayShown(page), "Encrypted")
+        page.cfg_chatSignInStorage = page.cfg_chatSignInStorageDefault
+        compare(stayShown(page), "Off")
+    }
+
+    // Apply or OK stores the page's value while it stays open: turning it off
+    // then deletes a folder again, so it asks again, also after Cancel.
+    function test_stayTurnOffAsksAfterApply() {
+        var page = stayPage("memory")
+        pressStay(page, "Encrypted")
+        applyPage(page)
+        compare(Plasmoid.configuration.chatSignInStorage, "encrypted")
+        for (var round = 0; round < 2; round++) {
+            pressStay(page, "Off")
+            var question = stayQuestion(page)
+            compare(page.confirmingOff, true, "asked")
+            compare(page.cfg_chatSignInStorage, "encrypted", "nothing changes before the answer")
+            compare(stayShown(page), "Encrypted")
+            question.actions[1].trigger()
+            compare(page.confirmingOff, false)
+        }
+    }
+
+    // Nothing was applied, so there is nothing to delete and no question.
+    function test_stayTurnOffWithoutApplyDoesNotAsk() {
+        var page = stayPage("memory")
+        pressStay(page, "Encrypted")
+        pressStay(page, "Off")
+        compare(page.confirmingOff, false)
+        compare(page.cfg_chatSignInStorage, "memory")
+    }
+
+    // An Apply that failed to store (saveConfig ran, the value didn't): the
+    // folder is still there, so choosing Off later asks.
+    function test_stayTurnOffAsksAfterAFailedApply_data() {
+        return [{tag: "of Off", opened: "encrypted"}, {tag: "of Encrypted", opened: "memory"}]
+    }
+
+    function test_stayTurnOffAsksAfterAFailedApply(data) {
+        var page = stayPage(data.opened)
+        if (data.opened === "encrypted") {
+            pressStay(page, "Off")
+            stayQuestion(page).actions[0].trigger()
+        } else {
+            pressStay(page, "Encrypted")
+        }
+        page.saveConfig()
+        if (data.opened === "encrypted")
+            pressStay(page, "Encrypted")
+        pressStay(page, "Off")
+        compare(page.confirmingOff, true)
+        compare(page.cfg_chatSignInStorage, "encrypted")
+    }
 }
