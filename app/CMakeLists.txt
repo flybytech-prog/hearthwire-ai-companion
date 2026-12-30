@@ -24,7 +24,7 @@
 # with the helper (packaging/arch-hyprland/PKGBUILD installs it next to the
 # app), not here; tests and planted plugins never install.
 cmake_minimum_required(VERSION 3.21)
-project(hearthwire-hyprland VERSION 1.3.1 LANGUAGES CXX)
+project(hearthwire-hyprland VERSION 1.3.2 LANGUAGES CXX)
 include(GNUInstallDirs)
 
 if(CMAKE_BINARY_DIR STREQUAL CMAKE_SOURCE_DIR)
@@ -180,15 +180,20 @@ target_link_libraries(hwcompat_Notification PUBLIC Qt6::DBus)
 hw_compat(Configuration)
 
 # --- The app's Qt Quick Controls style: Material, with the few controls that
-# need Kirigami's sizing (QQuickStyle::setStyle in main.cpp).
-set_source_files_properties(qml/Hearthwire/Style/ComboBox.qml PROPERTIES QT_RESOURCE_ALIAS ComboBox.qml)
+# need Kirigami's sizing or the theme's own colours (QQuickStyle::setStyle in
+# main.cpp).
+set(hw_style_files)
+foreach(name IN ITEMS CheckBox ComboBox RadioButton Switch ToolTip)
+    set_source_files_properties(qml/Hearthwire/Style/${name}.qml PROPERTIES QT_RESOURCE_ALIAS ${name}.qml)
+    list(APPEND hw_style_files qml/Hearthwire/Style/${name}.qml)
+endforeach()
 # QtQuick.Controls imports the style with its own version and the style
 # passes it on to Material (`auto`), so the module is versioned as Qt is.
 qt_add_qml_module(hwstyle
     URI Hearthwire.Style
     VERSION 6.0
     STATIC
-    QML_FILES qml/Hearthwire/Style/ComboBox.qml
+    QML_FILES ${hw_style_files}
     IMPORTS QtQuick.Controls.Material/auto)
 target_link_libraries(hwstyle PRIVATE Qt6::Quick Qt6::QuickControls2)
 

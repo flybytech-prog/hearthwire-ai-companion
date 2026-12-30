@@ -16,10 +16,9 @@ import pytest
 HARNESS = Path(__file__).resolve().parent / "mainqml"
 PATH = "/usr/lib/qt6:/usr/lib/qt6/bin:/usr/bin:/bin"
 # The exact number of passed rows qmltestrunner reports for tst_main_wiring.qml
-# (test functions, data rows, QtTest's initTestCase and cleanupTestCase): 397
-# after 028 round 3 (393 before this task's 4 new functions; the old figure 388
-# had 5 rows of slack). Raise it by one with every new test row.
-MIN_PASSED = 397
+# (test functions, data rows, QtTest's initTestCase and cleanupTestCase).
+# Raise it by one with every new test row.
+MIN_PASSED = 399
 
 
 def _run(command, env, cwd):

@@ -140,6 +140,16 @@ target_sources(tst_tray PRIVATE ${hw_src}/Tray.h ${hw_src}/Tray.cpp)
 # none, a theme icon wins, and only lacking names use the bundle.
 hw_test(tst_iconsupport hwcompat_Kirigamiplugin Qt6::Quick Qt6::QuickControls2)
 
+# Task 061: the app's controls read on their background in dark, light and
+# after a live switch, and the app's style and hover win over what a platform
+# theme plugin sets (a preloaded stand-in, test-only, never installed).
+add_library(hw_style_override MODULE style_override.cpp)
+target_link_libraries(hw_style_override PRIVATE Qt6::Gui Qt6::QuickControls2)
+hw_test(tst_controls hwcompat_Kirigamiplugin hwcompat_PlasmaComponentsplugin hwstyleplugin Qt6::Quick Qt6::QuickControls2)
+add_dependencies(tst_controls hearthwire-hyprland hw_style_override)
+target_compile_definitions(tst_controls PRIVATE HW_APP_BINARY="$<TARGET_FILE:hearthwire-hyprland>"
+    HW_STYLE_OVERRIDE="$<TARGET_FILE:hw_style_override>")
+
 # Task 017 H2a (security-h1 M1): core dumps off (CoreDumps.h) in a child of
 # the test, and in the real binary through a preloaded reporter (test-only,
 # never installed) that prints its RLIMIT_CORE as it ends.

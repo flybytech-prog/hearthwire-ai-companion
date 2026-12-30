@@ -450,18 +450,19 @@ function dropPair(plan, first, second, allowed) {
     plan.dropped += 2
 }
 
-// What Replace would change in the chat addresses: [{id, from, to}] in site
-// order, then the added sites, Ollama last, each value capped by
-// tools.shownText; [] when the plan leaves them alone. A custom address map
+// What Replace would change in the chat addresses: [{id, from, to}] (see
+// shownMove) in site order, then the added sites, Ollama last; [] when the
+// plan leaves them alone. A custom address map
 // replaces the whole map, so a site the backup has no address for goes back
 // to its built-in one; both sides are the address the site would really
 // open. An added-site list replaces the whole list: {kind: "add", id, name,
 // host, http} for a new site (http: its address is plain http, derived from
-// the scheme), {id, name, from, to} for a new address of the same
-// id and {kind: "remove", id, name} for a site it no longer has (applying
-// deletes its data). current holds the page's chatCustomUrls, chatOllamaUrl
+// the scheme), {id, name, from, to} for a new address of the same id,
+// {kind: "rename", id, from, to} for a new name of the same id and
+// {kind: "remove", id, name} for a site it no longer has (applying deletes
+// its data). current holds the page's chatCustomUrls, chatOllamaUrl
 // and chatUserSites. tools: {webSiteIds, parseCustomUrls, effectiveUrl,
-// shownText, parseUserSites, hostOf}.
+// shownText, parseUserSites, hostOf, fullHost}.
 function addressChanges(current, plan, tools) {
     var now = isObject(current) ? current : {}
     var next = isObject(plan) && isObject(plan.settings) ? plan.settings : {}
@@ -473,15 +474,33 @@ function addressChanges(current, plan, tools) {
             var from = tools.effectiveUrl(id, before)
             var to = tools.effectiveUrl(id, after)
             if (from !== to)
-                result.push({id: id, from: tools.shownText(from), to: tools.shownText(to)})
+                result.push(Object.assign({id: id}, shownMove(from, to, tools)))
         })
     }
     if (has(next, "chatUserSites") && typeof tools.parseUserSites === "function")
         result = result.concat(userSiteChanges(tools.parseUserSites(now.chatUserSites).sites,
             tools.parseUserSites(next.chatUserSites).sites, tools))
     if (has(next, "chatOllamaUrl") && next.chatOllamaUrl !== now.chatOllamaUrl)
-        result.push({id: OLLAMA_ID, from: tools.shownText(now.chatOllamaUrl), to: tools.shownText(next.chatOllamaUrl)})
+        result.push(Object.assign({id: OLLAMA_ID}, shownMove(now.chatOllamaUrl, next.chatOllamaUrl, tools)))
     return result
+}
+
+// How a move from one address to another is shown: {from, to}. To another
+// host by the hosts (tools.hostOf), which keep their end, where a host says
+// whose it is; plain http on either side keeps both schemes in view. On the
+// same host (tools.fullHost, never shortened), whatever the port, the
+// addresses themselves show what else is new, and so does a side without a
+// readable host. Capped by tools.shownText.
+function shownMove(from, to, tools) {
+    var ends = [from, to].map(function (url) {
+        return {url: url, host: tools.hostOf(url), scheme: (/^(https?):/i.exec(String(url)) || ["", ""])[1].toLowerCase()}
+    })
+    var moved = tools.fullHost(from) !== tools.fullHost(to)
+    var plain = ends.some(function (end) { return end.scheme === "http" })
+    var shown = ends.map(function (end) {
+        return tools.shownText(moved && end.host !== "" ? (plain ? end.scheme + "://" : "") + end.host : end.url)
+    })
+    return {from: shown[0], to: shown[1]}
 }
 
 function userSiteChanges(before, after, tools) {
@@ -498,12 +517,16 @@ function userSiteChanges(before, after, tools) {
     var result = []
     after.forEach(function (site) {
         var old = find(before, site.id)
-        if (old === null)
-            result.push({kind: "add", id: site.id, name: tools.shownText(site.name), host: host(site.url),
+        var name = tools.shownText(site.name)
+        if (old === null) {
+            result.push({kind: "add", id: site.id, name: name, host: host(site.url),
                          http: /^http:/i.test(String(site.url))})
-        else if (old.url !== site.url)
-            result.push({id: site.id, name: tools.shownText(site.name), from: tools.shownText(old.url),
-                         to: tools.shownText(site.url)})
+            return
+        }
+        if (old.url !== site.url)
+            result.push(Object.assign({id: site.id, name: name}, shownMove(old.url, site.url, tools)))
+        if (old.name !== site.name)
+            result.push({kind: "rename", id: site.id, from: tools.shownText(old.name), to: name})
     })
     before.forEach(function (site) {
         if (find(after, site.id) === null)

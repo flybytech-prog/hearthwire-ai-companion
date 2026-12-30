@@ -398,8 +398,11 @@ one fixed file; there is no file dialog.
   name only the added sites the same file keeps. Before **Replace**, the
   confirmation lists each chat address the import would change, each site it
   adds, and each added site it removes, as plain text and shortened when
-  long; a site it adds over plain `http://` is marked "not encrypted". An added site the backup moves to another host is listed as removed
-  and added. **A site the backup doesn't have, or moves to another host, is
+  long; a site it adds over plain `http://` is marked "not encrypted". A new
+  name of an added site has its own line, and a new address on another host
+  is shown by its host. An added site the backup moves to another host is
+  listed as removed and added. **A site the backup doesn't have, or moves to
+  another host, is
   removed when you apply, and its data is deleted** (as for Remove, see
   [One profile per chat site](#one-profile-per-chat-site)); a red warning
   says so before you apply. After

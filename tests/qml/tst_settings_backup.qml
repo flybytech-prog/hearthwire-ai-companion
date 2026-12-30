@@ -694,7 +694,15 @@ TestCase {
             effectiveUrl: ChatSites.homeUrl,
             shownText: UsageLogic.shownText,
             parseUserSites: ChatSites.parseUserSites,
-            hostOf: function (url) { return ChatSites.shortHost(ChatSites.displayHost(url)) }
+            // As the General page's: with a port that isn't the scheme's default.
+            hostOf: function (url) {
+                var host = ChatSites.shortHost(ChatSites.displayHost(url))
+                var parsed = ChatSites.parseUserUrl(url)
+                var standard = parsed && parsed.scheme === "http" ? "80" : "443"
+                return host !== "" && parsed && parsed.port !== "" && parsed.port !== standard
+                    ? host + ":" + parsed.port : host
+            },
+            fullHost: ChatSites.displayHost
         }
     }
 
@@ -711,11 +719,95 @@ TestCase {
             chatOllamaUrl: "http://[::1]:11434"
         })
         compare(result, [
-            {id: "claude", from: "https://old.example.org/", to: ChatSites.homeUrl("claude", {})},
-            {id: "chatgpt", from: ChatSites.homeUrl("chatgpt", {}), to: "https://new.example.org/"},
+            {id: "claude", from: "old.example.org", to: "claude.ai"},
+            {id: "chatgpt", from: "chatgpt.com", to: "new.example.org"},
             {id: "local", from: ChatSites.homeUrl("local", {}), to: "http://localhost:8080/"},
             {id: "ollama", from: "http://127.0.0.1:11434", to: "http://[::1]:11434"}
         ])
+    }
+
+    // Another path, scheme or port on the same host: the hosts alone would
+    // say nothing of what is new.
+    function test_addressChangesOnTheSameHostShowTheAddress_data() {
+        var old = "https://old.example.org/"
+        return [
+            {tag: "path", from: old, to: "https://old.example.org/new"},
+            {tag: "port", from: old, to: "https://old.example.org:8443/"},
+            {tag: "port and path", from: old + "a", to: "https://old.example.org:8443/b"},
+            {tag: "default port", from: old, to: "https://old.example.org:443/"},
+            {tag: "letter case", from: old, to: "https://OLD.example.org/"}
+        ]
+    }
+
+    function test_addressChangesOnTheSameHostShowTheAddress(data) {
+        compare(changes({chatCustomUrls: urls({claude: data.from})}, {chatCustomUrls: urls({claude: data.to})}),
+                [{id: "claude", from: data.from, to: data.to}])
+    }
+
+    // Another scheme on the same host, for the sites and Ollama.
+    function test_addressChangesOnTheSameHostShowTheScheme() {
+        compare(changes({chatCustomUrls: urls({local: "https://localhost:8080/"})},
+                        {chatCustomUrls: urls({local: "http://localhost:8080/"})}),
+                [{id: "local", from: "https://localhost:8080/", to: "http://localhost:8080/"}])
+        var v6 = site("user-0000a004", "V6", "https://[::1]/")
+        compare(changes({chatUserSites: sitesText([v6])},
+                        {chatUserSites: sitesText([site(v6.id, "V6", "http://[::1]:8080/")])}),
+                [{id: v6.id, name: "V6", from: "https://[::1]/", to: "http://[::1]:8080/"}])
+        compare(changes({chatOllamaUrl: "http://127.0.0.1:11434"}, {chatOllamaUrl: "http://127.0.0.1:11435"}),
+                [{id: "ollama", from: "http://127.0.0.1:11434", to: "http://127.0.0.1:11435"}])
+    }
+
+    // Plain http on either side stays readable when only the hosts are shown.
+    function test_addressChangesKeepPlainHttpVisible() {
+        var old = site("user-0000a001", "NAS", "https://ai.example/")
+        compare(changes({chatUserSites: sitesText([old])},
+                        {chatUserSites: sitesText([site(old.id, "NAS", "http://192.168.1.20:3000/x")])}),
+                [{id: old.id, name: "NAS", from: "https://ai.example", to: "http://192.168.1.20:3000"}])
+        compare(changes({chatUserSites: sitesText([site(old.id, "NAS", "HTTP://192.168.1.20/x")])},
+                        {chatUserSites: sitesText([old])}),
+                [{id: old.id, name: "NAS", from: "http://192.168.1.20", to: "https://ai.example"}])
+    }
+
+    // A long host keeps its end.
+    function test_addressChangesKeepTheEndOfAHost() {
+        var label = "a".repeat(60)
+        var long = "https://first.example." + [label, label, label].join(".") + ".last.example/"
+        var result = changes({chatCustomUrls: "{}"}, {chatCustomUrls: urls({claude: long})})
+        compare(result.length, 1)
+        compare(result[0].from, "claude.ai")
+        verify(/^\u2026a+\.last\.example$/.test(result[0].to), result[0].to)
+    }
+
+    // Two hosts are the same only when the whole names are, also when both
+    // are shown alike.
+    function test_addressChangesCompareTheWholeHost() {
+        var end = "a".repeat(50) + ".host.example"
+        var result = changes({chatCustomUrls: urls({claude: "https://" + "b".repeat(60) + "." + end + "/one"})},
+                             {chatCustomUrls: urls({claude: "https://" + "c".repeat(60) + "." + end + "/two"})})
+        compare(result, [{id: "claude", from: "\u2026" + end, to: "\u2026" + end}])
+    }
+
+    // Ollama's stored address too: whatever it holds, the end of its host stays.
+    function test_addressChangesKeepTheEndOfOllamasHost() {
+        var long = "http://" + ["a".repeat(60), "a".repeat(60), "a".repeat(60), "a".repeat(60)].join(".")
+            + ".host.example:11434"
+        var result = changes({chatOllamaUrl: long}, {chatOllamaUrl: "http://[::1]:11434"})
+        compare(result.length, 1)
+        verify(/^http:\/\/\u2026a+\.host\.example:11434$/.test(result[0].from), result[0].from)
+    }
+
+    // A side that names no readable host is shown as it is.
+    function test_addressChangesShowAnOddAddressAsItIs_data() {
+        return [
+            {tag: "empty", from: ""},
+            {tag: "no scheme", from: "somewhere"},
+            {tag: "backslash", from: "http://host.example\\@127.0.0.1:11434"}
+        ]
+    }
+
+    function test_addressChangesShowAnOddAddressAsItIs(data) {
+        compare(changes({chatOllamaUrl: data.from}, {chatOllamaUrl: "http://[::1]:11434"}),
+                [{id: "ollama", from: data.from, to: "http://[::1]:11434"}])
     }
 
     function test_addressChangesLeaveOutWhatStaysTheSame() {
@@ -735,6 +827,9 @@ TestCase {
         var result = changes({chatCustomUrls: urls({claude: long}), chatOllamaUrl: ""},
                              {chatCustomUrls: "{}"})
         compare(result.length, 1)
+        verify(result[0].from.length < 100, "capped")
+        // The same host again: the whole addresses, capped as well.
+        result = changes({chatCustomUrls: urls({claude: long})}, {chatCustomUrls: urls({claude: long + "b"})})
         compare(result[0].from, UsageLogic.shownText(long))
         compare(result[0].from.length, UsageLogic.MAX_SHOWN_CHARS)
         verify(result[0].from.length < long.length, "capped")
@@ -758,7 +853,7 @@ TestCase {
                               chatUserSites: sitesText([mistral, deepseek])},
                              {chatUserSites: sitesText([moved, fresh]), chatOllamaUrl: "http://[::1]:11434"})
         compare(result, [
-            {id: deepseek.id, name: "DeepSeek", from: "https://chat.deepseek.com/", to: "https://www.deepseek.com/chat"},
+            {id: deepseek.id, name: "DeepSeek", from: "chat.deepseek.com", to: "www.deepseek.com"},
             {kind: "add", id: fresh.id, name: "Pi", host: "pi.ai", http: false},
             {kind: "remove", id: mistral.id, name: "Le Chat"},
             {id: "ollama", from: "http://127.0.0.1:11434", to: "http://[::1]:11434"}
@@ -781,9 +876,9 @@ TestCase {
         var loop = site("user-0000a003", "Loop", "HTTP://localhost:3000/")
         var result = changes({chatUserSites: "[]"}, {chatUserSites: sitesText([nas, lan, loop])})
         compare(result, [
-            {kind: "add", id: nas.id, name: "NAS", host: "192.168.1.20", http: true},
+            {kind: "add", id: nas.id, name: "NAS", host: "192.168.1.20:3000", http: true},
             {kind: "add", id: lan.id, name: "LAN", host: "10.0.0.5", http: false},
-            {kind: "add", id: loop.id, name: "Loop", host: "localhost", http: true}
+            {kind: "add", id: loop.id, name: "Loop", host: "localhost:3000", http: true}
         ])
         // The helper's strict rule and this one agree: the list is kept.
         var plan = SettingsBackup.importPlan({chatUserSites: sitesText([nas, lan, loop])}, 0, renewTools([]))
@@ -796,6 +891,24 @@ TestCase {
         plan = SettingsBackup.importPlan({chatUserSites: sitesText([site(v6.id, "V6", "https://[fd00::20]:8443/")])},
                                          0, renewTools([v6]))
         compare(plan.settings.chatUserSites, sitesText([site(v6.id, "V6", "https://[fd00::20]:8443/")]))
+    }
+
+    // A new name for the same id has its own entry.
+    function test_addressChangesListRenamedSites() {
+        var nas = site("user-0000a001", "NAS chat", "http://192.168.1.5/")
+        var work = site("user-0000a002", "Work AI", "https://ai.example/")
+        compare(changes({chatUserSites: sitesText([nas, work])},
+                        {chatUserSites: sitesText([site(nas.id, "Work AI", nas.url),
+                                                   site(work.id, "NAS chat", work.url)])}), [
+            {kind: "rename", id: nas.id, from: "NAS chat", to: "Work AI"},
+            {kind: "rename", id: work.id, from: "Work AI", to: "NAS chat"}
+        ])
+        // A new address too: both entries.
+        compare(changes({chatUserSites: sitesText([work])},
+                        {chatUserSites: sitesText([site(work.id, "Work", "https://ai.example/new")])}), [
+            {id: work.id, name: "Work", from: "https://ai.example/", to: "https://ai.example/new"},
+            {kind: "rename", id: work.id, from: "Work AI", to: "Work"}
+        ])
     }
 
     function test_maxShownChanges() {

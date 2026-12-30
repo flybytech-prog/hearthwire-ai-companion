@@ -6,7 +6,7 @@
 %global plugin io.github.flybytechprog.hearthwire
 
 Name:           hearthwire
-Version:        1.3.1
+Version:        1.3.2
 Release:        1%{?dist}
 Summary:        AI companion for KDE Plasma 6 with AI usage meters and AI chats
 
@@ -105,6 +105,13 @@ install -Dpm 0644 assets/hearthwire.notifyrc %{buildroot}%{_datadir}/knotificati
 %{_datadir}/knotifications6/hearthwire.notifyrc
 
 %changelog
+* Thu Dec 31 2026 flybytech-prog <104578369+flybytech-prog@users.noreply.github.com> - 1.3.2-1
+- Settings import: the question shows the end of a long new host name, and
+  each renamed chat site has its own line
+- Clear site data also works for very large saved profiles
+- Hyprland/Omarchy app: keeps its own look under another Qt theme (no change
+  for Fedora)
+
 * Sun Dec 20 2026 flybytech-prog <104578369+flybytech-prog@users.noreply.github.com> - 1.3.1-1
 - Helper fixes: Claude reads are paced and a rate limit is no longer an
   error, Cursor's encrypted editor sign-in is reported clearly, Copilot
