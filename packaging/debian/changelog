@@ -2,6 +2,8 @@ hearthwire (1.3.2-1) resolute; urgency=medium
 
   * Settings import: the question shows the end of a long new host name, and
     each renamed chat site has its own line.
+  * Stay signed in: the settings show the choice made, and turning it off
+    asks first also right after applying Encrypted.
   * Clear site data also works for very large saved profiles.
   * Hyprland/Omarchy app: keeps its own look under another Qt theme (no
     change for Ubuntu).

@@ -2395,7 +2395,32 @@ def _privacy_page_problems(sources):
         problems.append("configGeneral.qml must declare vaultSource once")
     if not re.search(r"confirmingOff\s*=\s*false\s*\n\s*page\.cfg_chatSignInStorage\s*=\s*\"memory\"", code):
         problems.append("configGeneral.qml: Off is applied only from the Turn off and delete confirmation")
+    # The question stays after Apply: seeded on open, set by saveConfig, never cleared.
+    for pin in ASK_BEFORE_OFF_PINS:
+        if pin not in _squashed(code):
+            problems.append(f"configGeneral.qml must hold `{pin}`")
+    if len(_hits(r"\baskBeforeOff\b", code)) != 4:
+        problems.append("configGeneral.qml names askBeforeOff 4 times: declared, read, seeded, set on Apply")
     return problems
+
+
+ASK_BEFORE_OFF_PINS = (
+    'if (mode === "memory" && page.signInMode === "encrypted" && page.askBeforeOff) {',
+    'page.askBeforeOff = page.signInMode === "encrypted"',
+    'if (page.signInMode === "encrypted") page.askBeforeOff = true',
+)
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ('&& page.askBeforeOff) {', '&& page.savedSignInMode === "encrypted") {'),
+    ('            page.askBeforeOff = true\n', '            page.askBeforeOff = false\n'),
+    ('        page.askBeforeOff = page.signInMode === "encrypted"\n', ""),
+    ('        if (page.signInMode === "encrypted")\n            page.askBeforeOff = true\n', ""),
+    ('            page.askBeforeOff = true\n',
+     '            page.askBeforeOff = true\n        if (page.signInMode === "memory")\n            page.askBeforeOff = false\n'),
+])
+def test_proof_the_turn_off_question_stays_after_apply(old, new):
+    assert _privacy_page_problems(_sources_with(CONFIG_GENERAL, old, new))
 
 
 def test_privacy_settings_live_on_the_general_page():
@@ -9668,8 +9693,8 @@ def test_proof_apply_backup_excluded_key_is_caught(key):
 
 @pytest.mark.parametrize(("path", "old", "new"), [
     (CONFIG_GENERAL, "onTriggered: page.applyBackup()", "onTriggered: page.exportBackup()"),
-    (CONFIG_GENERAL, "    onCfg_chatSignInStorageChanged: page.syncSignInChoice()\n",
-     "    onCfg_chatSignInStorageChanged: page.applyBackup()\n"),
+    (CONFIG_GENERAL, "    onSignInModeChanged: page.syncSignInChoice()\n",
+     "    onSignInModeChanged: page.applyBackup()\n"),
     (CONFIG_GENERAL, "    function backupStatusText() {\n",
      "    function applyBackup() { }\n    function backupStatusText() {\n"),
     (CONFIG_GENERAL, '                    text: i18n("Replace")\n                    icon.name: "document-import"\n',
@@ -12891,7 +12916,8 @@ REPLACED_CLEAR = "page.replacedPending = false"
 APPLY_BACKUP_GUARD = "if (!plan) return "
 APPLY_BACKUP_TAIL = f' page.backupMessage = "applied" {REPLACED_SET} }}'
 SAVE_CONFIG_BODY = ('{ if (page.backupMessage === "applied") page.backupMessage = "" '
-                    f"{REPLACED_CLEAR} }}")
+                    f"{REPLACED_CLEAR} "
+                    'if (page.signInMode === "encrypted") page.askBeforeOff = true }')
 REPLACED_PENDING_FORMS = (
     r"^\s*property\s+bool\s+replacedPending\s*:\s*false\s*$",
     r'^\s*readonly\s+property\s+bool\s+holdingAutoBackup\s*:\s*page\s*\.\s*confirmingImport\s*\|\|\s*'

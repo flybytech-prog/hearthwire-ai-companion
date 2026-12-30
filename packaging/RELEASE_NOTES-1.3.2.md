@@ -1,5 +1,6 @@
 Hearthwire 1.3.2 fixes the look of the Hyprland / Omarchy app under another
-Qt theme, the question before a settings import, and clearing chat data. It
+Qt theme, the question before a settings import, **Stay signed in** in the
+settings, and clearing chat data. It
 changes no package layout: install it the same way as 1.3.1.
 
 ## Fixes
@@ -12,6 +13,10 @@ Since 1.3.1:
   work.
 - **Settings import.** Before you confirm, the list shows the end of a long
   new host name, and each renamed chat site has its own line.
+- **Stay signed in.** The settings show the choice you made. Before, they
+  could keep showing the old one, and then **Off** could not be chosen.
+- **Stay signed in.** Turning it off also asks first right after you applied
+  **Encrypted**, before the settings window was closed.
 - **Clear \<site\> data** also works for very large saved profiles (#35).
 - **Deleting chat data.** Clearing a site's data, clearing chat data or
   deleting the encrypted folder no longer reports success when files were
